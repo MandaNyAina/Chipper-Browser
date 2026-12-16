@@ -174,6 +174,77 @@ pub fn current() -> Option<Arc<AdEngine>> {
     shared().current()
 }
 
+// ------------------------------------------------------------------ recovery after a panic
+
+/// Fewest time between two rebuilds after a discard: a rule that makes every fresh engine
+/// panic must not turn into a rebuild per request.
+pub const MIN_REBUILD_GAP: Duration = Duration::from_secs(30);
+
+/// Whether an engine discarded after a panic may be rebuilt now (`since_last`: time since
+/// the previous rebuild started, `None` if there was none).
+pub fn rebuild_due(since_last: Option<Duration>) -> bool {
+    since_last.is_none_or(|d| d >= MIN_REBUILD_GAP)
+}
+
+/// Where a recovered engine came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recovered {
+    Cache,
+    Seed,
+    /// Nothing could be built (the panic was caught and logged); no engine.
+    Nothing,
+}
+
+/// Installs a new engine after the previous one was discarded: the on-disk cache, else
+/// the seed list (the same order as at startup). Never panics.
+pub fn recover(paths: Option<&CachePaths>, engine: &SharedEngine) -> Recovered {
+    let attempt = catch_unwind(AssertUnwindSafe(|| {
+        if paths.is_some_and(|p| load_cache(p, engine)) {
+            Recovered::Cache
+        } else if !SEED.trim().is_empty() {
+            load_seed(engine);
+            Recovered::Seed
+        } else {
+            Recovered::Nothing
+        }
+    }));
+    attempt.unwrap_or_else(|_| {
+        eprintln!("{TAG} rebuilding the engine panicked; ads are not blocked until the next refresh");
+        Recovered::Nothing
+    })
+}
+
+static PATHS: OnceLock<CachePaths> = OnceLock::new();
+static REBUILD: std::sync::Mutex<(bool, Option<std::time::Instant>)> =
+    std::sync::Mutex::new((false, None));
+
+/// Called after the current engine was discarded: rebuilds it in a background thread
+/// (the caller is a network IO thread and must not wait for a list to be parsed). At most
+/// one rebuild at a time, at least [`MIN_REBUILD_GAP`] apart. Never panics.
+pub fn rebuild_in_background() {
+    let now = std::time::Instant::now();
+    {
+        let mut g = REBUILD.lock().unwrap_or_else(|e| e.into_inner());
+        if g.0 || !rebuild_due(g.1.map(|t| now.saturating_duration_since(t))) {
+            return;
+        }
+        *g = (true, Some(now));
+    }
+    let done = || REBUILD.lock().unwrap_or_else(|e| e.into_inner()).0 = false;
+    let spawned = std::thread::Builder::new()
+        .name("adblock-rebuild".into())
+        .spawn(move || {
+            let engine = shared().clone();
+            let r = recover(PATHS.get(), &engine);
+            eprintln!("{TAG} engine rebuilt after a panic ({r:?})");
+            REBUILD.lock().unwrap_or_else(|e| e.into_inner()).0 = false;
+        });
+    if let Err(e) = spawned {
+        eprintln!("{TAG} cannot start the rebuild thread: {e}");
+        done();
+    }
+}
+
 // ------------------------------------------------------------------ runtime
 
 /// Paths of the on-disk cache.
@@ -218,6 +289,7 @@ pub fn start(data_dir: &Path) -> SharedEngine {
         load_seed(&engine);
     }
     let paths = CachePaths::new(data_dir);
+    let _ = PATHS.set(paths.clone());
     let fetch = !fetch_disabled(std::env::var(NO_FETCH_ENV).ok().as_deref());
     let handle = engine.clone();
     let spawned = std::thread::Builder::new()
@@ -546,6 +618,44 @@ mod tests {
         let cur = shared.current().unwrap();
         assert!(shared.discard(&cur));
         assert!(shared.current().is_none());
+    }
+
+    #[test]
+    fn rebuild_is_rate_limited() {
+        assert!(rebuild_due(None));
+        assert!(!rebuild_due(Some(Duration::from_secs(1))));
+        assert!(!rebuild_due(Some(MIN_REBUILD_GAP - Duration::from_millis(1))));
+        assert!(rebuild_due(Some(MIN_REBUILD_GAP)));
+    }
+
+    #[test]
+    fn recover_after_discard_uses_the_cache_then_the_seed() {
+        let src = "https://site.example/";
+        let dir = tempfile::tempdir().unwrap();
+        let paths = CachePaths::new(dir.path());
+        write_atomic(&paths.lists, b"||cached-tracker.example^\n").unwrap();
+        let shared = SharedEngine::default();
+        shared.swap(AdEngine::from_rules("||old.example^"));
+        let bad = shared.current().unwrap();
+        assert!(shared.discard(&bad));
+        assert!(shared.current().is_none());
+
+        assert_eq!(recover(Some(&paths), &shared), Recovered::Cache);
+        let e = shared.current().unwrap();
+        assert!(e.check("https://cached-tracker.example/t.js", src, "script"));
+
+        // No cache (nor paths): the seed list.
+        let empty = CachePaths::new(&dir.path().join("nothing"));
+        for p in [Some(&empty), None] {
+            let shared = SharedEngine::default();
+            assert_eq!(recover(p, &shared), Recovered::Seed);
+            let e = shared.current().unwrap();
+            assert!(e.check(
+                "https://www.google-analytics.com/analytics.js",
+                src,
+                "script"
+            ));
+        }
     }
 
     #[test]

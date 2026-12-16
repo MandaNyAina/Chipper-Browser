@@ -138,8 +138,13 @@ impl BlocklistService {
                 || should_block(list, ads, url, source, rtype),
                 || should_block(list, None, url, source, rtype),
                 || {
-                    if let Some(engine) = ads {
-                        crate::adblock_runtime::shared().discard(engine);
+                    // Drop the poisoned engine, then rebuild at once from the cached /
+                    // seed lists (background thread) instead of waiting for the next
+                    // weekly refresh.
+                    if let Some(engine) = ads
+                        && crate::adblock_runtime::shared().discard(engine)
+                    {
+                        crate::adblock_runtime::rebuild_in_background();
                     }
                 },
             )
