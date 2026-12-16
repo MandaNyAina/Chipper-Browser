@@ -1,80 +1,187 @@
 # Shiper Browser
 
-Navigateur de bureau basé sur Electron (Chromium) : blocage des publicités préinstallé, liste de blocage personnelle, favoris, et plein écran vidéo qui reste dans la fenêtre.
+Un navigateur macOS minimal, écrit en Rust sur Chromium (CEF, mode Alloy). Il fait peu de choses, mais les fait sans compromis :
 
-Conception : `docs/superpowers/specs/2026-12-16-shiper-browser-design.md`
-Plan : `docs/superpowers/plans/2026-12-16-shiper-browser.md`
+- une **liste de blocage personnelle** (un fichier texte, éditable aussi depuis la page `shiper://blocklist`) ;
+- un **bloqueur de publicités** (EasyList + EasyPrivacy) actif dès le premier chargement ;
+- des **onglets**, des **favoris**, un plein écran qui se comporte comme on l'attend ;
+- **aucun historique, aucun gestionnaire de mots de passe**, aucune synchronisation, aucune télémétrie : en dehors des pages que vous visitez, la seule requête sortante du navigateur est le rafraîchissement des listes de publicités.
 
-## Lancer
+Le dépôt contient deux crates :
+
+- `crates/shiper-core` : la logique pure et testée (liste de blocage, moteur de publicités, adresses, permissions, popups, favoris, plein écran, PAC) ;
+- `crates/shiper-app` : l'application CEF (fenêtre, onglets, interface, schéma `shiper://`, outil de paquet `bundle`).
+
+Cette branche remplace l'ancienne version Electron (toujours disponible sur la branche `feat/shiper-browser`).
+
+## Prérequis
+
+- macOS sur Apple Silicon (seule plate-forme construite et testée, macOS 27.3 / arm64), macOS 11 minimum d'après l'`Info.plist`.
+- Les outils en ligne de commande Xcode (`xcode-select --install`).
+- Rust via [rustup](https://rustup.rs) (testé avec rustc 1.100.1, édition 2024).
+- `cmake` et `ninja` (par exemple `brew install cmake ninja`) : le script de build de `cef-dll-sys` compile le wrapper C++ de CEF avec CMake et le générateur Ninja.
+- Les binaires CEF (environ 300 Mo, `cef_binary_158.0.7+…_macosarm64_minimal`) : le script de build les télécharge tout seul. Pour ne les télécharger **qu'une fois** et non à chaque profil de build, pointez `CEF_PATH` vers un dossier permanent. Le chemin habituel de ce projet est `~/.local/share/cef` ; s'il n'existe pas, le premier build le crée et y télécharge CEF :
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+export CEF_PATH="$HOME/.local/share/cef"
+```
+
+Le `Makefile` exporte déjà `CEF_PATH` (valeur par défaut `~/.local/share/cef`).
+
+## Construire, lancer, tester
+
+```sh
+make bundle   # build release + « Shiper Browser.app » + signature ad hoc
+make run      # make bundle, puis open de l'app
+make dist     # make bundle, puis dist/Shiper-Browser.zip (ditto -c -k --keepParent)
+make test     # cargo test --workspace
+make lint     # cargo fmt --check + cargo clippy --workspace --all-targets -- -D warnings
+make icon     # régénère l'icône (python3 + sips + iconutil) ; le résultat est versionné
+```
+
+Le paquet est produit dans `target/bundle-release/Shiper Browser.app`. `make bundle` enchaîne :
+
+1. `cargo build --release -p shiper-app --bins` (binaires `shiper` et `shiper_helper`) ;
+2. `cargo run --release -p shiper-app --bin bundle -- --release` (outil `bundle` : arborescence `.app`, 5 applications d'aide, `Info.plist` nom « Shiper Browser », identifiant `com.shiper.browser`, icône, nib du menu) ;
+3. `codesign --force --deep -s -` (signature ad hoc ; sans elle `codesign --verify --deep --strict` échoue).
+
+Taille mesurée sur ce dépôt : le `.app` fait environ 354 Mo sur disque (`du -sh`, 362 012 Kio) et `dist/Shiper-Browser.zip` environ 159 Mo (159 382 419 octets, soit 152 Mio).
+
+Pour lancer le binaire de développement sans paquet (build debug), CEF doit trouver ses bibliothèques :
+
+```sh
+export DYLD_FALLBACK_LIBRARY_PATH="$CEF_PATH:$CEF_PATH/Chromium Embedded Framework.framework/Libraries"
+```
+
+`cargo test --workspace` n'en a pas besoin (vérifié). Le build debug embarque en plus un banc d'essai de bout en bout (`SHIPER_SELFTEST`), absent du paquet release.
+
+## Où sont les données
+
+Tout est dans `~/Library/Application Support/Shiper Browser/` :
+
+| Chemin | Contenu |
+|---|---|
+| `blocklist.txt` | votre liste de blocage (voir ci-dessous) |
+| `bookmarks.json` | les favoris : un tableau JSON de `{"title","url"}`, écrit de façon atomique ; un fichier illisible est d'abord renommé en `bookmarks.json.bak` (puis `.bak.1`, `.bak.2`…) |
+| `adblock/lists.txt` | EasyList + EasyPrivacy téléchargées (sa date de modification est la date du téléchargement) |
+| `adblock/engine.bin` | moteur de publicités sérialisé (copie plus rapide à charger de `lists.txt`) |
+| `Profile/`, `Default/`, `Local State`, … | le profil Chromium (cookies, cache, stockage des sites) |
+
+Supprimer `adblock/` force un nouveau téléchargement ; supprimer le dossier entier remet le navigateur à zéro.
+
+Les restes du spike de faisabilité, `~/Library/Application Support/CEF/User Data`, ne sont plus utilisés : vous pouvez supprimer ce dossier.
+
+## La liste de blocage (`blocklist.txt`)
+
+Un motif par ligne :
 
 ```
-npm install
-npm start
+# commentaire
+ads.example.com
+tracker.example.org/pixel
+#off cdn.exemple.net
 ```
 
-## Tester
+- Une ligne qui commence par `#` est un commentaire.
+- Une ligne `#off <motif>` est un motif **désactivé** : il reste dans le fichier mais ne bloque plus (c'est ce que fait l'interrupteur de la page `shiper://blocklist`).
+- Un motif est un nom d'hôte (`ads.example.com`) ou un hôte avec chemin (`example.com/ads`). Un motif d'hôte couvre l'hôte **et tous ses sous-domaines** ; `notevil.com` ne correspond pas à `evil.com`. Un motif avec chemin correspond au chemin exact ou à une suite à la frontière d'un segment.
+- Vous pouvez coller une URL complète : elle est normalisée (schéma `http`, `https`, `ws`, `wss` seulement ; identifiants, port, requête, fragment, `www.` initiaux, `*.` initial et point final retirés ; hôte en minuscules et en punycode). Tout autre schéma est refusé.
+- L'effet est immédiat : le fichier est lu au démarrage, puis la page `shiper://blocklist` (bouton bouclier de la barre d'outils, ou saisie de `shiper://blocklist` dans l'adresse) modifie la liste et la réécrit de façon atomique, ligne par ligne. Les onglets qui affichent une adresse désormais listée sont fermés.
+- La liste est **prioritaire** sur le moteur de publicités. Une navigation vers une adresse listée est refusée avec un message dans la barre d'adresse ; une popup qui cible une adresse listée ne s'ouvre pas.
+- Fail-closed : si `blocklist.txt` est illisible ou n'est pas de l'UTF-8 valide, les motifs lus restent appliqués, mais les modifications sont verrouillées (la page affiche pourquoi) pour ne pas écraser le fichier.
 
-```
-npm test
-```
-
-## Construire l'application
-
-```
-npm run dist
-```
-
-Produit dans `dist/` un `.dmg` et une application `Shiper Browser.app` (dossier `dist/mac-arm64/` sur Apple Silicon).
-
-Avant l'empaquetage, `scripts/build-adblock-bundle.js` télécharge les listes publicitaires (publicités + traqueurs) et les sérialise dans `resources/adblock-engine.bin`, livré dans l'application. Si ce téléchargement échoue (hors ligne), un avertissement bien visible s'affiche et la construction continue **sans** moteur embarqué : le premier lancement hors ligne n'aura alors aucun blocage publicitaire tant que les listes n'ont pas pu être téléchargées. Le fichier `resources/adblock-engine.bin` est un artefact généré, non versionné. `npm run bundle:adblock` le régénère seul.
-
-## Données utilisateur
-
-Tout est stocké dans `app.getPath('userData')`, soit sur macOS `~/Library/Application Support/shiper-browser/` (le nom du dossier vient du champ `name` de `package.json`, en lancement normal comme dans l'application empaquetée) :
-
-- `blocklist.txt` : votre liste de blocage personnelle
-- `bookmarks.json` : les favoris
-- `adblock-cache.bin` : cache du moteur de blocage des publicités (voir ci-dessous)
-
-## Blocage des publicités
-
-Au démarrage, le moteur est chargé dans cet ordre : cache (`adblock-cache.bin`), sinon moteur embarqué dans l'application, sinon téléchargement. Cache et moteur embarqué sont lus immédiatement, donc le blocage est actif dès la première requête. Si le cache a plus de 7 jours (ou n'existe pas), les listes sont retéléchargées en arrière-plan puis le nouveau moteur remplace l'ancien sans redémarrage ; en cas d'échec, nouvelle tentative après 1, 5 puis toutes les 30 minutes (erreurs écrites dans la console). Votre liste personnelle reste prioritaire et active en permanence. Le moteur est un ensemble de listes tierces : la qualité du blocage dépend d'elles.
-
-## Permissions des sites
-
-Toutes les demandes de permission des pages (caméra, micro, géolocalisation, notifications, MIDI, lecture du presse-papiers, etc.) sont **refusées par défaut**. Seules sont autorisées : le plein écran, l'écriture « sûre » dans le presse-papiers et le verrouillage du pointeur. Il n'y a pas d'interface pour accorder d'autres permissions en V1.
-
-## Liste de blocage personnelle
-
-Page `shiper://blocklist` (bouton dédié dans la barre). Format de `blocklist.txt` : un motif par ligne, les lignes vides sont ignorées, `#` commence un commentaire. Une URL collée en entier est normalisée avant d'être enregistrée : schéma, `www.`, port, identifiants, requête et fragment sont retirés, l'hôte est mis en minuscules (les noms internationaux en punycode, `*.` initial retiré). Les motifs invalides (`ftp://...`, caractères interdits) sont refusés. Le blocage couvre `http`, `https`, `ws` et `wss` (WebSocket compris), pour le domaine et ses sous-domaines.
-
-Chaque ligne peut être désactivée depuis la page (case à cocher « activé ») sans être supprimée : elle est alors écrite `#off exemple.com` dans le fichier, et ne bloque plus. Vous pouvez faire de même à la main. Quand la page ajoute, retire ou désactive une ligne, les autres lignes (commentaires et lignes vides compris) sont conservées telles quelles. Le fichier est surveillé : une modification faite à la main est prise en compte en une fraction de seconde, sans redémarrage. Si `blocklist.txt` est illisible au démarrage, la liste est ignorée (message dans la barre) et le fichier n'est jamais écrasé.
+Éditer le fichier à la main est possible **navigateur fermé** : il ne le relit qu'au démarrage (aucune surveillance du fichier). Ne le modifiez pas pendant qu'il tourne : la modification suivante faite depuis la page réécrit le fichier à partir de la liste en mémoire et écraserait votre édition.
 
 ## Raccourcis
 
-Ceux définis dans le menu de l'application :
+Le navigateur n'a volontairement presque pas de raccourcis propres. Ceux qui sont gérés par le code :
 
-| Raccourci | Action |
+| Raccourci | Effet |
 |---|---|
-| Cmd+T | Nouvel onglet |
-| Cmd+W | Fermer l'onglet |
-| Cmd+L | Barre d'adresse |
-| Cmd+R | Recharger |
-| Ctrl+Cmd+F | Plein écran du système (macOS) |
-| F11 | Plein écran du système (sur un clavier Mac, F11 est souvent « Afficher le bureau » : utilisez plutôt Ctrl+Cmd+F ou le bouton de la barre) |
+| `F11` (sans modificateur) | plein écran macOS de la fenêtre (bascule) |
+| `Ctrl+Cmd+F` | idem |
+| `Échap` | quitte le plein écran **HTML** d'une page (vidéo, `requestFullscreen()`) ; ne quitte jamais le plein écran macOS |
+| `Cmd+Q` | quitte (fermeture ordonnée) |
+| `Cmd+W` | ferme la fenêtre, donc quitte l'application (il n'y a qu'une fenêtre ; il ferme la fenêtre, pas l'onglet) |
+| `Cmd+H`, `Cmd+Option+H`, `Cmd+M` | masquer, masquer les autres, réduire |
+| `Cmd+C`, `Cmd+X`, `Cmd+V`, `Cmd+A`, `Cmd+Z`, `Cmd+Maj+Z` | menu Édition standard |
 
-(Cmd devient Ctrl hors macOS.) Les menus standard Édition et Fenêtre sont aussi présents.
+Dans la barre d'onglets : flèches gauche et droite, `Début` et `Fin` déplacent la sélection, `Entrée` ou `Espace` active l'onglet, `Suppr` ou `Retour arrière` le ferme, un clic du milieu le ferme. Dans la barre d'adresse : `Entrée` ouvre, `Échap` rétablit l'adresse courante.
+
+Il n'y a **pas** de `Cmd+T`, `Cmd+L`, `Cmd+R`, `Cmd+[` ni de raccourcis d'onglets : tout passe par la barre d'outils. (Les autres entrées du menu de l'application, comme Ouvrir, Enregistrer ou Imprimer, viennent du modèle de menu de CEF et ne sont pas reliées à des actions du navigateur.)
+
+Dans la barre d'adresse : une adresse avec schéma `http(s)://` est ouverte telle quelle ; `localhost` ou une IPv4 reçoit `http://` ; un texte sans espace contenant un point reçoit `https://` ; tout le reste est une recherche DuckDuckGo. Les schémas `javascript:`, `file:`, `data:`, `chrome:`, `devtools:`… ne sont jamais chargés (ils deviennent une recherche).
 
 ## Plein écran
 
-Le plein écran d'une vidéo remplit uniquement la fenêtre du navigateur. Pour passer en vrai plein écran du système, utilisez Ctrl+Cmd+F, le bouton prévu dans la barre, ou F11 si votre clavier le permet.
+- **Plein écran d'une page** (bouton plein écran d'un lecteur vidéo, `element.requestFullscreen()`, y compris depuis une `<iframe allow="fullscreen">` d'un autre domaine) : seul le contenu de la fenêtre change. La barre d'outils est masquée et la page remplit la fenêtre ; **la fenêtre ne passe pas en plein écran macOS**. `Échap` ou le retour de la page rétablit la barre d'outils.
+- **Plein écran macOS** : `F11`, `Ctrl+Cmd+F` ou le bouton plein écran de la barre d'outils. En le quittant, la fenêtre retrouve la taille qu'elle avait avant. Le bouton vert de la fenêtre est traité comme votre propre demande (pas annulé), mais voir « Limites connues ».
+
+## Permissions et popups
+
+Politique **tout est refusé sauf** :
+
+- autorisés : le plein écran (par le chemin de la page décrit plus haut), l'écriture « sanitisée » dans le presse-papiers (copier depuis une page, sans invite) et le verrouillage du pointeur (jeux, éditeurs 3D) ;
+- refusés, sans invite, silencieusement : caméra, microphone, capture d'écran, géolocalisation, notifications, lecture du presse-papiers, MIDI, capteurs, accès au système de fichiers, installation d'applications web, tout autre type et tout type inconnu.
+
+Les **popups** (`window.open`, `target=_blank`, Cmd+clic) n'ouvrent jamais de fenêtre native : une popup autorisée devient un onglet. Elle est refusée si elle ne vient pas d'un geste de l'utilisateur, si sa cible est listée, si ce n'est pas du http(s) (ou exactement `about:blank`), ou au-delà de 5 ouvertures par 10 secondes pour une même page source.
+
+## Listes de publicités
+
+- Une liste de départ est **embarquée** dans le binaire (`crates/shiper-app/resources/seed-filters.txt`) : les publicités les plus courantes sont bloquées dès la première requête, même hors ligne.
+- Au démarrage, si les listes en cache (`adblock/lists.txt`) manquent ou ont plus de **7 jours**, EasyList et EasyPrivacy (`https://easylist.to/easylist/easylist.txt` et `easyprivacy.txt`) sont téléchargées par un fil d'arrière-plan, puis le moteur est remplacé à chaud. Le cache est lu au démarrage, la liste de départ ne sert que sans cache. Le téléchargement est d'environ 3,7 Mo.
+- `SHIPER_NO_ADLIST_FETCH=1` désactive le téléchargement (la liste en cache ou celle de départ reste utilisée), par exemple :
+
+```sh
+SHIPER_NO_ADLIST_FETCH=1 open -n "target/bundle-release/Shiper Browser.app"
+```
+
+Le moteur ne bloque jamais le document principal d'une page, seulement ses sous-ressources (comme une extension de blocage). La liste personnelle, elle, bloque aussi les pages.
+
+## Favoris
+
+L'étoile de la barre d'adresse ajoute ou retire la page courante (pages http(s) seulement). Le bouton Favoris ouvre un menu natif : un clic ouvre le favori dans l'onglet courant, un sous-menu « Remove Bookmark » en supprime.
+
+## Application non signée
+
+L'application n'est signée qu'ad hoc : elle n'est pas notariée par Apple. Après une copie reçue par le réseau (le zip), macOS la met en quarantaine et refuse de l'ouvrir. Au choix :
+
+- Réglages Système → Confidentialité et sécurité, descendre jusqu'au message sur « Shiper Browser », puis « Ouvrir quand même » ;
+- ou retirer la quarantaine :
+
+```sh
+xattr -dr com.apple.quarantine "Shiper Browser.app"
+```
+
+Une app construite sur place par `make bundle` n'est pas en quarantaine.
 
 ## Limites connues
 
-- Application non signée. Sur macOS 15 et plus récent, le clic droit puis Ouvrir ne suffit plus : tentez d'ouvrir l'application, puis allez dans Réglages Système → Confidentialité et sécurité et cliquez sur « Ouvrir quand même ». Une archive téléchargée (mise en quarantaine) peut afficher « endommagé » ; pour une application construite localement : `xattr -dr com.apple.quarantine "Shiper Browser.app"`.
-- Les permissions des sites sont refusées sans possibilité de les accorder (voir plus haut).
-- Les listes publicitaires viennent de tiers ; sans réseau et sans moteur embarqué, seul votre blocage personnel agit.
-- Pas d'historique ni de gestionnaire de mots de passe en V1.
-- Testé uniquement sur macOS (build Apple Silicon).
-- Pas d'interface pour modifier les listes publicitaires ; seul `blocklist.txt` est personnalisable.
-- Les comportements d'interface n'ont pas encore été testés à la main par un humain : seuls des tests unitaires et un banc d'essai automatisé du processus principal ont été exécutés. Page de test des publicités, plein écran vidéo sur un vrai YouTube, glisser-déposer sur la barre, et clics sur la page de liste de blocage restent à vérifier à la main.
+Ce que le navigateur ne fait pas, ou fait autrement :
+
+- **Pas d'historique** et **pas de gestionnaire de mots de passe** (ni remplissage automatique de comptes, ni synchronisation).
+- **Seul macOS Apple Silicon est construit et testé.** Aucun autre OS ni Intel.
+- **Interface en anglais** (barre d'outils, page de blocage, notifications) ; seul ce README est en français.
+- **Cookies non chiffrés par le trousseau** : l'application n'étant pas signée, elle démarre avec `--use-mock-keychain` pour éviter l'invite « Chromium Safe Storage ». Les cookies et les données du profil ne sont donc pas protégés par une clé du trousseau macOS.
+- **Fermer un onglet est forcé** : `close_browser(1)` ne déclenche pas `beforeunload`. Une page ne peut donc pas vous demander « Quitter le site ? » avant la fermeture de son onglet.
+- **Pas de mise à jour de composants ni de réseau d'arrière-plan** : `--disable-component-update` et `--disable-background-networking` sont actifs. Conséquence : la liste de révocation CRLSet, les journaux Certificate Transparency et le magasin de racines restent **figés** à la version livrée avec CEF. Il faut donc **mettre à jour régulièrement la version épinglée de CEF** (`cef = "=158.1.1"` dans `crates/shiper-app/Cargo.toml`). Mini-liste pour monter de version :
+  1. changer la version épinglée (et le `CEF_PATH` / archive CEF correspondant), `cargo build` ;
+  2. revérifier dans `crates/shiper-app/src/app.rs` les 5 noms de `DISABLED_FEATURES` (`NetworkErrorLogging`, `Reporting`, `NetworkTimeServiceQuerying`, `AimServerEligibilityEnabled`, `AimEnabled`) : un nom qui change ou disparaît réactive silencieusement du trafic ;
+  3. faire un contrôle « net-log au repos » : lancer l'app sur un profil neuf avec `--log-net-log=<fichier>` sans rien ouvrir et vérifier qu'il n'y a **aucune** requête (les nouvelles fonctions de Chromium en ajoutent à chaque version) ;
+  4. relancer `make lint`, `make test` et, en debug, le banc d'essai de bout en bout.
+- **Widevine (DRM) ne s'installe pas** (mise à jour de composants coupée, application non signée) : les vidéos protégées (Netflix, Disney+, une partie de Prime Video…) ne se lisent pas.
+- **Les appels WebRTC en UDP direct ne marchent pas** : `webrtc-ip-handling-policy=disable_non_proxied_udp` interdit STUN/TURN en UDP direct, qui contournerait le PAC et la liste de blocage. La plupart des appels audio/vidéo pair à pair sans relais TCP/TLS échouent.
+- **La vidéo H.264/AAC (mp4) ne se lit pas.** Le CEF précompilé est construit avec `proprietary_codecs=false` : VP8, VP9, AV1 et Opus fonctionnent, H.264 et AAC non. YouTube s'en sort le plus souvent (VP9/AV1), mais des vidéos mp4 ou HLS (X, Instagram, Vimeo…) peuvent échouer. La solution est de compiler CEF depuis les sources avec `proprietary_codecs=true ffmpeg_branding=Chrome`, ce qui a des **implications de licence de brevets** (H.264/AAC) à régler avant toute distribution.
+- **WebSockets et liste de blocage** : `ws://` et `wss://` sont bloqués par un script PAC qui ne voit que des hôtes. Donc : un motif `hôte/chemin` ne bloque que le HTTP(S), pas les WebSockets ; `localhost`, `*.localhost`, `127.0.0.1` et `[::1]` contournent toujours le PAC (Chromium), leurs WebSockets ne sont pas bloquées ; les motifs IPv6 sont aussi limités au HTTP(S). La page `shiper://blocklist` marque ces motifs « HTTP only ».
+- **Les connexions déjà ouvertes** (un WebSocket établi) ne sont pas coupées quand on ajoute un motif : seules les nouvelles connexions sont refusées.
+- **Le proxy système est ignoré** : le PAC de blocage est posé dans le contexte de requêtes, et Chromium n'utilise alors plus les réglages de proxy de macOS.
+- **Service workers et shared workers** s'exécutent dans le contexte de requêtes de l'onglet qui les a créés (ils sont soumis à la même liste).
+- **Téléchargement des listes** : environ 3,7 Mo toutes les 7 jours, sur `easylist.to` (désactivable, voir plus haut).
+- **Menu des favoris natif** : tant qu'il est ouvert, la page et la barre d'outils sont en pause (la boucle de menu d'AppKit bloque les tâches de CEF), et il peut dépasser le bord droit de la fenêtre.
+- **Pas d'indication « Appuyez sur Échap pour quitter le plein écran »** (ni superposition) pour l'instant.
+- **Non testé à la main** : un vrai appui sur F11 (sur un clavier Mac, F11 est souvent « Afficher le bureau » et n'arrive peut-être jamais à l'app : utilisez `Ctrl+Cmd+F` ou le bouton), le bouton vert de la fenêtre, le trackpad et Mission Control, plusieurs écrans et densités (DPI), VoiceOver, les méthodes de saisie (IME), le survol réel à la souris. Le banc d'essai (debug) pilote CEF et le DOM, pas un humain.
+
+## Licence et polices
+
+L'interface embarque Instrument Sans et DM Mono (SIL Open Font License 1.1, voir `crates/shiper-app/ui/fonts/LICENSES.md`). Les listes EasyList et EasyPrivacy sont téléchargées depuis easylist.to selon leurs propres licences.
