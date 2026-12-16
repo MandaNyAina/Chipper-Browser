@@ -164,6 +164,15 @@ define_class!(
         unsafe fn terminate(&self, _sender: &AnyObject) {
             crate::window::request_quit();
         }
+
+        /// File > "Close Tab" (Cmd+W): the active tab, never the window. The key itself
+        /// is normally taken first by the browser views (`handlers::display`); this is the
+        /// same action for the menu click and as a fallback, so the shortcut can never
+        /// reach `performClose:` (which quits: there is a single window).
+        #[unsafe(method(closeTab:))]
+        unsafe fn close_tab(&self, _sender: Option<&AnyObject>) {
+            crate::window::close_active_tab();
+        }
     }
 
     unsafe impl CrAppControlProtocol for SimpleApplication {

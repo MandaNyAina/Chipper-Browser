@@ -1016,14 +1016,20 @@ pub fn start(base: &str) {
         shots(&mut s, &base, dark);
     }
 
-    s.then(1000, |_| {
+    let base_final = base.to_string();
+    s.then(1000, move |_| {
         log(format!(
             "task7 trace {}",
             rec7(|r| json!({"dropped": r.dropped, "refused": r.refused.len(), "registered": r.registered}))
                 .unwrap_or(Value::Null)
         ));
-        report();
-        window::request_quit();
+        if std::env::var("SHIPER_SELFTEST_ONLY").as_deref() == Ok("task7") {
+            report();
+            window::request_quit();
+        } else {
+            // The final-fix part runs last and ends the run.
+            super::final_fix::start(&base_final);
+        }
     });
 }
 

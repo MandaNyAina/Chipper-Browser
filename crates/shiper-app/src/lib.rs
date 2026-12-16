@@ -13,6 +13,7 @@ pub mod assets;
 pub mod blocklist_auth;
 pub mod bookmark_store;
 pub mod bridge;
+pub mod fs_overlay;
 pub mod fullscreen_plan;
 pub mod tabstate;
 

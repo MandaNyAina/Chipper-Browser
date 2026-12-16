@@ -70,6 +70,8 @@ Tout est dans `~/Library/Application Support/Shiper Browser/` :
 
 Supprimer `adblock/` force un nouveau téléchargement ; supprimer le dossier entier remet le navigateur à zéro.
 
+Le dossier de données et le dossier `Profile/` sont créés en mode `0700` (et resserrés à chaque démarrage si une ancienne version les avait laissés en `0755`) ; `blocklist.txt`, `bookmarks.json` et les fichiers de `adblock/` sont écrits en `0600`. Un fichier laissé en `0644` par une version antérieure garde ce mode jusqu'à sa prochaine réécriture, mais le dossier `0700` empêche déjà les autres utilisateurs d'y accéder.
+
 Les restes du spike de faisabilité, `~/Library/Application Support/CEF/User Data`, ne sont plus utilisés : vous pouvez supprimer ce dossier.
 
 ## La liste de blocage (`blocklist.txt`)
@@ -86,6 +88,7 @@ tracker.example.org/pixel
 - Une ligne qui commence par `#` est un commentaire.
 - Une ligne `#off <motif>` est un motif **désactivé** : il reste dans le fichier mais ne bloque plus (c'est ce que fait l'interrupteur de la page `shiper://blocklist`).
 - Un motif est un nom d'hôte (`ads.example.com`) ou un hôte avec chemin (`example.com/ads`). Un motif d'hôte couvre l'hôte **et tous ses sous-domaines** ; `notevil.com` ne correspond pas à `evil.com`. Un motif avec chemin correspond au chemin exact ou à une suite à la frontière d'un segment.
+- Si une même ligne existe à la fois active et en `#off` (le même motif après normalisation), c'est la ligne **active** qui l'emporte : le motif bloque.
 - Vous pouvez coller une URL complète : elle est normalisée (schéma `http`, `https`, `ws`, `wss` seulement ; identifiants, port, requête, fragment, `www.` initiaux, `*.` initial et point final retirés ; hôte en minuscules et en punycode). Tout autre schéma est refusé.
 - L'effet est immédiat : le fichier est lu au démarrage, puis la page `shiper://blocklist` (bouton bouclier de la barre d'outils, ou saisie de `shiper://blocklist` dans l'adresse) modifie la liste et la réécrit de façon atomique, ligne par ligne. Les onglets qui affichent une adresse désormais listée sont fermés.
 - La liste est **prioritaire** sur le moteur de publicités. Une navigation vers une adresse listée est refusée avec un message dans la barre d'adresse ; une popup qui cible une adresse listée ne s'ouvre pas.
@@ -103,19 +106,20 @@ Le navigateur n'a volontairement presque pas de raccourcis propres. Ceux qui son
 | `Ctrl+Cmd+F` | idem |
 | `Échap` | quitte le plein écran **HTML** d'une page (vidéo, `requestFullscreen()`) ; ne quitte jamais le plein écran macOS |
 | `Cmd+Q` | quitte (fermeture ordonnée) |
-| `Cmd+W` | ferme la fenêtre, donc quitte l'application (il n'y a qu'une fenêtre ; il ferme la fenêtre, pas l'onglet) |
+| `Cmd+W` | ferme l'**onglet actif**, comme la croix de l'onglet ; sur le dernier onglet, il en ouvre un vierge à la place. Il ne ferme jamais la fenêtre et ne quitte pas l'application (le bouton rouge de la fenêtre et `Cmd+Q` quittent). Marche quelle que soit la vue qui a le clavier (page ou barre d'outils) ; l'entrée « Close Tab » du menu Fichier fait la même chose |
 | `Cmd+H`, `Cmd+Option+H`, `Cmd+M` | masquer, masquer les autres, réduire |
 | `Cmd+C`, `Cmd+X`, `Cmd+V`, `Cmd+A`, `Cmd+Z`, `Cmd+Maj+Z` | menu Édition standard |
 
 Dans la barre d'onglets : flèches gauche et droite, `Début` et `Fin` déplacent la sélection, `Entrée` ou `Espace` active l'onglet, `Suppr` ou `Retour arrière` le ferme, un clic du milieu le ferme. Dans la barre d'adresse : `Entrée` ouvre, `Échap` rétablit l'adresse courante.
 
-Il n'y a **pas** de `Cmd+T`, `Cmd+L`, `Cmd+R`, `Cmd+[` ni de raccourcis d'onglets : tout passe par la barre d'outils. (Les autres entrées du menu de l'application, comme Ouvrir, Enregistrer ou Imprimer, viennent du modèle de menu de CEF et ne sont pas reliées à des actions du navigateur.)
+Il n'y a **pas** de `Cmd+T`, `Cmd+L`, `Cmd+R`, `Cmd+[` ni d'autre raccourci d'onglet que `Cmd+W` : tout passe par la barre d'outils. Les autres entrées du menu de l'application viennent du modèle de menu de CEF et ne sont pas reliées à des actions du navigateur : Ouvrir, Enregistrer ou Imprimer, mais aussi « Nouveau » (`Cmd+N`) et « Rechercher » (`Cmd+F`, `Cmd+G`) existent dans les menus et **ne font rien**.
 
 Dans la barre d'adresse : une adresse avec schéma `http(s)://` est ouverte telle quelle ; `localhost` ou une IPv4 reçoit `http://` ; un texte sans espace contenant un point reçoit `https://` ; tout le reste est une recherche DuckDuckGo. Les schémas `javascript:`, `file:`, `data:`, `chrome:`, `devtools:`… ne sont jamais chargés (ils deviennent une recherche).
 
 ## Plein écran
 
 - **Plein écran d'une page** (bouton plein écran d'un lecteur vidéo, `element.requestFullscreen()`, y compris depuis une `<iframe allow="fullscreen">` d'un autre domaine) : seul le contenu de la fenêtre change. La barre d'outils est masquée et la page remplit la fenêtre ; **la fenêtre ne passe pas en plein écran macOS**. `Échap` ou le retour de la page rétablit la barre d'outils.
+- **Notice « Press Esc to exit full screen »** : quand une page passe en plein écran dans la fenêtre (la barre d'outils disparaît), le navigateur affiche pendant 3 secondes, en haut au centre, ce message natif (en anglais, comme le reste de l'interface). C'est une vue de la fenêtre séparée de la page, au-dessus d'elle : une page ne peut ni la recouvrir ni la retirer, ce qui limite le risque qu'elle dessine une fausse barre de navigateur. Elle disparaît aussi tout de suite à la sortie du plein écran (`Échap`, changement ou fermeture d'onglet) et réapparaît à chaque nouvelle entrée.
 - **Plein écran macOS** : `F11`, `Ctrl+Cmd+F` ou le bouton plein écran de la barre d'outils. En le quittant, la fenêtre retrouve la taille qu'elle avait avant. Le bouton vert de la fenêtre est traité comme votre propre demande (pas annulé), mais voir « Limites connues ».
 
 ## Permissions et popups
@@ -127,10 +131,12 @@ Politique **tout est refusé sauf** :
 
 Les **popups** (`window.open`, `target=_blank`, Cmd+clic) n'ouvrent jamais de fenêtre native : une popup autorisée devient un onglet. Elle est refusée si elle ne vient pas d'un geste de l'utilisateur, si sa cible est listée, si ce n'est pas du http(s) (ou exactement `about:blank`), ou au-delà de 5 ouvertures par 10 secondes pour une même page source.
 
+Un onglet ouvert par une page (popup, `target=_blank`, clic du milieu) et que vous n'avez pas encore navigué vous-même est **fermé** si sa navigation est bloquée parce qu'elle va vers une adresse listée, même après avoir chargé une page intermédiaire (un raccourcisseur de liens qui redirige par script ou par `<meta refresh>`, technique de « pop-under ») ; le focus revient alors à l'onglet d'origine s'il existe encore et si l'onglet fermé était au premier plan. Dès que vous naviguez vous-même dans cet onglet (barre d'adresse, précédent, suivant, recharger), une redirection bloquée n'affiche plus qu'un message et l'onglet reste. Un clic sur un lien de la popup ne compte pas comme une navigation de votre part.
+
 ## Listes de publicités
 
 - Une liste de départ est **embarquée** dans le binaire (`crates/shiper-app/resources/seed-filters.txt`) : les publicités les plus courantes sont bloquées dès la première requête, même hors ligne.
-- Au démarrage, si les listes en cache (`adblock/lists.txt`) manquent ou ont plus de **7 jours**, EasyList et EasyPrivacy (`https://easylist.to/easylist/easylist.txt` et `easyprivacy.txt`) sont téléchargées par un fil d'arrière-plan, puis le moteur est remplacé à chaud. Le cache est lu au démarrage, la liste de départ ne sert que sans cache. Le téléchargement est d'environ 3,7 Mo.
+- Au démarrage, si les listes en cache (`adblock/lists.txt`) manquent ou ont plus de **7 jours**, EasyList et EasyPrivacy (`https://easylist.to/easylist/easylist.txt` et `easyprivacy.txt`) sont téléchargées par un fil d'arrière-plan, puis le moteur est remplacé à chaud. Le cache est lu au démarrage, la liste de départ ne sert que sans cache. Si le moteur plante sur une requête, il est écarté puis reconstruit aussitôt, en arrière-plan, depuis le cache (sinon la liste de départ), sans attendre le prochain rafraîchissement. Le téléchargement est d'environ 3,7 Mo.
 - `SHIPER_NO_ADLIST_FETCH=1` désactive le téléchargement (la liste en cache ou celle de départ reste utilisée), par exemple :
 
 ```sh
@@ -176,10 +182,12 @@ Ce que le navigateur ne fait pas, ou fait autrement :
 - **WebSockets et liste de blocage** : `ws://` et `wss://` sont bloqués par un script PAC qui ne voit que des hôtes. Donc : un motif `hôte/chemin` ne bloque que le HTTP(S), pas les WebSockets ; `localhost`, `*.localhost`, `127.0.0.1` et `[::1]` contournent toujours le PAC (Chromium), leurs WebSockets ne sont pas bloquées ; les motifs IPv6 sont aussi limités au HTTP(S). La page `shiper://blocklist` marque ces motifs « HTTP only ».
 - **Les connexions déjà ouvertes** (un WebSocket établi) ne sont pas coupées quand on ajoute un motif : seules les nouvelles connexions sont refusées.
 - **Le proxy système est ignoré** : le PAC de blocage est posé dans le contexte de requêtes, et Chromium n'utilise alors plus les réglages de proxy de macOS.
-- **Service workers et shared workers** s'exécutent dans le contexte de requêtes de l'onglet qui les a créés (ils sont soumis à la même liste).
+- **Service workers et shared workers** s'exécutent dans le contexte de requêtes de l'onglet qui les a créés (ils sont soumis à la même liste). Si ce contexte propre à l'onglet ne peut pas être créé, l'onglet **n'est pas ouvert** (message « Could not open the tab safely. » et ligne dans la sortie d'erreur) plutôt que de retomber sur le contexte global, où ces workers échapperaient aux vérifications.
+- **Pas de téléchargements** : les téléchargements sont annulés silencieusement, sans boîte de dialogue ni message.
+- **`window.open` ne relie pas la popup à la page d'origine** : l'onglet ouvert n'a pas de `window.opener` et `window.open()` retourne `null`. Les connexions par popup (OAuth, 3-D Secure…) qui rendent la main à la page d'origine ne fonctionnent donc pas.
+- **Un onglet ouvert par une popup passe toujours au premier plan**, même pour un clic du milieu (pas d'ouverture en arrière-plan).
 - **Téléchargement des listes** : environ 3,7 Mo toutes les 7 jours, sur `easylist.to` (désactivable, voir plus haut).
 - **Menu des favoris natif** : tant qu'il est ouvert, la page et la barre d'outils sont en pause (la boucle de menu d'AppKit bloque les tâches de CEF), et il peut dépasser le bord droit de la fenêtre.
-- **Pas d'indication « Appuyez sur Échap pour quitter le plein écran »** (ni superposition) pour l'instant.
 - **Non testé à la main** : un vrai appui sur F11 (sur un clavier Mac, F11 est souvent « Afficher le bureau » et n'arrive peut-être jamais à l'app : utilisez `Ctrl+Cmd+F` ou le bouton), le bouton vert de la fenêtre, le trackpad et Mission Control, plusieurs écrans et densités (DPI), VoiceOver, les méthodes de saisie (IME), le survol réel à la souris. Le banc d'essai (debug) pilote CEF et le DOM, pas un humain.
 
 ## Licence et polices

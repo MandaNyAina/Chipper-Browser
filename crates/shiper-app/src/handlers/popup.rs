@@ -28,7 +28,7 @@ pub fn on_popup(source: i32, user_gesture: bool, target_url: String) -> Verdict 
     });
     match verdict {
         Verdict::Allow => tabs_task(move |t| {
-            t.new_tab(&target_url);
+            t.new_popup_tab(&target_url, source);
         }),
         Verdict::DenyNoGesture { notify: true } => {
             tabs_task(|t| t.notice("Pop-up blocked (it was not opened by a click)."))

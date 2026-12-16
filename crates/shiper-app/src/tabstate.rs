@@ -3,6 +3,16 @@
 
 use crate::bridge::{TabId, TabInfo};
 
+/// Notice shown when a tab cannot be created safely (no per-tab request context).
+pub const TAB_UNSAFE_NOTICE: &str = "Could not open the tab safely.";
+
+/// Fail closed: a tab without the per-tab request context would silently fall back to the
+/// shared global context, where service / shared workers would lose the blocklist checks.
+/// Returns the notice to show instead of creating the tab, or `None` to go ahead.
+pub fn refuse_tab_without_context(context_available: bool) -> Option<&'static str> {
+    (!context_available).then_some(TAB_UNSAFE_NOTICE)
+}
+
 /// One tab and what the UI shows for it.
 #[derive(Debug, Clone)]
 pub struct Entry<V> {
@@ -133,6 +143,15 @@ impl<V> TabList<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tab_is_refused_without_its_request_context() {
+        assert_eq!(
+            refuse_tab_without_context(false),
+            Some("Could not open the tab safely.")
+        );
+        assert_eq!(refuse_tab_without_context(true), None);
+    }
 
     #[test]
     fn ids_are_monotonic_and_never_reused() {

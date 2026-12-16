@@ -203,6 +203,50 @@ pub(super) fn shot(t: &TabManager, name: &str) {
     ));
 }
 
+/// Screenshots of every window of the app (the main window and any child window, such as a
+/// Views overlay), `<name>-<n>.png`. Only the app's own windows are captured.
+pub(super) fn shot_all(t: &TabManager, name: &str) {
+    let Some(dir) = std::env::var_os("SHIPER_SELFTEST_SHOTS") else {
+        return;
+    };
+    let _ = t;
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    let app = objc2_app_kit::NSApp(mtm);
+    let windows: Retained<AnyObject> = unsafe { msg_send![&*app, windows] };
+    let n: usize = unsafe { msg_send![&*windows, count] };
+    for i in 0..n {
+        let w: Retained<AnyObject> = unsafe { msg_send![&*windows, objectAtIndex: i] };
+        let num: isize = unsafe { msg_send![&*w, windowNumber] };
+        let visible: bool = unsafe { msg_send![&*w, isVisible] };
+        let frame: objc2_foundation::NSRect = unsafe { msg_send![&*w, frame] };
+        log(format!(
+            "window {i}: number={num} visible={visible} frame={:?}",
+            (
+                frame.origin.x,
+                frame.origin.y,
+                frame.size.width,
+                frame.size.height
+            )
+        ));
+        if visible && num > 0 {
+            let path = std::path::Path::new(&dir).join(format!("{name}-{i}.png"));
+            let _ = std::process::Command::new("/usr/sbin/screencapture")
+                .arg("-x")
+                .arg("-o")
+                .arg(format!("-l{num}"))
+                .arg(&path)
+                .status();
+        }
+    }
+}
+
+/// Forgets the key log (a part of the bench starting from a clean slate).
+pub(super) fn clear_keys() {
+    rec6(|r| r.keys.clear());
+}
+
 /// A click as a user makes it: the view gets the keyboard focus, then the mouse events.
 pub(super) fn click(t: &TabManager, id: u32, x: i32, y: i32) {
     if let Some(v) = t.view(id) {
@@ -217,7 +261,7 @@ pub(super) fn click(t: &TabManager, id: u32, x: i32, y: i32) {
     }
 }
 
-fn key(t: &TabManager, code: i32, mods: u32) {
+pub(super) fn key(t: &TabManager, code: i32, mods: u32) {
     log(format!(
         "Window::send_key_press vk={code:#x} flags={mods:#x}"
     ));
@@ -227,7 +271,7 @@ fn key(t: &TabManager, code: i32, mods: u32) {
 /// A real AppKit key press (keyDown + keyUp `NSEvent`s posted to the app queue), for
 /// shortcuts `Window::send_key_press` cannot express (it has no Cmd flag).
 /// `mac_code`: kVK_* virtual key; `flags`: NSEventModifierFlags.
-fn ns_key(t: &TabManager, mac_code: u16, chars: &str, plain: &str, flags: usize) {
+pub(super) fn ns_key(t: &TabManager, mac_code: u16, chars: &str, plain: &str, flags: usize) {
     let Some(n) = ns_window(t.window()) else {
         return;
     };
@@ -261,7 +305,7 @@ fn ns_key(t: &TabManager, mac_code: u16, chars: &str, plain: &str, flags: usize)
 
 /// NSEventModifierFlags.
 const NS_CONTROL: usize = 1 << 18;
-const NS_COMMAND: usize = 1 << 20;
+pub(super) const NS_COMMAND: usize = 1 << 20;
 const NS_FUNCTION: usize = 1 << 23;
 /// kVK_ANSI_F, kVK_F11.
 const KVK_F: u16 = 0x03;
@@ -363,26 +407,26 @@ fn mark(name: &str) {
     set_var(name, json!(n));
 }
 
-fn keys_seen(code: i32) -> Vec<Value> {
+pub(super) fn keys_seen(code: i32) -> Vec<Value> {
     rec6(|r| r.keys.iter().filter(|k| k[2] == code).cloned().collect()).unwrap_or_default()
 }
 
 /// Absolute schedule: each step runs `delay` ms after the previous one.
-struct Seq(i64);
+pub(super) struct Seq(pub(super) i64);
 
 impl Seq {
-    fn then(&mut self, delay: i64, f: impl FnOnce(&mut TabManager) + 'static) {
+    pub(super) fn then(&mut self, delay: i64, f: impl FnOnce(&mut TabManager) + 'static) {
         self.0 += delay;
         at(self.0, f);
     }
 }
 
-const VIDEO: (i32, i32) = (240, 135);
+pub(super) const VIDEO: (i32, i32) = (240, 135);
 const DIV: (i32, i32) = (600, 75);
 const IFRAME_ALLOW: (i32, i32) = (240, 435);
 const IFRAME_NO_ALLOW: (i32, i32) = (650, 400);
 /// macOS fullscreen animations take about a second.
-const OS_WAIT: i64 = 3000;
+pub(super) const OS_WAIT: i64 = 3000;
 
 // ------------------------------------------------------------------ scenario
 

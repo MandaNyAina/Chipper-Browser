@@ -15,14 +15,17 @@ use crate::bookmark_store;
 use crate::bridge::{self, TabId};
 use crate::fullscreen_plan::{Bounds, Controller, Step};
 use crate::handlers::request::{NavDecision, navigation_decision};
-use crate::tabstate::TabList;
+use crate::tabstate::{TabList, refuse_tab_without_context};
 use crate::window::{APP_NAME, ShellBrowserViewDelegate};
 use cef::*;
 use shiper_core::address::resolve_input;
 use shiper_core::fullscreen::Event as FsEvent;
-use shiper_core::popups::should_close_tab;
+use shiper_core::fullscreen_notice::{Action as NoticeAction, Notice};
+use shiper_core::popups::{
+    close_on_blocked_navigation, should_close_tab, tab_to_activate_after_close,
+};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 thread_local! {
     /// Browser ids of tabs closed by [`TabManager::close`], read synchronously by
@@ -45,8 +48,15 @@ pub struct TabManager {
     closing: Vec<BrowserView>,
     /// Tabs whose main frame finished loading at least once.
     loaded: HashSet<TabId>,
+    /// Tabs opened by a page (popup, `target=_blank`, middle click) that the user has not
+    /// navigated themselves yet, with the tab that opened them. A blocked navigation closes
+    /// such a tab even if it already loaded (pop-under through an intermediate page).
+    untouched_popups: HashMap<TabId, Option<TabId>>,
     /// HTML / OS fullscreen state of the window.
     fs: Controller,
+    /// "Press Esc to exit full screen": state (pure) and the native overlay it drives.
+    fs_notice: Notice,
+    fs_overlay: crate::fs_overlay::FsOverlay,
     /// A tab opened for the blocklist page whose browser did not exist yet: registered
     /// and loaded once its first page (about:blank) finished loading.
     pending_blocklist: Option<TabId>,
@@ -98,7 +108,10 @@ impl TabManager {
             list: TabList::new(),
             closing: Vec::new(),
             loaded: HashSet::new(),
+            untouched_popups: HashMap::new(),
             fs: Controller::new(),
+            fs_notice: Notice::new(),
+            fs_overlay: Default::default(),
             pending_blocklist: None,
         }
     }
@@ -116,19 +129,40 @@ impl TabManager {
         self.create_tab(&url)
     }
 
+    /// Opens a tab for a popup request of the page shown by browser `opener_browser`. The
+    /// tab counts as an untouched popup until the user navigates it themselves.
+    pub fn new_popup_tab(&mut self, url: &str, opener_browser: i32) -> TabId {
+        let opener = self.id_for_browser(opener_browser);
+        let id = self.new_tab(url);
+        if id != 0 {
+            self.untouched_popups.insert(id, opener);
+        }
+        id
+    }
+
     /// Creates and activates a tab on an already checked URL.
     fn create_tab(&mut self, url: &str) -> TabId {
         let mut client = self.client.clone();
         let mut delegate = ShellBrowserViewDelegate::new(0);
         // Every tab uses the tab request context (its handler also covers service and
-        // shared workers); the toolbar keeps the global one.
-        let mut context = crate::proxy::tab_context();
+        // shared workers); the toolbar keeps the global one. Fail closed: without it the
+        // tab would use the shared global context and its workers would escape the
+        // blocklist checks, so no tab is created.
+        let Some(mut context) = crate::proxy::tab_context().or_else(|| {
+            eprintln!("{APP_NAME}: no tab request context; the tab is not opened");
+            None
+        }) else {
+            if let Some(text) = refuse_tab_without_context(false) {
+                self.notice(text);
+            }
+            return 0;
+        };
         let view = browser_view_create(
             Some(&mut client),
             Some(&CefString::from(url)),
             Some(&BrowserSettings::default()),
             None,
-            context.as_mut(),
+            Some(&mut context),
             Some(&mut delegate),
         );
         let Some(view) = view else {
@@ -238,6 +272,8 @@ impl TabManager {
             return;
         };
         self.loaded.remove(&id);
+        let was_active = self.list.active_id() == Some(id);
+        let opener = self.untouched_popups.remove(&id).flatten();
         if self.pending_blocklist == Some(id) {
             self.pending_blocklist = None;
         }
@@ -257,6 +293,12 @@ impl TabManager {
             }
             None => self.content.remove_child_view(Some(&mut View::from(&view))),
         }
+        // Closing the foreground popup hands the focus back to the tab that opened it (if
+        // it still exists) instead of the list's neighbour; a background tab never moves it.
+        let opener_exists = opener.is_some_and(|o| self.contains(o));
+        if let Some(back) = tab_to_activate_after_close(was_active, opener, opener_exists) {
+            self.list.activate(back);
+        }
         if self.list.is_empty() {
             // On failure new_tab only posts a notice: the broadcast below still runs so
             // the UI never keeps showing the closed tab.
@@ -269,6 +311,19 @@ impl TabManager {
         }
         self.update_window_title();
         self.broadcast();
+    }
+
+    /// Cmd+W / the menu's "Close Tab": closes the active tab, as the toolbar's x does.
+    pub fn close_active(&mut self) {
+        if let Some(id) = self.list.active_id() {
+            self.close(id);
+        }
+    }
+
+    /// The user drives this tab now (address bar, back / forward / reload): it is no
+    /// longer an untouched popup.
+    fn user_navigated(&mut self, id: TabId) {
+        self.untouched_popups.remove(&id);
     }
 
     /// Called (as a task) after `do_close` accepted closing `browser_id`.
@@ -320,6 +375,7 @@ impl TabManager {
         if !self.contains(id) {
             return;
         }
+        self.user_navigated(id);
         // Typed `shiper://blocklist`: this tab becomes the blocklist tab (same registration
         // as the toolbar's button). Every other shiper:// address stays refused.
         if is_blocklist_url(&url) {
@@ -347,6 +403,7 @@ impl TabManager {
     }
 
     pub fn go_back(&mut self, id: TabId) {
+        self.user_navigated(id);
         if let Some(b) = self.browser(id).filter(|b| b.can_go_back() == 1) {
             self.arm_if_blocklist_tab(id, -1);
             b.go_back();
@@ -354,6 +411,7 @@ impl TabManager {
     }
 
     pub fn go_forward(&mut self, id: TabId) {
+        self.user_navigated(id);
         if let Some(b) = self.browser(id).filter(|b| b.can_go_forward() == 1) {
             self.arm_if_blocklist_tab(id, 1);
             b.go_forward();
@@ -361,6 +419,7 @@ impl TabManager {
     }
 
     pub fn reload(&mut self, id: TabId) {
+        self.user_navigated(id);
         self.arm_if_blocklist_tab(id, 0);
         if let Some(b) = self.browser(id) {
             b.reload();
@@ -540,15 +599,20 @@ impl TabManager {
     }
 
     /// A main-frame navigation was cancelled by `handlers::request` (listed URL or
-    /// `shiper://`). A tab that never loaded anything (e.g. a popup tab whose first
-    /// navigation redirected to a listed URL) is closed; otherwise a notice is shown
-    /// and the address bar gets the real URL back.
+    /// `shiper://`). The tab is closed when [`close_on_blocked_navigation`] says so: it
+    /// never loaded anything (a popup whose first navigation redirected to a listed URL),
+    /// or it is a popup the user has not navigated themselves (a pop-under hopping through
+    /// an intermediate page). Otherwise a notice is shown and the address bar gets the real
+    /// URL back. A link the user clicks in a popup does not count as the user navigating
+    /// it (only the address bar and back / forward / reload do): such a tab is still
+    /// closed when the click leads to a listed host.
     pub fn on_navigation_blocked(&mut self, browser_id: i32, url: String, d: NavDecision) {
         let Some(id) = self.id_for_browser(browser_id) else {
             return;
         };
         self.notice(&blocked_notice(&url, d));
-        if !self.loaded.contains(&id) {
+        let untouched = self.untouched_popups.contains_key(&id);
+        if close_on_blocked_navigation(self.loaded.contains(&id), untouched) {
             self.close(id);
         } else {
             self.restore_url(id);
@@ -668,6 +732,10 @@ impl TabManager {
                     }
                 }
                 Step::Chrome { hidden } => {
+                    // The toolbar going away is when a page could fake a browser: tell
+                    // the user how to leave (and drop the notice when it comes back).
+                    let actions = self.fs_notice.fullscreen(hidden);
+                    self.run_notice(actions);
                     // The BoxLayout gives a hidden toolbar's 88 px to the tab panel, so the
                     // active tab covers the whole content area of the window.
                     self.toolbar.set_visible((!hidden) as i32);
@@ -680,6 +748,38 @@ impl TabManager {
                 Step::SetWindowBounds(b) => self.window.set_bounds(Some(&to_rect(&b))),
             }
         }
+    }
+
+    /// Executes the fullscreen notice's actions (see [`NoticeAction`]).
+    fn run_notice(&mut self, actions: Vec<NoticeAction>) {
+        for a in actions {
+            match a {
+                NoticeAction::Show => {
+                    let shown = self.fs_overlay.show(&self.window);
+                    if !shown {
+                        eprintln!("{APP_NAME}: could not show the fullscreen notice");
+                    }
+                    crate::selftest_hook!(on_fs_notice(true, shown));
+                }
+                NoticeAction::HideAfter { token, ms } => {
+                    crate::window::later(ms, move || {
+                        crate::window::tabs_task(move |t| {
+                            let actions = t.fs_notice.timeout(token);
+                            t.run_notice(actions);
+                        })
+                    });
+                }
+                NoticeAction::Hide => {
+                    self.fs_overlay.hide();
+                    crate::selftest_hook!(on_fs_notice(false, false));
+                }
+            }
+        }
+    }
+
+    /// Whether the fullscreen notice is up (selftest).
+    pub fn fs_notice_visible(&self) -> bool {
+        self.fs_notice.visible() && self.fs_overlay.is_up()
     }
 
     // -------------------------------------------------------------- events to the UI

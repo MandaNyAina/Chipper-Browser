@@ -14,10 +14,12 @@ use cef::*;
 use serde_json::{Value, json};
 use std::sync::{Mutex, OnceLock};
 
+mod final_fix;
 mod task5;
 mod task6;
 mod task7;
 
+pub use final_fix::on_fs_notice;
 pub use task6::{
     on_fullscreen_key, on_fullscreen_steps, on_html_fullscreen, on_render_terminated,
     on_window_fullscreen_transition,
@@ -258,6 +260,10 @@ pub fn start() {
     let base = base.to_string();
     if std::env::var_os("SHIPER_SELFTEST_LOSSY").is_some() {
         later(3000, move || task5::start_lossy(&base));
+        return;
+    }
+    if std::env::var("SHIPER_SELFTEST_ONLY").as_deref() == Ok("final") {
+        later(3000, move || final_fix::start(&base));
         return;
     }
     if std::env::var("SHIPER_SELFTEST_ONLY").as_deref() == Ok("task7") {

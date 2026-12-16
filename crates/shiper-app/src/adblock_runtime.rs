@@ -209,7 +209,9 @@ pub fn recover(paths: Option<&CachePaths>, engine: &SharedEngine) -> Recovered {
         }
     }));
     attempt.unwrap_or_else(|_| {
-        eprintln!("{TAG} rebuilding the engine panicked; ads are not blocked until the next refresh");
+        eprintln!(
+            "{TAG} rebuilding the engine panicked; ads are not blocked until the next refresh"
+        );
         Recovered::Nothing
     })
 }
@@ -236,7 +238,11 @@ pub fn rebuild_in_background() {
         .spawn(move || {
             let engine = shared().clone();
             let r = recover(PATHS.get(), &engine);
-            eprintln!("{TAG} engine rebuilt after a panic ({r:?})");
+            if r == Recovered::Nothing {
+                eprintln!("{TAG} no engine could be rebuilt after a panic");
+            } else {
+                info(format!("engine rebuilt after a panic ({r:?})"));
+            }
             REBUILD.lock().unwrap_or_else(|e| e.into_inner()).0 = false;
         });
     if let Err(e) = spawned {
@@ -624,7 +630,9 @@ mod tests {
     fn rebuild_is_rate_limited() {
         assert!(rebuild_due(None));
         assert!(!rebuild_due(Some(Duration::from_secs(1))));
-        assert!(!rebuild_due(Some(MIN_REBUILD_GAP - Duration::from_millis(1))));
+        assert!(!rebuild_due(Some(
+            MIN_REBUILD_GAP - Duration::from_millis(1)
+        )));
         assert!(rebuild_due(Some(MIN_REBUILD_GAP)));
     }
 

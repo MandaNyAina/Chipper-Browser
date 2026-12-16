@@ -9,6 +9,8 @@
 //!   (Alloy does not do it by itself); F11 and Ctrl+Cmd+F toggle the user's OS
 //!   fullscreen whichever view has the keyboard focus. `Window::set_accelerator` cannot
 //!   express Cmd, so both keys are handled here, before the page sees them.
+//! - Cmd+W (both kinds, same handler): closes the active tab (`window::close_active_tab`),
+//!   never the window.
 //! - [`on_render_process_terminated`] (tab `RequestHandler`): a crashed renderer no longer
 //!   holds a fullscreen.
 //!
@@ -104,6 +106,12 @@ wrap_keyboard_handler! {
                     tabs_task(|t| t.toggle_os_fullscreen());
                     1
                 }
+                Some(KeyAction::CloseTab) => {
+                    // Whichever view has the focus; the menu item "Close Tab" (same key)
+                    // never sees the event, and never performs `performClose:`.
+                    crate::window::close_active_tab();
+                    1
+                }
                 None => 0,
             }
         }
@@ -122,7 +130,7 @@ mod tests {
         assert_eq!(flags::ALT, F::EVENTFLAG_ALT_DOWN.0);
         assert_eq!(flags::COMMAND, F::EVENTFLAG_COMMAND_DOWN.0);
         assert_eq!(flags::IS_REPEAT, F::EVENTFLAG_IS_REPEAT.0);
-        assert_eq!((vk::ESCAPE, vk::F, vk::F11), (27, 70, 122));
+        assert_eq!((vk::ESCAPE, vk::F, vk::F11, vk::W), (27, 70, 122, 87));
     }
 
     #[test]

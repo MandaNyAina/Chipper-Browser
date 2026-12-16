@@ -145,13 +145,15 @@ impl Controller {
     }
 }
 
-/// Fullscreen shortcut triggered by a key event.
+/// Shortcut triggered by a key event (fullscreen keys and Cmd+W).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyAction {
     /// Escape while the page is in HTML fullscreen: `host.exit_fullscreen(1)`.
     ExitHtmlFullscreen,
     /// F11 or Ctrl+Cmd+F: the user's OS-fullscreen toggle.
     ToggleOsFullscreen,
+    /// Cmd+W: close the active tab (never the window; the last tab becomes a blank one).
+    CloseTab,
 }
 
 /// Key event kinds, mirroring `cef_key_event_type_t` (checked by a test in
@@ -179,14 +181,16 @@ pub mod vk {
     pub const ESCAPE: i32 = 0x1B;
     pub const F: i32 = 0x46;
     pub const F11: i32 = 0x7A;
+    pub const W: i32 = 0x57;
 }
 
-/// Maps a key event to a fullscreen shortcut. Only key-down events act (`RawKeyDown`,
+/// Maps a key event to a shortcut. Only key-down events act (`RawKeyDown`,
 /// or `KeyDown` on platforms that send it), never auto-repeats.
 /// - Escape (any modifiers) → [`KeyAction::ExitHtmlFullscreen`], only while
 ///   `page_in_html_fullscreen` (otherwise the page gets it; Escape never leaves OS
 ///   fullscreen).
 /// - F11 without Ctrl/Alt/Cmd/Shift, or exactly Ctrl+Cmd+F → [`KeyAction::ToggleOsFullscreen`].
+/// - Exactly Cmd+W → [`KeyAction::CloseTab`].
 pub fn key_action(
     kind: KeyKind,
     code: i32,
@@ -202,6 +206,7 @@ pub fn key_action(
         vk::ESCAPE if page_in_html_fullscreen => Some(KeyAction::ExitHtmlFullscreen),
         vk::F11 if mods == 0 => Some(KeyAction::ToggleOsFullscreen),
         vk::F if mods == flags::CONTROL | flags::COMMAND => Some(KeyAction::ToggleOsFullscreen),
+        vk::W if mods == flags::COMMAND => Some(KeyAction::CloseTab),
         _ => None,
     }
 }
@@ -509,5 +514,28 @@ mod tests {
             None
         );
         assert_eq!(key_action(RawKeyDown, 0x41, 0, true), None);
+    }
+
+    #[test]
+    fn cmd_w_closes_the_tab_only_as_exactly_cmd_w() {
+        use KeyAction::*;
+        use KeyKind::*;
+        use flags::*;
+        assert_eq!(
+            key_action(RawKeyDown, vk::W, COMMAND, false),
+            Some(CloseTab)
+        );
+        assert_eq!(key_action(KeyDown, vk::W, COMMAND, true), Some(CloseTab));
+        // Plain W, other modifiers, auto-repeat and non key-down events are not it.
+        assert_eq!(key_action(RawKeyDown, vk::W, 0, false), None);
+        assert_eq!(key_action(RawKeyDown, vk::W, CONTROL, false), None);
+        assert_eq!(key_action(RawKeyDown, vk::W, COMMAND | SHIFT, false), None);
+        assert_eq!(key_action(RawKeyDown, vk::W, COMMAND | ALT, false), None);
+        assert_eq!(
+            key_action(RawKeyDown, vk::W, COMMAND | IS_REPEAT, false),
+            None
+        );
+        assert_eq!(key_action(KeyUp, vk::W, COMMAND, false), None);
+        assert_eq!(key_action(Char, vk::W, COMMAND, false), None);
     }
 }

@@ -294,7 +294,7 @@ fn on_window_created(window: Window) {
 
 // ------------------------------------------------------------------ closing
 
-/// Window close request (red button, Cmd+W, `request_quit`): ask every browser to
+/// Window close request (red button, `request_quit`): ask every browser to
 /// close; the window closes once all of them agreed (CEF calls us again).
 fn can_close() -> i32 {
     let views: Option<Vec<BrowserView>> = SHELL.with(|s| {
@@ -321,6 +321,12 @@ fn can_close() -> i32 {
         }
     }
     all
+}
+
+/// Cmd+W / menu "Close Tab": closes the active tab like the toolbar's x (the last tab is
+/// replaced by a blank one). Never closes the window: the red button and Cmd+Q quit.
+pub fn close_active_tab() {
+    tabs_task(|t| t.close_active());
 }
 
 /// Cmd+Q / app menu Quit / selftest end: close the window, which closes the browsers;
