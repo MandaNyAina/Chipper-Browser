@@ -1,0 +1,468 @@
+//! Debug-only end-to-end self test of the shell. Compiled out of release builds
+//! (`#[cfg(debug_assertions)]` in lib.rs) and inert unless `SHIPER_SELFTEST` is set to
+//! the base URL of a local test server serving `page1.html`, `page2.html`,
+//! `noquery.html` and `popup.html`. Drives the real `TabManager`, the real toolbar bridge
+//! and page browsers, then prints one `SELFTEST_REPORT {json}` line and quits.
+
+use crate::client::Kind;
+use crate::tabs::TabManager;
+use crate::window::{self, later, shell_task, tabs_task};
+use cef::*;
+use serde_json::{Value, json};
+use std::sync::{Mutex, OnceLock};
+
+static BASE: OnceLock<Option<String>> = OnceLock::new();
+
+#[derive(Default)]
+struct Rec {
+    checks: Vec<Value>,
+    toolbar_titles: Vec<String>,
+    load_ends: Vec<(String, i32, String, i32)>,
+    scheme_requests: Vec<(String, i32)>,
+    created: Vec<i32>,
+    closed: Vec<i32>,
+    vars: serde_json::Map<String, Value>,
+}
+
+static REC: Mutex<Option<Rec>> = Mutex::new(None);
+
+fn base() -> Option<&'static str> {
+    BASE.get().and_then(|b| b.as_deref())
+}
+
+fn rec<R>(f: impl FnOnce(&mut Rec) -> R) -> Option<R> {
+    base()?;
+    let mut g = REC.lock().ok()?;
+    Some(f(g.get_or_insert_with(Rec::default)))
+}
+
+fn log(msg: impl AsRef<str>) {
+    if base().is_some() {
+        println!("[selftest] {}", msg.as_ref());
+    }
+}
+
+fn check(name: &str, pass: bool, detail: Value) {
+    log(format!(
+        "{} {name} {detail}",
+        if pass { "PASS" } else { "FAIL" }
+    ));
+    rec(|r| {
+        r.checks
+            .push(json!({ "name": name, "pass": pass, "detail": detail }))
+    });
+}
+
+fn set_var(k: &str, v: Value) {
+    rec(|r| r.vars.insert(k.to_string(), v));
+}
+
+fn var(k: &str) -> Value {
+    rec(|r| r.vars.get(k).cloned())
+        .flatten()
+        .unwrap_or(Value::Null)
+}
+
+fn var_u32(k: &str) -> u32 {
+    var(k)
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(0)
+}
+
+// ------------------------------------------------------------------ hooks
+
+pub fn init() {
+    BASE.get_or_init(|| {
+        std::env::var("SHIPER_SELFTEST")
+            .ok()
+            .filter(|s| !s.is_empty())
+    });
+    log(format!("enabled, base={:?}", base()));
+}
+
+pub fn on_scheme_request(url: &str, status: i32) {
+    log(format!("scheme {status} {url}"));
+    rec(|r| r.scheme_requests.push((url.to_string(), status)));
+}
+
+pub fn on_toolbar_title(title: String) {
+    log(format!("toolbar title: {title}"));
+    rec(|r| r.toolbar_titles.push(title));
+}
+
+pub fn on_main_frame_load_end(kind: Kind, browser_id: i32, url: &str, status: i32) {
+    log(format!(
+        "load_end {kind:?} b{browser_id} status={status} {url}"
+    ));
+    rec(|r| {
+        r.load_ends
+            .push((format!("{kind:?}"), browser_id, url.to_string(), status))
+    });
+}
+
+pub fn on_browser_created(id: i32) {
+    rec(|r| r.created.push(id));
+}
+
+pub fn on_browser_closed(id: i32) {
+    rec(|r| r.closed.push(id));
+}
+
+// ------------------------------------------------------------------ helpers
+
+fn js_in_toolbar(code: &'static str) {
+    shell_task(move |s| {
+        if let Some(f) = s
+            .toolbar
+            .as_ref()
+            .and_then(|t| t.browser())
+            .and_then(|b| b.main_frame())
+        {
+            f.execute_java_script(Some(&CefString::from(code)), None, 0);
+        }
+    });
+}
+
+fn js_in_tab(t: &TabManager, id: u32, code: &str) {
+    if let Some(f) = t.browser(id).and_then(|b| b.main_frame()) {
+        f.execute_java_script(Some(&CefString::from(code)), None, 0);
+    }
+}
+
+fn tab_json(t: &TabManager) -> Value {
+    serde_json::to_value(t.snapshot()).unwrap_or(Value::Null)
+}
+
+fn find(t: &TabManager, id: u32) -> Value {
+    tab_json(t)
+        .as_array()
+        .and_then(|a| a.iter().find(|x| x["id"] == id).cloned())
+        .unwrap_or(Value::Null)
+}
+
+fn last_toolbar_title(prefix: &str) -> Option<String> {
+    rec(|r| {
+        r.toolbar_titles
+            .iter()
+            .rev()
+            .find(|t| t.starts_with(prefix))
+            .cloned()
+    })
+    .flatten()
+}
+
+/// Steps run at absolute times (ms after window creation).
+fn at(ms: i64, f: impl FnOnce(&mut TabManager) + 'static) {
+    later(ms, move || tabs_task(f));
+}
+
+// ------------------------------------------------------------------ scenario
+
+pub fn start() {
+    let Some(base) = base() else { return };
+    let base = base.to_string();
+    log("scenario start");
+
+    // 1. Toolbar loaded from shiper://ui/index.html, UI rendered the initial tab.
+    at(2500, |t| {
+        let ok = rec(|r| {
+            r.load_ends
+                .iter()
+                .any(|(k, _, u, s)| k == "Toolbar" && u == "shiper://ui/index.html" && *s == 200)
+        })
+        .unwrap_or(false);
+        check(
+            "toolbar_loaded_from_shiper_ui",
+            ok,
+            json!(rec(|r| r.load_ends.clone())),
+        );
+        let tabs = tab_json(t);
+        let one_blank =
+            tabs.as_array().map(|a| a.len()) == Some(1) && tabs[0]["url"] == "about:blank";
+        check("initial_single_blank_tab", one_blank, tabs.clone());
+        set_var("first_id", tabs[0]["id"].clone());
+        let assets_ok = rec(|r| {
+            [
+                "shiper://ui/index.html",
+                "shiper://ui/js/app.js",
+                "shiper://ui/css/app.css",
+            ]
+            .iter()
+            .all(|u| r.scheme_requests.iter().any(|(x, s)| x == u && *s == 200))
+        })
+        .unwrap_or(false);
+        check(
+            "ui_assets_served_200",
+            assets_ok,
+            json!(rec(|r| r.scheme_requests.clone())),
+        );
+    });
+    js_at(
+        2600,
+        "document.title='DOMTABS:'+document.querySelectorAll('#tabs .tab').length",
+    );
+    later(3000, || {
+        let t = last_toolbar_title("DOMTABS:");
+        check(
+            "toolbar_dom_renders_tabs_changed",
+            t.as_deref() == Some("DOMTABS:1"),
+            json!(t),
+        );
+    });
+
+    // 2. new_tab -> navigate (address-bar style input) -> back.
+    let b = base.clone();
+    at(3200, move |t| {
+        let id = t.new_tab(&format!("{b}/page1.html"));
+        set_var("a", json!(id));
+    });
+    let b = base.clone();
+    at(5500, move |t| {
+        let a = var_u32("a");
+        let tab = find(t, a);
+        check(
+            "new_tab_loaded_and_active",
+            tab["active"] == true && tab["title"] == "Page 1" && tab["loading"] == false,
+            tab,
+        );
+        // Input without scheme, as typed in the address bar (resolve_input adds http://).
+        let input = b.trim_start_matches("http://").to_string() + "/page2.html";
+        t.navigate(a, &input);
+    });
+    at(8000, |t| {
+        let a = var_u32("a");
+        let tab = find(t, a);
+        let ok = tab["title"] == "Page 2"
+            && tab["url"]
+                .as_str()
+                .is_some_and(|u| u.ends_with("/page2.html"))
+            && tab["canGoBack"] == true;
+        check("navigate_resolves_input_and_tracks_state", ok, tab);
+        t.go_back(a);
+    });
+    at(10000, |t| {
+        let a = var_u32("a");
+        let tab = find(t, a);
+        check(
+            "go_back",
+            tab["title"] == "Page 1" && tab["canGoForward"] == true,
+            tab,
+        );
+        t.activate(var_u32("first_id"));
+    });
+    at(10500, |t| {
+        let first = var_u32("first_id");
+        check(
+            "activate",
+            t.active_id() == Some(first),
+            json!({"active": t.active_id(), "expected": first}),
+        );
+        set_var("count_before_bridge", json!(t.snapshot().len()));
+    });
+
+    // 3. The real bridge from the toolbar page: a valid op and an invalid one.
+    let q = format!(
+        "window.cefQuery({{request: JSON.stringify({{op:'tab.new',url:'{base}/noquery.html'}}),\
+         onSuccess: r => document.title='Q1:ok:'+r, onFailure: (c,m) => document.title='Q1:fail:'+m}});"
+    );
+    let q: &'static str = Box::leak(q.into_boxed_str());
+    js_at(11000, q);
+    js_at(
+        11500,
+        "window.cefQuery({request:'{\"op\":\"tab.explode\"}',onSuccess:r=>document.title='Q2:ok:'+r,\
+         onFailure:(c,m)=>document.title='Q2:fail:'+m});",
+    );
+    at(14000, |t| {
+        let q1 = last_toolbar_title("Q1:");
+        let q2 = last_toolbar_title("Q2:");
+        let before = var_u32("count_before_bridge") as usize;
+        let tabs = t.snapshot();
+        check(
+            "bridge_tab_new_from_toolbar",
+            q1.as_deref() == Some("Q1:ok:ok") && tabs.len() == before + 1,
+            json!({"q1": q1, "tabs": tabs.len(), "before": before}),
+        );
+        check(
+            "bridge_rejects_unknown_op",
+            q2.as_deref() == Some("Q2:fail:unknown op"),
+            json!(q2),
+        );
+        // The page reports `typeof window.cefQuery` in its title.
+        let b = tabs.iter().find(|x| x.url.ends_with("/noquery.html"));
+        check(
+            "web_page_has_no_cefQuery",
+            b.is_some_and(|b| b.title == "cefQuery:undefined"),
+            json!(b.map(|b| &b.title)),
+        );
+        if let Some(b) = b {
+            set_var("b", json!(b.id));
+            // A tab showing the UI page itself: the renderer injects cefQuery (main
+            // frame is shiper://ui/) but the browser process must refuse it.
+            t.navigate(b.id, "shiper://ui/index.html");
+        }
+        set_var("count_before_ui_in_tab", json!(tabs.len()));
+    });
+    at(16000, |t| {
+        let b = var_u32("b");
+        js_in_tab(
+            t,
+            b,
+            "document.title='ATTEMPT:'+typeof window.cefQuery; if (window.cefQuery) window.cefQuery(\
+             {request:'{\"op\":\"tab.new\"}',onSuccess:()=>document.title='LEAK',\
+             onFailure:(c,m)=>document.title='DENIED:'+m});",
+        );
+    });
+    at(18500, |t| {
+        let b = var_u32("b");
+        let tab = find(t, b);
+        let before = var_u32("count_before_ui_in_tab") as usize;
+        check(
+            "ui_page_in_tab_cannot_use_bridge",
+            t.snapshot().len() == before && tab["title"] != "LEAK",
+            json!({"tab": tab, "tabs": t.snapshot().len(), "before": before}),
+        );
+        t.navigate(b, "shiper://ui/nope");
+    });
+    at(20500, |t| {
+        let b = var_u32("b");
+        let browser_id = t.browser(b).map(|x| x.identifier()).unwrap_or(-2);
+        let got = rec(|r| {
+            r.load_ends
+                .iter()
+                .any(|(_, id, u, s)| *id == browser_id && u == "shiper://ui/nope" && *s == 404)
+                && r.scheme_requests
+                    .iter()
+                    .any(|(u, s)| u == "shiper://ui/nope" && *s == 404)
+        })
+        .unwrap_or(false);
+        check("unknown_shiper_path_is_404", got, find(t, b));
+    });
+
+    // 4. window.open (on load and on a real click) -> new tab, never a native window.
+    let b2 = base.clone();
+    at(21000, move |t| {
+        let b = var_u32("b");
+        set_var("count_before_popup", json!(t.snapshot().len()));
+        t.activate(b);
+        t.navigate(b, &format!("{b2}/popup.html"));
+    });
+    at(23500, |t| {
+        let b = var_u32("b");
+        if let Some(host) = t.browser(b).and_then(|x| x.host()) {
+            let e = MouseEvent {
+                x: 200,
+                y: 200,
+                modifiers: 0,
+            };
+            host.send_mouse_move_event(Some(&e), 0);
+            host.send_mouse_click_event(Some(&e), MouseButtonType::LEFT, 0, 1);
+            host.send_mouse_click_event(Some(&e), MouseButtonType::LEFT, 1, 1);
+        }
+    });
+    at(26500, |t| {
+        let before = var_u32("count_before_popup") as usize;
+        let tabs = t.snapshot();
+        let popups: Vec<_> = tabs
+            .iter()
+            .filter(|x| x.url.contains("page1.html?popup="))
+            .collect();
+        let alive = rec(|r| r.created.len() as i64 - r.closed.len() as i64).unwrap_or(-1);
+        let expected_alive = 1 + t.all_views().len() as i64;
+        check(
+            "window_open_becomes_tab_not_window",
+            !popups.is_empty()
+                && tabs.len() == before + popups.len()
+                && window::windows_created() == 1
+                && alive == expected_alive,
+            json!({
+                "popup_tabs": popups.iter().map(|p| &p.url).collect::<Vec<_>>(),
+                "tabs": tabs.len(), "before": before,
+                "windows_created": window::windows_created(),
+                "browsers_alive": alive, "expected_alive": expected_alive,
+            }),
+        );
+    });
+
+    // 5. Focus trap (spike report section 2): open two tabs back to back, so the hidden
+    // one finishes loading after the active one was shown; the active page must keep
+    // the keyboard focus.
+    let b3 = base.clone();
+    at(27000, move |t| {
+        let c = t.new_tab(&format!("{b3}/page1.html?focus=hidden"));
+        let d = t.new_tab(&format!("{b3}/page2.html?focus=active"));
+        set_var("c", json!(c));
+        set_var("d", json!(d));
+    });
+    at(30000, |t| {
+        for k in ["c", "d"] {
+            js_in_tab(t, var_u32(k), "document.title='F:'+document.hasFocus()");
+        }
+    });
+    at(31000, |t| {
+        let (c, d) = (find(t, var_u32("c")), find(t, var_u32("d")));
+        check(
+            "active_tab_keeps_focus_when_hidden_tab_loads",
+            d["active"] == true && d["title"] == "F:true" && c["title"] == "F:false",
+            json!({"hidden": c, "active": d}),
+        );
+        let tabs = t.snapshot();
+        set_var("max_id", json!(tabs.iter().map(|x| x.id).max()));
+        // 6. Close every tab; closing the last one opens a blank tab.
+        for id in tabs.iter().map(|x| x.id) {
+            t.close(id);
+        }
+    });
+    at(34000, |t| {
+        let tabs = t.snapshot();
+        let max_id = var_u32("max_id");
+        let alive = rec(|r| r.created.len() as i64 - r.closed.len() as i64).unwrap_or(-1);
+        check(
+            "close_last_tab_opens_blank_tab",
+            tabs.len() == 1
+                && tabs[0].url == "about:blank"
+                && tabs[0].active
+                && tabs[0].id > max_id,
+            json!({"tabs": tabs}),
+        );
+        check(
+            "closed_tab_browsers_destroyed",
+            alive == 2 && t.all_views().len() == 1,
+            json!({"browsers_alive": alive, "expected": 2}),
+        );
+    });
+    js_at(
+        34200,
+        "document.title='DOMTABS:'+document.querySelectorAll('#tabs .tab').length",
+    );
+    later(34700, || {
+        let t = last_toolbar_title("DOMTABS:");
+        check(
+            "toolbar_dom_after_close_all",
+            t.as_deref() == Some("DOMTABS:1"),
+            json!(t),
+        );
+        report();
+        window::request_quit();
+    });
+}
+
+fn js_at(ms: i64, code: &'static str) {
+    later(ms, move || js_in_toolbar(code));
+}
+
+fn report() {
+    let out = rec(|r| {
+        let all = r.checks.iter().all(|c| c["pass"] == true);
+        json!({
+            "all_pass": all,
+            "passed": r.checks.iter().filter(|c| c["pass"] == true).count(),
+            "total": r.checks.len(),
+            "checks": r.checks,
+            "toolbar_titles": r.toolbar_titles,
+        })
+    });
+    if let Some(out) = out {
+        println!("SELFTEST_REPORT {out}");
+    }
+}

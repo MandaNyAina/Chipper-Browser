@@ -1,0 +1,50 @@
+[package]
+name = "shiper-app"
+version = "0.1.0"
+edition = "2024"
+description = "Shiper Browser: CEF shell (window, toolbar, tabs, shiper:// scheme, UI bridge)"
+publish = false
+
+[lib]
+name = "shiper_app"
+path = "src/lib.rs"
+doctest = false
+
+[[bin]]
+name = "shiper"
+path = "src/main.rs"
+test = false
+
+[[bin]]
+name = "shiper_helper"
+path = "src/bin/shiper_helper.rs"
+test = false
+
+[[bin]]
+name = "bundle"
+path = "src/bin/bundle.rs"
+test = false
+
+# Read by cef::build_util (debug `build_bundle`); the release path in src/bin/bundle.rs
+# passes the same values explicitly.
+[package.metadata.cef.bundle]
+helper_name = "shiper_helper"
+resources_path = "resources"
+
+[dependencies]
+shiper-core = { path = "../shiper-core" }
+# Default features = sandbox + build-util + resources.
+cef = "=158.1.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+semver = "1"
+objc2 = "0.6.3"
+objc2-foundation = "0.3.2"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "NSApplication",
+    "NSEvent",
+    "NSResponder",
+    "NSUserInterfaceValidation",
+    "NSView",
+    "NSWindow",
+] }

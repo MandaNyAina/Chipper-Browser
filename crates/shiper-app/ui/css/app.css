@@ -1,0 +1,67 @@
+/* Provisional toolbar style (Task 7 replaces it). */
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  height: 80px;
+  overflow: hidden;
+  font: 13px -apple-system, system-ui, sans-serif;
+  background: #eeeeee;
+  color: #0a0a0a;
+  user-select: none;
+}
+#strip, #bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  height: 40px;
+}
+#tabs { display: flex; gap: 2px; min-width: 0; overflow: hidden; }
+.tab {
+  display: flex;
+  align-items: center;
+  max-width: 200px;
+  min-width: 60px;
+  height: 30px;
+  border-radius: 6px;
+  background: #e0e0e0;
+}
+.tab.active { background: #f8f8f8; }
+.tab.loading .tab-title { font-style: italic; }
+.tab-title {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+.tab-close, #new-tab, #bar button {
+  min-width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+.tab-close:hover, #new-tab:hover, #bar button:hover:not(:disabled) { background: #d6d6d6; }
+#bar button:disabled { opacity: 0.35; }
+#address-form { flex: 1; }
+#address {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid #cccccc;
+  border-radius: 6px;
+  background: #f8f8f8;
+  font: inherit;
+}
+#address:focus { outline: 2px solid #1f6b3a; outline-offset: -1px; }
+#notice { max-width: 30%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #8a1f1f; }
