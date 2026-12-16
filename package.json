@@ -1,0 +1,27 @@
+{
+  "name": "shiper-browser",
+  "version": "1.0.0",
+  "description": "",
+  "main": "out/main/main.js",
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "build": "tsc -p .",
+    "start": "tsc -p . && electron ."
+  },
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@ghostery/adblocker-electron": "^2.20.3",
+    "cross-fetch": "^4.1.0",
+    "electron": "^45.7.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "private": true
+}
