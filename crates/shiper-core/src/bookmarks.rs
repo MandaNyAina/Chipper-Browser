@@ -95,6 +95,29 @@ impl Bookmarks {
         Ok(now_bookmarked)
     }
 
+    /// Removes the page (same rule as [`contains`](Self::contains)). Returns whether a
+    /// bookmark was removed. A missing file stays missing; an unreadable or corrupt file is
+    /// handled as in [`toggle`](Self::toggle).
+    pub fn remove(&mut self, url: &str) -> io::Result<bool> {
+        let (mut items, corrupt) = match self.load() {
+            Loaded::Clean(v) => (v, false),
+            Loaded::Corrupt(v) => (v, true),
+            Loaded::Unreadable(e) => return Err(e),
+        };
+        let k = key(url);
+        let before = items.len();
+        items.retain(|b| key(&b.url) != k);
+        if items.len() == before {
+            return Ok(false);
+        }
+        if corrupt {
+            self.backup()?;
+        }
+        let json = serde_json::to_vec_pretty(&items).map_err(io::Error::other)?;
+        write_atomic(&self.path, &json)?;
+        Ok(true)
+    }
+
     fn load(&self) -> Loaded {
         let bytes = match fs::read(&self.path) {
             Ok(b) => b,
@@ -138,6 +161,11 @@ fn http_url(s: &str) -> Option<Url> {
     Url::parse(s)
         .ok()
         .filter(|u| matches!(u.scheme(), "http" | "https"))
+}
+
+/// True if `a` and `b` are the same bookmarked page (fragment and trailing `/` ignored).
+pub fn same_page(a: &str, b: &str) -> bool {
+    key(a) == key(b)
 }
 
 /// Identity of a bookmarked page: parsed URL without fragment and trailing `/`s; the trimmed

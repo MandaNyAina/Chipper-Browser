@@ -254,3 +254,37 @@ fn non_http_entry_in_file_is_invalid_dropped_and_backed_up() {
     );
     assert!(!fs::read_to_string(&f).unwrap().contains("javascript"));
 }
+
+#[test]
+fn remove_deletes_the_page_and_reports_it() {
+    let (_d, f) = setup();
+    let mut b = Bookmarks::open(f.clone());
+    b.toggle("A", "https://a.com/x").unwrap();
+    b.toggle("B", "https://b.com/").unwrap();
+    // Same page: trailing slash and fragment ignored.
+    assert!(b.remove("https://a.com/x/#top").unwrap());
+    assert_eq!(b.list(), vec![bm("B", "https://b.com/")]);
+    assert!(!b.remove("https://a.com/x").unwrap(), "already gone");
+    assert!(!b.remove("not a url").unwrap());
+    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&f).unwrap()).unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!([{"title": "B", "url": "https://b.com/"}])
+    );
+}
+
+#[test]
+fn remove_on_missing_file_creates_nothing() {
+    let (_d, f) = setup();
+    assert!(!Bookmarks::open(f.clone()).remove("https://a.com/").unwrap());
+    assert!(!f.exists());
+}
+
+#[test]
+fn same_page_ignores_fragment_and_trailing_slash() {
+    use shiper_core::bookmarks::same_page;
+    assert!(same_page("https://a.com/x/", "https://a.com/x#f"));
+    assert!(same_page("https://A.com", "https://a.com/"));
+    assert!(!same_page("https://a.com/x", "https://a.com/y"));
+    assert!(!same_page("https://a.com/?q=1", "https://a.com/?q=2"));
+}
