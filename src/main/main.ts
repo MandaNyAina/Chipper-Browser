@@ -40,6 +40,8 @@ async function createWindow(): Promise<void> {
   ipcMain.on('tab:forward', (_e, id: number) => tabs.goForward(id));
   ipcMain.on('tab:reload', (_e, id: number) => tabs.reload(id));
 
+  ipcMain.on('window:toggle-os-fullscreen', () => tabs.toggleOsFullscreen());
+
   const focusAddress = (): void => {
     win.webContents.focus();
     win.webContents.send('focus-address');
@@ -55,6 +57,15 @@ async function createWindow(): Promise<void> {
           { label: 'Fermer l\'onglet', accelerator: 'CmdOrCtrl+W', click: () => tabs.close(tabs.activeTabId()) },
           { label: 'Barre d\'adresse', accelerator: 'CmdOrCtrl+L', click: focusAddress },
           { label: 'Recharger', accelerator: 'CmdOrCtrl+R', click: () => tabs.reload(tabs.activeTabId()) },
+        ],
+      },
+      {
+        label: 'Affichage',
+        submenu: [
+          { label: 'Plein écran', accelerator: 'F11', click: () => tabs.toggleOsFullscreen() },
+          ...(process.platform === 'darwin'
+            ? [{ label: 'Plein écran (macOS)', accelerator: 'Ctrl+Cmd+F', click: () => tabs.toggleOsFullscreen() }]
+            : []),
         ],
       },
       { role: 'editMenu' },

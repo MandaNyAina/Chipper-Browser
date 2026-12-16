@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('shiper', {
   goBack: (id: number) => ipcRenderer.send('tab:back', id),
   goForward: (id: number) => ipcRenderer.send('tab:forward', id),
   reload: (id: number) => ipcRenderer.send('tab:reload', id),
+  toggleOsFullscreen: () => ipcRenderer.send('window:toggle-os-fullscreen'),
   onTabs: (cb: (tabs: TabInfo[]) => void) => {
     ipcRenderer.on('tabs', (_e, tabs: TabInfo[]) => cb(tabs));
   },

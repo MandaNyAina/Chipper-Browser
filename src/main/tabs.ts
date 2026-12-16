@@ -1,6 +1,7 @@
 import { BrowserWindow, WebContentsView } from 'electron';
 import { resolveInput } from './address';
 import type { Blocklist } from './blocklist';
+import { shouldRevertOsFullscreen } from './fullscreen';
 import { contentBounds } from './layout';
 import { decideOpen, shouldCloseTab } from './popups';
 
@@ -24,12 +25,78 @@ export class TabManager {
   private activeId = -1;
   private nextId = 1;
   private listeners: Array<(tabs: TabSnapshot[]) => void> = [];
+  /** Tab whose page currently holds an HTML fullscreen (video, element.requestFullscreen()). */
+  private htmlFullscreenTabId: number | null = null;
+  /** True only while the OS fullscreen was asked for by the user (F11, chrome button, menu). */
+  private userRequestedOsFullscreen = false;
 
   constructor(
     private readonly win: BrowserWindow,
     private readonly blocklist: Blocklist,
   ) {
     win.on('resize', () => this.layout());
+    win.on('enter-full-screen', () => {
+      // Safety net: the disableHtmlFullscreenWindowResize preference should already stop
+      // an HTML fullscreen request from taking the window to OS fullscreen; if it still
+      // happens, undo it unless the user asked for it.
+      if (shouldRevertOsFullscreen(this.userRequestedOsFullscreen, this.htmlFullscreen())) {
+        win.setFullScreen(false);
+        return;
+      }
+      // Entered by another route (green button, menu role): that is a user request.
+      if (!this.htmlFullscreen()) this.userRequestedOsFullscreen = true;
+      this.settleAfterOsTransition();
+    });
+    win.on('leave-full-screen', () => {
+      this.userRequestedOsFullscreen = false;
+      this.settleAfterOsTransition();
+    });
+  }
+
+  /** F11 / chrome button: real OS fullscreen, independent of HTML fullscreen. */
+  toggleOsFullscreen(): void {
+    const enter = !this.win.isFullScreen();
+    this.userRequestedOsFullscreen = enter;
+    this.win.setFullScreen(enter);
+  }
+
+  /**
+   * Electron quirk (45.x, disableHtmlFullscreenWindowResize): when the window's OS fullscreen
+   * state changed since the previous HTML fullscreen, the next requestFullscreen() stays
+   * pending forever. A real size change of the tab view after the transition clears it, so
+   * shave one pixel for a moment, then restore the exact layout.
+   */
+  private settleAfterOsTransition(): void {
+    this.layout();
+    const active = this.get(this.activeId);
+    if (!active || this.htmlFullscreen()) return;
+    const b = active.view.getBounds();
+    active.view.setBounds({ ...b, height: Math.max(0, b.height - 1) });
+    setTimeout(() => this.layout(), 50);
+  }
+
+  private htmlFullscreen(): boolean {
+    return this.htmlFullscreenTabId !== null && this.htmlFullscreenTabId === this.activeId;
+  }
+
+  private setHtmlFullscreen(tab: Tab, on: boolean): void {
+    if (on) {
+      this.htmlFullscreenTabId = tab.id;
+    } else if (this.htmlFullscreenTabId === tab.id) {
+      this.htmlFullscreenTabId = null;
+    }
+    this.layout();
+  }
+
+  /** Forget any HTML fullscreen and ask the page to leave it (used when its tab is hidden). */
+  private resetHtmlFullscreen(): void {
+    const id = this.htmlFullscreenTabId;
+    if (id === null) return;
+    this.htmlFullscreenTabId = null;
+    const wc = this.get(id)?.view.webContents;
+    if (wc && !wc.isDestroyed()) {
+      wc.executeJavaScript('document.fullscreenElement && document.exitFullscreen()').catch(() => {});
+    }
   }
 
   onChange(cb: (tabs: TabSnapshot[]) => void): void {
@@ -47,7 +114,15 @@ export class TabManager {
 
   newTab(url = 'about:blank'): number {
     const view = new WebContentsView({
-      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        // Electron's default is to put the whole OS window in fullscreen when a page calls
+        // requestFullscreen(). This option stops that; the page still gets HTML fullscreen
+        // and we make its view fill the window (see layout()).
+        disableHtmlFullscreenWindowResize: true,
+      },
     });
     const tab: Tab = { id: this.nextId++, view, committed: false };
     this.tabs.push(tab);
@@ -62,6 +137,7 @@ export class TabManager {
     const idx = this.tabs.findIndex((t) => t.id === id);
     if (idx === -1) return;
     const [tab] = this.tabs.splice(idx, 1);
+    if (this.htmlFullscreenTabId === tab.id) this.htmlFullscreenTabId = null;
     this.win.contentView.removeChildView(tab.view);
     if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
     if (this.tabs.length === 0) {
@@ -77,6 +153,7 @@ export class TabManager {
 
   activate(id: number): void {
     if (!this.tabs.some((t) => t.id === id)) return;
+    if (this.htmlFullscreenTabId !== null && this.htmlFullscreenTabId !== id) this.resetHtmlFullscreen();
     this.activeId = id;
     this.layout();
     this.emit();
@@ -122,7 +199,7 @@ export class TabManager {
   }
 
   private layout(): void {
-    const b = contentBounds(this.win.getContentBounds(), CHROME_HEIGHT, false);
+    const b = contentBounds(this.win.getContentBounds(), CHROME_HEIGHT, this.htmlFullscreen());
     for (const t of this.tabs) {
       t.view.setBounds(b);
       t.view.setVisible(t.id === this.activeId);
@@ -163,5 +240,8 @@ export class TabManager {
     wc.on('did-navigate-in-page', afterNavigate);
 
     wc.on('page-title-updated', () => this.emit());
+
+    wc.on('enter-html-full-screen', () => this.setHtmlFullscreen(tab, true));
+    wc.on('leave-html-full-screen', () => this.setHtmlFullscreen(tab, false));
   }
 }

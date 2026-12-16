@@ -13,6 +13,7 @@ interface ShiperApi {
   goBack(id: number): void;
   goForward(id: number): void;
   reload(id: number): void;
+  toggleOsFullscreen(): void;
   onTabs(cb: (tabs: TabInfo[]) => void): void;
   onFocusAddress(cb: () => void): void;
 }
@@ -63,6 +64,7 @@ address.addEventListener('keydown', (e) => {
 document.getElementById('back')!.addEventListener('click', () => api.goBack(activeId));
 document.getElementById('forward')!.addEventListener('click', () => api.goForward(activeId));
 document.getElementById('reload')!.addEventListener('click', () => api.reload(activeId));
+document.getElementById('fullscreen')!.addEventListener('click', () => api.toggleOsFullscreen());
 api.onFocusAddress(() => {
   address.focus();
   address.select();
