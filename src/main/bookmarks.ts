@@ -1,5 +1,5 @@
 import * as fs from 'fs';
-import * as path from 'path';
+import { writeFileAtomicSync } from './fsutil';
 
 export interface Bookmark {
   title: string;
@@ -19,20 +19,31 @@ export class Bookmarks {
   constructor(private readonly filePath: string) {}
 
   list(): Bookmark[] {
+    return this.read().items;
+  }
+
+  /** `corrupt` is true when the file exists but is not valid JSON / not a list / has bad entries. */
+  private read(): { items: Bookmark[]; corrupt: boolean } {
+    let raw: string;
+    try {
+      raw = fs.readFileSync(this.filePath, 'utf8');
+    } catch {
+      return { items: [], corrupt: false }; // missing (or unreadable)
+    }
     let data: unknown;
     try {
-      data = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+      data = JSON.parse(raw);
     } catch {
-      return []; // missing or corrupt file
+      return { items: [], corrupt: true };
     }
-    if (!Array.isArray(data)) return [];
-    const out: Bookmark[] = [];
+    if (!Array.isArray(data)) return { items: [], corrupt: true };
+    const items: Bookmark[] = [];
     for (const e of data) {
       if (e && typeof e === 'object' && typeof e.url === 'string' && typeof e.title === 'string') {
-        out.push({ title: e.title, url: e.url });
+        items.push({ title: e.title, url: e.url });
       }
     }
-    return out;
+    return { items, corrupt: items.length !== data.length };
   }
 
   add(title: string, url: string): void {
@@ -50,7 +61,14 @@ export class Bookmarks {
   }
 
   private save(all: Bookmark[]): void {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    fs.writeFileSync(this.filePath, JSON.stringify(all, null, 2));
+    // Never silently overwrite a file we could not understand: keep it as .bak first.
+    if (this.read().corrupt) {
+      try {
+        fs.renameSync(this.filePath, this.filePath + '.bak');
+      } catch {
+        /* best effort */
+      }
+    }
+    writeFileAtomicSync(this.filePath, JSON.stringify(all, null, 2));
   }
 }

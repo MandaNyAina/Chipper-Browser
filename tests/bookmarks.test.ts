@@ -35,12 +35,24 @@ describe('Bookmarks', () => {
   it('missing file gives an empty list', () => {
     expect(new Bookmarks(file).list()).toEqual([]);
   });
-  it('corrupt file gives an empty list without throwing, and can be recovered by add', () => {
+  it('corrupt file gives an empty list without throwing, and is preserved as .bak after an add', () => {
     fs.writeFileSync(file, '{not json');
     const b = new Bookmarks(file);
     expect(b.list()).toEqual([]);
     b.add('A', 'https://a.com/');
     expect(b.list()).toHaveLength(1);
+    expect(fs.readFileSync(file + '.bak', 'utf8')).toBe('{not json');
+  });
+  it('writes atomically and leaves no temp file', () => {
+    const b = new Bookmarks(file);
+    b.add('A', 'https://a.com/');
+    expect(fs.readdirSync(dir)).toEqual(['bookmarks.json']);
+  });
+  it('a healthy file produces no .bak', () => {
+    const b = new Bookmarks(file);
+    b.add('A', 'https://a.com/');
+    b.add('B', 'https://b.com/');
+    expect(fs.existsSync(file + '.bak')).toBe(false);
   });
   it('wrongly shaped JSON gives an empty list / drops bad entries', () => {
     fs.writeFileSync(file, '{"a":1}');
