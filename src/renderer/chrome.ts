@@ -19,6 +19,7 @@ interface ShiperApi {
   toggleBookmark(): Promise<boolean>;
   toggleOsFullscreen(): void;
   onTabs(cb: (tabs: TabInfo[]) => void): void;
+  onNotice(cb: (message: string) => void): void;
   onFocusAddress(cb: () => void): void;
 }
 
@@ -85,6 +86,20 @@ document.getElementById('back')!.addEventListener('click', () => api.goBack(acti
 document.getElementById('forward')!.addEventListener('click', () => api.goForward(activeId));
 document.getElementById('reload')!.addEventListener('click', () => api.reload(activeId));
 document.getElementById('fullscreen')!.addEventListener('click', () => api.toggleOsFullscreen());
+// A dropped link or file must never navigate the toolbar page (main also blocks it).
+for (const type of ['dragover', 'drop']) document.addEventListener(type, (e) => e.preventDefault());
+
+const noticeEl = document.getElementById('notice') as HTMLDivElement;
+let noticeTimer: number | undefined;
+api.onNotice((message) => {
+  noticeEl.textContent = message;
+  noticeEl.hidden = false;
+  window.clearTimeout(noticeTimer);
+  noticeTimer = window.setTimeout(() => {
+    noticeEl.hidden = true;
+    noticeEl.textContent = '';
+  }, 4000);
+});
 api.onFocusAddress(() => {
   address.focus();
   address.select();

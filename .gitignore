@@ -3,3 +3,4 @@ dist/
 out/
 .superpowers/
 .DS_Store
+resources/*.bin

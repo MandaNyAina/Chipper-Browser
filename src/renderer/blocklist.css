@@ -6,7 +6,11 @@ form { display: flex; gap: 8px; margin: 16px 0; }
 input { flex: 1; padding: 8px 12px; border: 1px solid #c9ccd1; border-radius: 6px; font-size: 14px; }
 button { padding: 8px 14px; border: 0; border-radius: 6px; background: #1a73e8; color: #fff; cursor: pointer; font-size: 14px; }
 ul { list-style: none; padding: 0; margin: 0; }
-li { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; background: #fff; border: 1px solid #e1e4e8; border-radius: 6px; margin-bottom: 6px; }
+li { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: #fff; border: 1px solid #e1e4e8; border-radius: 6px; margin-bottom: 6px; }
 li button { background: #d93025; padding: 4px 10px; font-size: 13px; }
 .empty { color: #57606a; font-style: italic; }
 .error { color: #d93025; }
+.pattern { flex: 1; word-break: break-all; }
+.state { color: #57606a; font-size: 12px; }
+li.off .pattern { color: #8c959f; text-decoration: line-through; }
+li input[type=checkbox] { flex: none; width: 16px; height: 16px; padding: 0; }

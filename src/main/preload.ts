@@ -23,6 +23,11 @@ contextBridge.exposeInMainWorld('shiper', {
   onTabs: (cb: (tabs: TabInfo[]) => void) => {
     ipcRenderer.on('tabs', (_e, tabs: TabInfo[]) => cb(tabs));
   },
+  onNotice: (cb: (message: string) => void) => {
+    ipcRenderer.on('notice', (_e, message: unknown) => {
+      if (typeof message === 'string') cb(message);
+    });
+  },
   onFocusAddress: (cb: () => void) => {
     ipcRenderer.on('focus-address', () => cb());
   },

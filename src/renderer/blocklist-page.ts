@@ -1,9 +1,14 @@
 // Wrapped in a function so this classic script adds no globals (chrome.ts shares the compilation).
 (() => {
+  interface Entry {
+    pattern: string;
+    enabled: boolean;
+  }
   interface BlocklistApi {
-    list(): Promise<string[]>;
-    add(p: string): Promise<string[]>;
-    remove(p: string): Promise<string[]>;
+    list(): Promise<Entry[]>;
+    add(p: string): Promise<Entry[]>;
+    remove(p: string): Promise<Entry[]>;
+    setEnabled(p: string, enabled: boolean): Promise<Entry[]>;
   }
   const api = (window as unknown as { shiperBlocklist?: BlocklistApi }).shiperBlocklist;
   const listEl = document.getElementById('list') as HTMLUListElement;
@@ -17,20 +22,33 @@
     errorEl.hidden = msg === '';
   }
 
-  function render(patterns: string[]): void {
+  function render(entries: Entry[]): void {
     listEl.textContent = '';
-    emptyEl.hidden = patterns.length > 0;
-    for (const p of patterns) {
+    emptyEl.hidden = entries.length > 0;
+    for (const entry of entries) {
       const li = document.createElement('li');
+      if (!entry.enabled) li.className = 'off';
+      const toggle = document.createElement('input');
+      toggle.type = 'checkbox';
+      toggle.checked = entry.enabled;
+      toggle.title = 'Activer ou désactiver ce blocage';
+      toggle.setAttribute('aria-label', 'Activer');
+      toggle.addEventListener('change', () => {
+        api!.setEnabled(entry.pattern, toggle.checked).then(render, () => showError('Action impossible.'));
+      });
       const label = document.createElement('span');
-      label.textContent = p;
+      label.className = 'pattern';
+      label.textContent = entry.pattern;
+      const state = document.createElement('span');
+      state.className = 'state';
+      state.textContent = entry.enabled ? 'activé' : 'désactivé';
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.textContent = 'Retirer';
       btn.addEventListener('click', () => {
-        api!.remove(p).then(render, () => showError('Action impossible.'));
+        api!.remove(entry.pattern).then(render, () => showError('Action impossible.'));
       });
-      li.append(label, btn);
+      li.append(toggle, label, state, btn);
       listEl.appendChild(li);
     }
   }
