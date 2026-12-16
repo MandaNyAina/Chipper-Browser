@@ -1,11 +1,30 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
+/**
+ * Turns a pasted URL or a bare pattern into the stored form: no scheme, no `www.`, no port,
+ * no query/fragment, no trailing slash, host lowercased (the path keeps its case).
+ */
+export function normalizePattern(raw: string): string {
+  let v = raw.trim().replace(/^https?:\/\//i, '');
+  v = v.replace(/[?#].*$/, '');
+  const slash = v.indexOf('/');
+  let host = slash === -1 ? v : v.slice(0, slash);
+  const rest = slash === -1 ? '' : v.slice(slash).replace(/\/+$/, '');
+  host = host.toLowerCase().replace(/:\d*$/, '').replace(/^www\./, '');
+  if (!host) return '';
+  return host + rest;
+}
+
 export function parsePatterns(text: string): string[] {
-  return text
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l !== '' && !l.startsWith('#'));
+  const out: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const l = line.trim();
+    if (l === '' || l.startsWith('#')) continue;
+    const n = normalizePattern(l);
+    if (n && !out.includes(n)) out.push(n);
+  }
+  return out;
 }
 
 function normalizeHost(host: string): string {
@@ -56,14 +75,14 @@ export class Blocklist {
   }
 
   add(p: string): void {
-    const v = p.trim();
+    const v = normalizePattern(p);
     if (!v || this.patterns.includes(v)) return;
     this.patterns.push(v);
     this.save();
   }
 
   remove(p: string): void {
-    const v = p.trim();
+    const v = normalizePattern(p);
     const next = this.patterns.filter((x) => x !== v);
     if (next.length === this.patterns.length) return;
     this.patterns = next;

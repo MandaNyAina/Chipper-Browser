@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { parsePatterns, isBlockedUrl, Blocklist } from '../src/main/blocklist';
+import { parsePatterns, isBlockedUrl, normalizePattern, Blocklist } from '../src/main/blocklist';
 
 describe('parsePatterns', () => {
   it('ignores comments, blanks and whitespace', () => {
@@ -93,5 +93,44 @@ describe('Blocklist', () => {
     const b = new Blocklist(nested);
     b.add('x.com');
     expect(fs.readFileSync(nested, 'utf8')).toContain('x.com');
+  });
+
+  it('normalizes pasted URLs on add', () => {
+    const b = new Blocklist(file);
+    b.add('https://Evil.com/');
+    b.add('http://www.x.net/banner?a=1#f');
+    b.add('evil.com:8080');
+    b.add('https://evil.com');
+    expect(b.list()).toEqual(['evil.com', 'x.net/banner']);
+    const b2 = new Blocklist(file);
+    b2.load();
+    expect(b2.list()).toEqual(['evil.com', 'x.net/banner']);
+  });
+  it('ignores input that normalizes to nothing', () => {
+    const b = new Blocklist(file);
+    b.add('https://');
+    b.add('/');
+    b.add('?a=1');
+    expect(b.list()).toEqual([]);
+  });
+  it('remove accepts the same pasted form', () => {
+    const b = new Blocklist(file);
+    b.add('evil.com');
+    b.remove('https://www.evil.com/');
+    expect(b.list()).toEqual([]);
+  });
+});
+
+describe('normalizePattern', () => {
+  it('handles ports, paths, case and fragments', () => {
+    expect(normalizePattern('HTTPS://WWW.Ads.X.net:8443/Banner/?q#h')).toBe('ads.x.net/Banner');
+    expect(normalizePattern('  evil.com/  ')).toBe('evil.com');
+    expect(normalizePattern('ads.x.net/banner')).toBe('ads.x.net/banner');
+  });
+});
+
+describe('parsePatterns normalization', () => {
+  it('normalizes pasted URLs found in the file', () => {
+    expect(parsePatterns('https://Evil.com/\n# c\nwww.b.org:81')).toEqual(['evil.com', 'b.org']);
   });
 });
