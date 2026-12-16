@@ -51,9 +51,16 @@ pub enum Effect {
     SetOsFullscreen(bool),
     /// Undo an OS fullscreen the user did not ask for.
     RevertOsFullscreen,
+    /// Ask the page of this (hidden) tab to leave HTML fullscreen. The caller emits it before the
+    /// matching `LayoutInWindow(false)`; in CEF this is `browser.host().exit_fullscreen(false)`.
+    ExitHtmlFullscreen(TabId),
 }
 
 /// Computes the next state and the effects for `event`. Pure.
+///
+/// The CEF layer must send `TabActivated` for a tab before any `HtmlEnter` from it, including the
+/// first tab and newly opened tabs: an `HtmlEnter` from a tab that is not the active one is
+/// refused with `ExitHtmlFullscreen(tab)` (the page entered fullscreen while hidden).
 pub fn reduce(state: State, event: Event) -> (State, Vec<Effect>) {
     let mut s = state;
     let mut fx = Vec::new();
@@ -62,6 +69,8 @@ pub fn reduce(state: State, event: Event) -> (State, Vec<Effect>) {
             if s.active_tab == Some(tab) && s.html_fullscreen_tab != Some(tab) {
                 s.html_fullscreen_tab = Some(tab);
                 fx.push(Effect::LayoutInWindow(true));
+            } else if s.active_tab != Some(tab) {
+                fx.push(Effect::ExitHtmlFullscreen(tab));
             }
         }
         Event::HtmlLeave(tab) => {
@@ -72,8 +81,9 @@ pub fn reduce(state: State, event: Event) -> (State, Vec<Effect>) {
         }
         Event::TabActivated(tab) => {
             s.active_tab = Some(tab);
-            if s.html_fullscreen_tab.is_some_and(|t| t != tab) {
+            if let Some(old) = s.html_fullscreen_tab.filter(|&t| t != tab) {
                 s.html_fullscreen_tab = None;
+                fx.push(Effect::ExitHtmlFullscreen(old));
                 fx.push(Effect::LayoutInWindow(false));
             }
         }

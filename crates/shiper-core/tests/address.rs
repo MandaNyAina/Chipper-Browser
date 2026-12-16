@@ -96,21 +96,49 @@ fn dangerous_schemes_are_never_loaded_they_become_searches() {
         resolve_input("file:///etc/passwd"),
         format!("{DDG}file%3A%2F%2F%2Fetc%2Fpasswd")
     );
-    for bad in [
-        "data:text/html,<b>x</b>",
-        "chrome://settings",
-        "devtools://devtools/bundled/x.html",
-        "ftp://example.com/f",
-        "view-source:https://a.b",
-        "about:config",
-        "JaVaScRiPt:alert(1)",
+    for (bad, enc) in [
+        (
+            "data:text/html,<b>x</b>",
+            "data%3Atext%2Fhtml%2C%3Cb%3Ex%3C%2Fb%3E",
+        ),
+        ("chrome://settings", "chrome%3A%2F%2Fsettings"),
+        (
+            "devtools://devtools/bundled/x.html",
+            "devtools%3A%2F%2Fdevtools%2Fbundled%2Fx.html",
+        ),
+        ("ftp://example.com/f", "ftp%3A%2F%2Fexample.com%2Ff"),
+        ("view-source:https://a.b", "view-source%3Ahttps%3A%2F%2Fa.b"),
+        ("about:config", "about%3Aconfig"),
+        ("JaVaScRiPt:alert(1)", "JaVaScRiPt%3Aalert(1)"),
     ] {
-        let r = resolve_input(bad);
-        assert!(r.starts_with(DDG), "{bad} -> {r}");
+        assert_eq!(resolve_input(bad), format!("{DDG}{enc}"), "{bad}");
     }
 }
 
 #[test]
 fn http_without_slashes_is_a_search() {
     assert!(resolve_input("http:example.com").starts_with(DDG));
+}
+
+#[test]
+fn edge_cases_exact() {
+    assert_eq!(
+        resolve_input("[::1]:8080"),
+        format!("{DDG}%5B%3A%3A1%5D%3A8080")
+    );
+    // Surprising: protocol-relative input is not recognised, `//evil.com` just gets https://.
+    assert_eq!(resolve_input("//evil.com"), "https:////evil.com");
+    // `foo.bar:` looks like a scheme, so it is searched rather than loaded.
+    assert_eq!(
+        resolve_input("foo.bar: baz"),
+        format!("{DDG}foo.bar%3A%20baz")
+    );
+    assert_eq!(
+        resolve_input("localhost:3000/path"),
+        "http://localhost:3000/path"
+    );
+    assert_eq!(
+        resolve_input("example.com:8080"),
+        "https://example.com:8080"
+    );
 }

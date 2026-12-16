@@ -107,7 +107,8 @@ impl Bookmarks {
         let total = arr.len();
         let items: Vec<Bookmark> = arr
             .into_iter()
-            .filter_map(|e| serde_json::from_value(e).ok())
+            .filter_map(|e| serde_json::from_value::<Bookmark>(e).ok())
+            .filter(|b| http_url(&b.url).is_some())
             .collect();
         if items.len() == total {
             Loaded::Clean(items)

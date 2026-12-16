@@ -234,3 +234,23 @@ fn unreadable_path_refuses_to_write() {
     assert!(b.toggle("A", "https://a.com").is_err());
     assert!(f.is_dir());
 }
+
+#[test]
+fn non_http_entry_in_file_is_invalid_dropped_and_backed_up() {
+    let (d, f) = setup();
+    fs::write(
+        &f,
+        r#"[{"title":"A","url":"https://a.com"},{"title":"x","url":"javascript:alert(1)"}]"#,
+    )
+    .unwrap();
+    let mut b = Bookmarks::open(f.clone());
+    assert_eq!(b.list(), vec![bm("A", "https://a.com")]);
+    assert!(!b.contains("javascript:alert(1)"));
+    b.toggle("B", "https://b.com").unwrap();
+    assert!(d.path().join("bookmarks.json.bak").exists());
+    assert_eq!(
+        b.list(),
+        vec![bm("A", "https://a.com"), bm("B", "https://b.com")]
+    );
+    assert!(!fs::read_to_string(&f).unwrap().contains("javascript"));
+}

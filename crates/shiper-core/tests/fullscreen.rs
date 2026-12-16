@@ -37,9 +37,16 @@ fn html_enter_lays_out_in_window_without_os_fullscreen() {
 #[test]
 fn html_enter_from_non_active_tab_is_ignored() {
     let s = st(None, false, false, Some(1));
-    assert_eq!(reduce(s.clone(), Event::HtmlEnter(2)), (s, vec![]));
+    // State untouched; the hidden page is asked to leave fullscreen.
+    assert_eq!(
+        reduce(s.clone(), Event::HtmlEnter(2)),
+        (s, vec![Effect::ExitHtmlFullscreen(2)])
+    );
     let none = State::default();
-    assert_eq!(reduce(none.clone(), Event::HtmlEnter(2)), (none, vec![]));
+    assert_eq!(
+        reduce(none.clone(), Event::HtmlEnter(2)),
+        (none, vec![Effect::ExitHtmlFullscreen(2)])
+    );
 }
 
 #[test]
@@ -84,7 +91,7 @@ fn activating_another_tab_during_video_exits_layout() {
         reduce(s, Event::TabActivated(2)),
         (
             st(None, false, false, Some(2)),
-            vec![Effect::LayoutInWindow(false)]
+            vec![Effect::ExitHtmlFullscreen(1), Effect::LayoutInWindow(false)]
         )
     );
 }
@@ -203,4 +210,104 @@ fn revert_round_trip_ends_idle_in_window() {
     let (s, fx) = reduce(s, Event::HtmlLeave(1));
     assert_eq!(fx, vec![Effect::LayoutInWindow(false)]);
     assert_eq!(s, st(None, false, false, Some(1)));
+}
+
+#[test]
+fn activate_away_and_back_leaves_no_stale_state() {
+    let s = st(Some(1), false, false, Some(1));
+    let (s, fx) = reduce(s, Event::TabActivated(2));
+    assert_eq!(
+        fx,
+        vec![Effect::ExitHtmlFullscreen(1), Effect::LayoutInWindow(false)]
+    );
+    let (s, fx) = reduce(s, Event::TabActivated(1));
+    assert_eq!(fx, vec![]);
+    assert_eq!(s, st(None, false, false, Some(1)));
+    // The page can enter fullscreen again and gets the in-window layout.
+    let (s, fx) = reduce(s, Event::HtmlEnter(1));
+    assert_eq!(fx, vec![Effect::LayoutInWindow(true)]);
+    assert_eq!(s, st(Some(1), false, false, Some(1)));
+}
+
+#[test]
+fn closing_or_crashing_never_asks_the_page_to_exit() {
+    let s = st(Some(1), false, false, Some(1));
+    for e in [Event::TabClosed(1), Event::TabCrashed(1)] {
+        let (_, fx) = reduce(s.clone(), e);
+        assert_eq!(fx, vec![Effect::LayoutInWindow(false)]);
+    }
+}
+
+#[test]
+fn sequence_f11_around_a_video() {
+    let s = st(None, false, false, Some(1));
+    let (s, fx) = reduce(s, Event::HtmlEnter(1));
+    assert_eq!(
+        (&s, fx),
+        (
+            &st(Some(1), false, false, Some(1)),
+            vec![Effect::LayoutInWindow(true)]
+        )
+    );
+    let (s, fx) = reduce(s, Event::UserOsToggle);
+    assert_eq!(
+        (&s, fx),
+        (
+            &st(Some(1), true, false, Some(1)),
+            vec![Effect::SetOsFullscreen(true)]
+        )
+    );
+    let (s, fx) = reduce(s, Event::OsFullscreenChanged(true));
+    assert_eq!((&s, fx), (&st(Some(1), true, true, Some(1)), vec![]));
+    let (s, fx) = reduce(s, Event::HtmlLeave(1));
+    assert_eq!(
+        (&s, fx),
+        (
+            &st(None, true, true, Some(1)),
+            vec![Effect::LayoutInWindow(false)]
+        )
+    );
+    let (s, fx) = reduce(s, Event::UserOsToggle);
+    assert_eq!(
+        (&s, fx),
+        (
+            &st(None, false, true, Some(1)),
+            vec![Effect::SetOsFullscreen(false)]
+        )
+    );
+    let (s, fx) = reduce(s, Event::OsFullscreenChanged(false));
+    assert_eq!((&s, fx), (&st(None, false, false, Some(1)), vec![]));
+}
+
+#[test]
+fn sequence_user_leaves_f11_during_video() {
+    let s = st(None, false, false, Some(1));
+    let (s, fx) = reduce(s, Event::UserOsToggle);
+    assert_eq!(
+        (&s, fx),
+        (
+            &st(None, true, false, Some(1)),
+            vec![Effect::SetOsFullscreen(true)]
+        )
+    );
+    let (s, fx) = reduce(s, Event::OsFullscreenChanged(true));
+    assert_eq!((&s, fx), (&st(None, true, true, Some(1)), vec![]));
+    let (s, fx) = reduce(s, Event::HtmlEnter(1));
+    assert_eq!(
+        (&s, fx),
+        (
+            &st(Some(1), true, true, Some(1)),
+            vec![Effect::LayoutInWindow(true)]
+        )
+    );
+    let (s, fx) = reduce(s, Event::OsFullscreenChanged(false));
+    assert_eq!((&s, fx), (&st(Some(1), false, false, Some(1)), vec![]));
+    let (s, fx) = reduce(s, Event::HtmlLeave(1));
+    assert_eq!(
+        (&s, fx),
+        (
+            &st(None, false, false, Some(1)),
+            vec![Effect::LayoutInWindow(false)]
+        )
+    );
 }

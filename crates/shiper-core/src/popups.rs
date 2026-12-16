@@ -1,6 +1,7 @@
 //! Popup policy: what to do with a window the page asks to open, and with a tab that navigated.
 
 use crate::blocklist::is_blocked_url;
+use url::Url;
 
 /// Outcome of a request to open a new window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,9 +13,15 @@ pub enum OpenDecision {
 }
 
 /// Decides whether a popup/new-window request for `url` may open a tab, given the active
-/// blocklist `patterns`.
+/// blocklist `patterns`. Only http(s) URLs and exactly `about:blank` can open; every other
+/// scheme (`file:`, `data:`, `javascript:`, `chrome:`...) and anything that is not an absolute
+/// URL (including the empty string) is denied.
 pub fn decide_open(url: &str, patterns: &[String]) -> OpenDecision {
-    if is_blocked_url(url, patterns) {
+    if url == "about:blank" {
+        return OpenDecision::OpenTab;
+    }
+    let web = Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+    if !web || is_blocked_url(url, patterns) {
         OpenDecision::Deny
     } else {
         OpenDecision::OpenTab

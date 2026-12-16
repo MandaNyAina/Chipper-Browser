@@ -61,3 +61,19 @@ fn keeps_tab_on_unlisted_url() {
 fn empty_url_does_not_close_tab() {
     assert!(!should_close_tab("", &pats(&["evil.com"])));
 }
+
+#[test]
+fn non_web_schemes_and_garbage_are_denied() {
+    for u in [
+        "file:///etc/passwd",
+        "data:text/html,x",
+        "javascript:alert(1)",
+        "chrome://settings",
+        "about:config",
+        "about:blank#x",
+        "not a url",
+        "",
+    ] {
+        assert_eq!(decide_open(u, &[]), OpenDecision::Deny, "{u}");
+    }
+}
