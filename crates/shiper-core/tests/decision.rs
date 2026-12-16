@@ -76,3 +76,13 @@ fn websocket_blocked() {
         "websocket"
     ));
 }
+
+#[test]
+fn custom_list_blocks_documents_but_ad_engine_does_not() {
+    let u = "https://ads.example.com/";
+    let (_d, b) = custom(&["ads.example.com"]);
+    assert!(should_block(&b, None, u, "", "document"));
+    let (_d2, empty) = custom(&[]);
+    let e = AdEngine::from_rules("||ads.example.com^");
+    assert!(!should_block(&empty, Some(&e), u, "", "document"));
+}

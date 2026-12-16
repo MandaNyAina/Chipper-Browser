@@ -36,6 +36,8 @@ impl AdEngine {
     pub fn from_filter_lists(lists: &[&str]) -> Self {
         let mut set = FilterSet::new(false);
         for list in lists {
+            // Parse results are intentionally ignored: invalid/unsupported lines are skipped
+            // so one bad line in a downloaded list cannot disable the whole engine.
             set.add_filter_list((*list).to_owned(), ParseOptions::default());
         }
         Self {
@@ -58,13 +60,32 @@ impl AdEngine {
     }
 
     /// Whether the request should be blocked. `resource_type` is a CEF-style name
-    /// (`script`, `image`, `main_frame`, `sub_frame`, `xhr`, `websocket`, ...); unknown
-    /// names are treated as `other`. Non-web or unparsable URLs are never blocked.
+    /// (`script`, `image`, `sub_frame`, `xhr`, `websocket`, ...); unknown names are
+    /// treated as `other`. Non-web or unparsable URLs are never blocked.
+    ///
+    /// Top-level navigations (`document` / `main_frame`) are NEVER blocked here: the user
+    /// navigating to a site explicitly is not an ad. Whole-site blocking is the job of the
+    /// user's own blocklist, which `decision::should_block` evaluates first.
+    ///
+    /// If `source_url` is empty or not http(s)/ws(s) (e.g. `about:blank`), the request is
+    /// treated as first-party (the URL's own origin is used as the source). This is the
+    /// safer default for a browser: the crate's own fallback would make every such request
+    /// third-party and break pages through `$third-party` rules.
     pub fn check(&self, url: &str, source_url: &str, resource_type: &str) -> bool {
         if !is_web_url(url) {
             return false;
         }
-        match Request::new(url, source_url, map_resource_type(resource_type), "get") {
+        // Ad rules never apply to top-level documents (see the doc comment above).
+        let rtype = map_resource_type(resource_type);
+        if rtype == "document" {
+            return false;
+        }
+        let source = if is_web_url(source_url) {
+            source_url
+        } else {
+            url
+        };
+        match Request::new(url, source, rtype, "get") {
             Ok(req) => self.engine.check_network_request(&req).should_block(),
             Err(_) => false,
         }
@@ -80,7 +101,9 @@ pub(crate) fn is_web_url(url: &str) -> bool {
 
 fn map_resource_type(t: &str) -> &'static str {
     match t.to_ascii_lowercase().as_str() {
+        // Mapped only so `check` can short-circuit it: documents are never ad-blocked.
         "document" | "main_frame" => "document",
+        "object" | "object_subrequest" => "object",
         "subdocument" | "sub_frame" => "subdocument",
         "script" => "script",
         "image" => "image",

@@ -35,6 +35,8 @@ fn third_party_rule_does_not_block_first_party_main_frame() {
     let u = "https://ads.example.com/";
     assert!(!e.check(u, u, "document"));
     assert!(!e.check(u, u, "main_frame"));
+    assert!(!e.check(u, "", "document"));
+    assert!(!e.check(u, "about:blank", "document"));
     assert!(e.check("https://ads.example.com/a.js", SRC, "script"));
 }
 
@@ -126,4 +128,33 @@ fn retry_delays() {
     let got: Vec<_> = (0..=4).map(retry_delay).collect();
     assert_eq!(got, vec![m(1), m(5), m(30), m(30), m(30)]);
     assert_eq!(retry_delay(u32::MAX), m(30));
+}
+
+#[test]
+fn plain_rule_never_blocks_documents_but_blocks_third_party_script() {
+    let e = AdEngine::from_rules(RULE);
+    let u = "https://ads.example.com/";
+    assert!(!e.check(u, SRC, "document"));
+    assert!(!e.check(u, SRC, "main_frame"));
+    assert!(e.check("https://ads.example.com/x.js", SRC, "script"));
+}
+
+#[test]
+fn empty_or_non_web_source_is_first_party() {
+    let u = "https://ads.example.com/x.js";
+    let third = AdEngine::from_rules("||ads.example.com^$third-party");
+    for src in ["", "about:blank"] {
+        assert!(!third.check(u, src, "script"), "{src:?}");
+    }
+    let plain = AdEngine::from_rules(RULE);
+    assert!(plain.check(u, "", "script"));
+    assert!(plain.check(u, "about:blank", "sub_frame"));
+}
+
+#[test]
+fn object_types_are_mapped() {
+    let e = AdEngine::from_rules("||ads.example.com^$object");
+    assert!(e.check("https://ads.example.com/a", SRC, "object"));
+    assert!(e.check("https://ads.example.com/a", SRC, "object_subrequest"));
+    assert!(!e.check("https://ads.example.com/a", SRC, "script"));
 }
