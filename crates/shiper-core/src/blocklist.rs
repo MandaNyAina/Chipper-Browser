@@ -151,11 +151,45 @@ fn norm_request_host(host: &str) -> String {
     strip_www(host.to_ascii_lowercase().trim_end_matches('.')).to_string()
 }
 
+/// Canonical form of a URL path for pattern matching: percent-encoded *unreserved*
+/// characters (`A-Z a-z 0-9 - . _ ~`, hex in any case) are decoded, and `;params` are
+/// removed from every segment. Reserved or other escapes (`%2F`, `%20`, ...) and invalid
+/// escapes are kept as they are. Servers treat `/%62locked` and `/blocked;x` as
+/// `/blocked`, so a path pattern must too.
+pub fn normalize_request_path(path: &str) -> String {
+    let b = path.as_bytes();
+    let mut decoded = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = |c: u8| (c as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                let c = (h * 16 + l) as u8;
+                if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_' | b'~') {
+                    decoded.push(c);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        decoded.push(b[i]);
+        i += 1;
+    }
+    // Only ASCII bytes were substituted for ASCII escapes: still valid UTF-8.
+    let decoded = String::from_utf8(decoded).unwrap_or_else(|_| path.to_string());
+    decoded
+        .split('/')
+        .map(|seg| seg.split(';').next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// Whether `url` is blocked by any of `patterns` (as stored by [`normalize_pattern`]).
 ///
 /// Only http, https, ws and wss URLs can be blocked. A pattern matches the host itself or any
 /// subdomain (`notevil.com` does not match `evil.com`); a pattern with a path additionally needs
-/// the URL path to equal it or continue it at a segment boundary. Never panics.
+/// the URL path to equal it or continue it at a segment boundary, both paths compared in their
+/// [`normalize_request_path`] form. Never panics.
 pub fn is_blocked_url(url: &str, patterns: &[String]) -> bool {
     let Ok(u) = Url::parse(url) else { return false };
     if !is_web_scheme(u.scheme()) {
@@ -163,7 +197,7 @@ pub fn is_blocked_url(url: &str, patterns: &[String]) -> bool {
     }
     let Some(h) = u.host() else { return false };
     let host = norm_request_host(&host_string(&h));
-    let upath = u.path();
+    let upath = normalize_request_path(u.path());
 
     patterns.iter().any(|raw| {
         let p = raw.trim();
@@ -182,6 +216,11 @@ pub fn is_blocked_url(url: &str, patterns: &[String]) -> bool {
         if !host_ok {
             return false;
         }
+        if pat_path.is_empty() {
+            return true;
+        }
+        let pat_path = normalize_request_path(pat_path);
+        let pat_path = pat_path.trim_end_matches('/');
         pat_path.is_empty()
             || upath
                 .strip_prefix(pat_path)

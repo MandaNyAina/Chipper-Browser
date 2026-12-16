@@ -1,4 +1,6 @@
-use shiper_core::blocklist::{is_blocked_url, normalize_pattern, Blocklist, BlocklistError, Entry};
+use shiper_core::blocklist::{
+    is_blocked_url, normalize_pattern, normalize_request_path, Blocklist, BlocklistError, Entry,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -496,4 +498,55 @@ fn first_load_io_error_is_empty_and_locked() {
     assert!(b.patterns().is_empty());
     assert!(b.load_failed());
     assert!(!b.is_lossy());
+}
+
+#[test]
+fn request_path_normalization_exact_values() {
+    let cases = [
+        ("/%62locked", "/blocked"),
+        ("/%62%6C%6f%63ked/x", "/blocked/x"),
+        ("/blocke%64", "/blocked"),
+        ("/%7E%2D%2E%5F", "/~-._"),
+        ("/%2Fblocked", "/%2Fblocked"),
+        ("/blocked%20", "/blocked%20"),
+        ("/%G1%6", "/%G1%6"),
+        ("/%", "/%"),
+        ("/blocked;jsessionid=1/x;y=2", "/blocked/x"),
+        ("/;a/b;", "//b"),
+        ("/", "/"),
+        ("", ""),
+        ("/caf%C3%A9", "/caf%C3%A9"),
+    ];
+    for (input, want) in cases {
+        assert_eq!(normalize_request_path(input), want, "{input}");
+    }
+}
+
+#[test]
+fn encoded_or_param_paths_cannot_evade_path_patterns() {
+    let p = pats(&["ads.example/blocked"]);
+    for u in [
+        "https://ads.example/%62locked",
+        "https://ads.example/%62locked/x.js",
+        "https://ads.example/blocke%64?q=1",
+        "https://ads.example/blocked;x=1",
+        "https://ads.example/blocked;x/y",
+        "wss://ads.example/%62locked",
+    ] {
+        assert!(is_blocked_url(u, &p), "{u}");
+    }
+    for u in [
+        "https://ads.example/%2Fblocked",
+        "https://ads.example/blockedx",
+        "https://ads.example/blocked%20",
+        "https://ads.example/Blocked",
+        "https://ads.example/other/blocked",
+    ] {
+        assert!(!is_blocked_url(u, &p), "{u}");
+    }
+    // Patterns are compared in the same form.
+    assert!(is_blocked_url(
+        "https://ads.example/blocked/1",
+        &pats(&["ads.example/%62locked"])
+    ));
 }
