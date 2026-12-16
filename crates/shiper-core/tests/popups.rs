@@ -77,3 +77,40 @@ fn non_web_schemes_and_garbage_are_denied() {
         assert_eq!(decide_open(u, &[]), OpenDecision::Deny, "{u}");
     }
 }
+
+// ---- blocked main-frame navigation: close the tab or keep it? ----
+
+use shiper_core::popups::{close_on_blocked_navigation, tab_to_activate_after_close};
+
+#[test]
+fn blocked_nav_closes_a_tab_that_never_loaded() {
+    assert!(close_on_blocked_navigation(false, false));
+}
+
+#[test]
+fn blocked_nav_keeps_a_loaded_tab_the_user_drives() {
+    assert!(!close_on_blocked_navigation(true, false));
+}
+
+#[test]
+fn blocked_nav_closes_an_untouched_popup_even_if_it_loaded() {
+    // popup -> https://shortener/x (loaded) -> script redirect to a listed host.
+    assert!(close_on_blocked_navigation(true, true));
+    assert!(close_on_blocked_navigation(false, true));
+}
+
+#[test]
+fn closing_the_foreground_popup_returns_to_its_opener_when_it_exists() {
+    assert_eq!(tab_to_activate_after_close(true, Some(3), true), Some(3));
+}
+
+#[test]
+fn closing_a_background_popup_never_steals_the_focus() {
+    assert_eq!(tab_to_activate_after_close(false, Some(3), true), None);
+}
+
+#[test]
+fn closed_or_unknown_opener_leaves_the_default_neighbour() {
+    assert_eq!(tab_to_activate_after_close(true, Some(3), false), None);
+    assert_eq!(tab_to_activate_after_close(true, None, false), None);
+}
