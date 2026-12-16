@@ -4,7 +4,8 @@
 //! `noquery.html` and `popup.html`. Drives the real `TabManager`, the real toolbar bridge
 //! and page browsers, then prints one `SELFTEST_REPORT {json}` line and quits.
 //! Task 5 adds [`task5`] (blocking, popups, permissions), run after the shell steps; it
-//! needs the bench server and `SHIPER_SELFTEST_HOST_RULES` (see that module).
+//! needs the bench server and `SHIPER_SELFTEST_HOST_RULES` (see that module). Task 6 adds
+//! [`task6`] (fullscreen), run last; `SHIPER_SELFTEST_ONLY=task6` runs it alone.
 
 use crate::client::Kind;
 use crate::tabs::TabManager;
@@ -14,6 +15,12 @@ use serde_json::{Value, json};
 use std::sync::{Mutex, OnceLock};
 
 mod task5;
+mod task6;
+
+pub use task6::{
+    on_fullscreen_key, on_fullscreen_steps, on_html_fullscreen, on_render_terminated,
+    on_window_fullscreen_transition,
+};
 
 static BASE: OnceLock<Option<String>> = OnceLock::new();
 
@@ -249,6 +256,10 @@ pub fn start() {
     let base = base.to_string();
     if std::env::var_os("SHIPER_SELFTEST_LOSSY").is_some() {
         later(3000, move || task5::start_lossy(&base));
+        return;
+    }
+    if std::env::var("SHIPER_SELFTEST_ONLY").as_deref() == Ok("task6") {
+        later(3000, move || task6::start(&base));
         return;
     }
     log("scenario start");

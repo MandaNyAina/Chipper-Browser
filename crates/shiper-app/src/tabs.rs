@@ -3,14 +3,21 @@
 //!
 //! Lives in [`crate::window::Shell`] and is only used on the UI thread, from posted
 //! tasks ([`crate::window::tabs_task`]).
+//!
+//! Fullscreen (Task 6): every tab activation, close and renderer crash, every HTML
+//! fullscreen change and every user OS toggle or window transition is fed to the
+//! [`Controller`] (the `shiper_core::fullscreen` reducer plus bounds and echo tracking);
+//! [`TabManager::run_steps`] executes the resulting plan.
 
 use crate::blocklist_service::service;
 use crate::bridge::{self, TabId};
+use crate::fullscreen_plan::{Bounds, Controller, Step};
 use crate::handlers::request::{NavDecision, navigation_decision};
 use crate::tabstate::TabList;
 use crate::window::{APP_NAME, ShellBrowserViewDelegate};
 use cef::*;
 use shiper_core::address::resolve_input;
+use shiper_core::fullscreen::Event as FsEvent;
 use shiper_core::popups::should_close_tab;
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -36,6 +43,8 @@ pub struct TabManager {
     closing: Vec<BrowserView>,
     /// Tabs whose main frame finished loading at least once.
     loaded: HashSet<TabId>,
+    /// HTML / OS fullscreen state of the window.
+    fs: Controller,
 }
 
 /// The notice shown when a navigation to `url` is refused.
@@ -49,6 +58,24 @@ pub fn blocked_notice(url: &str, decision: NavDecision) -> String {
                 .unwrap_or_else(|| "This address".into());
             format!("Blocked: {host} is in your blocklist.")
         }
+    }
+}
+
+fn to_bounds(r: &Rect) -> Bounds {
+    Bounds {
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+    }
+}
+
+fn to_rect(b: &Bounds) -> Rect {
+    Rect {
+        x: b.x,
+        y: b.y,
+        width: b.width,
+        height: b.height,
     }
 }
 
@@ -66,6 +93,7 @@ impl TabManager {
             list: TabList::new(),
             closing: Vec::new(),
             loaded: HashSet::new(),
+            fs: Controller::new(),
         }
     }
 
@@ -109,6 +137,7 @@ impl TabManager {
             return;
         };
         self.loaded.remove(&id);
+        self.fs_event(FsEvent::TabClosed(id));
         let view = entry.view;
         view.set_visible(0);
         match view.browser() {
@@ -130,6 +159,8 @@ impl TabManager {
             self.new_tab("about:blank");
         }
         if let Some(active) = self.list.active_id() {
+            // The neighbour became active without `activate`: tell the reducer.
+            self.fs_event(FsEvent::TabActivated(active));
             self.show_only(active);
         }
         self.update_window_title();
@@ -158,6 +189,12 @@ impl TabManager {
         if !self.list.activate(id) {
             return;
         }
+        // Every activation, including the first tab and new tabs, before any HtmlEnter
+        // from that tab can be handled (shiper_core::fullscreen contract). Run before
+        // `show_only`: if the old tab was in fullscreen, its exit and the toolbar coming
+        // back happen while it is still shown, and the new tab is focused last
+        // (the other order left the keyboard focus on the toolbar, measured).
+        self.fs_event(FsEvent::TabActivated(id));
         self.show_only(id);
         self.update_window_title();
         self.broadcast();
@@ -237,6 +274,18 @@ impl TabManager {
             .map(|t| t.view.clone())
             .chain(self.closing.iter().cloned())
             .collect()
+    }
+
+    pub fn window(&self) -> &Window {
+        &self.window
+    }
+
+    pub fn toolbar(&self) -> &BrowserView {
+        &self.toolbar
+    }
+
+    pub fn view(&self, id: TabId) -> Option<&BrowserView> {
+        self.list.get(id).map(|t| &t.view)
     }
 
     pub fn browser(&self, id: TabId) -> Option<Browser> {
@@ -379,6 +428,88 @@ impl TabManager {
         };
         self.window
             .set_title(Some(&CefString::from(title.as_str())));
+    }
+
+    // -------------------------------------------------------------- fullscreen
+
+    /// Fullscreen state (read-only; the selftest inspects it).
+    pub fn fullscreen(&self) -> &Controller {
+        &self.fs
+    }
+
+    /// A page entered or left HTML fullscreen (`on_fullscreen_mode_change`).
+    pub fn on_html_fullscreen(&mut self, browser_id: i32, fullscreen: bool) {
+        // A tab already removed (closing) has been handled by TabClosed.
+        let Some(id) = self.id_for_browser(browser_id) else {
+            return;
+        };
+        self.fs_event(if fullscreen {
+            FsEvent::HtmlEnter(id)
+        } else {
+            FsEvent::HtmlLeave(id)
+        });
+    }
+
+    /// A tab's renderer process is gone (the tab stays, showing nothing).
+    pub fn on_render_crashed(&mut self, browser_id: i32) {
+        if let Some(id) = self.id_for_browser(browser_id) {
+            self.fs_event(FsEvent::TabCrashed(id));
+        }
+    }
+
+    /// F11, Ctrl+Cmd+F or the toolbar button (`os.fullscreen.toggle`).
+    pub fn toggle_os_fullscreen(&mut self) {
+        self.fs_event(FsEvent::UserOsToggle);
+    }
+
+    /// `WindowDelegate::on_window_fullscreen_transition`, with the window's state read
+    /// synchronously in the delegate (`bounds` at that moment).
+    pub fn on_window_fullscreen_transition(
+        &mut self,
+        completed: bool,
+        is_fullscreen: bool,
+        bounds: Rect,
+    ) {
+        if completed {
+            let steps = self.fs.transition_completed(is_fullscreen);
+            self.run_steps(steps);
+        } else {
+            self.fs
+                .transition_started(is_fullscreen, to_bounds(&bounds));
+        }
+    }
+
+    fn fs_event(&mut self, event: FsEvent) {
+        let steps = self.fs.event(event, to_bounds(&self.window.bounds()));
+        self.run_steps(steps);
+    }
+
+    /// Executes a fullscreen plan (see [`Step`]).
+    fn run_steps(&mut self, steps: Vec<Step>) {
+        if !steps.is_empty() {
+            crate::selftest_hook!(on_fullscreen_steps(&steps));
+        }
+        for step in steps {
+            match step {
+                Step::ExitHtmlFullscreen(tab) => {
+                    // A hidden tab: its size does not change.
+                    if let Some(host) = self.browser(tab).and_then(|b| b.host()) {
+                        host.exit_fullscreen(0);
+                    }
+                }
+                Step::Chrome { hidden } => {
+                    // The BoxLayout gives a hidden toolbar's 80 px to the tab panel, so the
+                    // active tab covers the whole content area of the window.
+                    self.toolbar.set_visible((!hidden) as i32);
+                    self.window.layout();
+                    if let Some(active) = self.list.active_id() {
+                        self.focus_view(active);
+                    }
+                }
+                Step::SetWindowFullscreen(on) => self.window.set_fullscreen(on as i32),
+                Step::SetWindowBounds(b) => self.window.set_bounds(Some(&to_rect(&b))),
+            }
+        }
     }
 
     // -------------------------------------------------------------- events to the UI

@@ -100,6 +100,8 @@ $("#new-tab").addEventListener("click", () => act({ op: "tab.new" }));
 $("#back").addEventListener("click", () => withActive("tab.back"));
 $("#forward").addEventListener("click", () => withActive("tab.forward"));
 $("#reload").addEventListener("click", () => withActive("tab.reload"));
+// OS fullscreen of the window (same as F11 / Ctrl+Cmd+F).
+$("#fullscreen").addEventListener("click", () => act({ op: "os.fullscreen.toggle" }));
 $("#address-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const t = activeTab();

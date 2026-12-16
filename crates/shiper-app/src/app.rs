@@ -237,8 +237,10 @@ fn dispatch(t: &mut crate::tabs::TabManager, op: Op) -> Result<(), String> {
             known(t, id)?;
             t.reload(id);
         }
-        // Tasks 6-7 implement these.
-        Op::BookmarkToggle | Op::BookmarkList | Op::OsFullscreenToggle | Op::BlocklistOpen => {
+        // The toolbar's fullscreen button: same path as F11.
+        Op::OsFullscreenToggle => t.toggle_os_fullscreen(),
+        // Task 7 implements these.
+        Op::BookmarkToggle | Op::BookmarkList | Op::BlocklistOpen => {
             return Err("not available yet".into());
         }
     }

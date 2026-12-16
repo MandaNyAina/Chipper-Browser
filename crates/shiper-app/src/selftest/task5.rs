@@ -515,9 +515,10 @@ pub fn start(base: &str) {
             r,
         );
     });
+    // Task 6 (fullscreen) runs last; it reports and quits.
     later(53000, || {
-        report();
-        window::request_quit();
+        let b = var("base").as_str().unwrap_or_default().to_string();
+        super::task6::start(&b);
     });
 
     set_var("port", json!(p));

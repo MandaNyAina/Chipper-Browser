@@ -6,10 +6,11 @@
 //!   become tabs (live blocklist, gesture, rate limit).
 //! - [`permission`] (Task 5): deny-by-default `PermissionHandler`, for the toolbar and
 //!   the tabs.
-//! - Task 6 (fullscreen): add `keyboard_handler` (Escape) and
-//!   `DisplayHandler::on_fullscreen_mode_change` for `Kind::Tab` in `crate::client`,
-//!   delegating to a new module here.
+//! - [`display`] (Task 6): HTML fullscreen (`on_fullscreen_mode_change`, tabs), the
+//!   keyboard handler (Escape for tabs; F11 and Ctrl+Cmd+F for the toolbar and tabs) and
+//!   renderer crashes (`on_render_process_terminated`, tabs).
 
+pub mod display;
 pub mod permission;
 pub mod popup;
 pub mod popup_policy;

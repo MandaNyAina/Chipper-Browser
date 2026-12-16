@@ -169,6 +169,17 @@ wrap_request_handler! {
                 .unwrap_or_default();
             Some(BlockingResource::new(source_url(&initiator, &frame_url, &main_url), "tab"))
         }
+
+        fn on_render_process_terminated(
+            &self,
+            browser: Option<&mut Browser>,
+            _status: TerminationStatus,
+            _error_code: i32,
+            _error_string: Option<&CefString>,
+        ) {
+            // UI thread. A crashed page no longer holds an HTML fullscreen (Task 6).
+            super::display::on_render_process_terminated(bid(&browser));
+        }
     }
 }
 

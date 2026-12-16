@@ -11,6 +11,7 @@
 
 pub mod assets;
 pub mod bridge;
+pub mod fullscreen_plan;
 pub mod tabstate;
 
 pub mod adblock_runtime;

@@ -202,6 +202,16 @@ wrap_window_delegate! {
             1
         }
 
+        fn on_window_fullscreen_transition(&self, window: Option<&mut Window>, is_completed: i32) {
+            // macOS: called at the start (0) and the end (1) of every OS-fullscreen
+            // transition, ours (set_fullscreen) or native (green button). Bounds and state
+            // are read now; the TabManager saves / restores the windowed bounds.
+            let Some(w) = window else { return };
+            let (completed, is_fs, bounds) = (is_completed != 0, w.is_fullscreen() != 0, w.bounds());
+            crate::selftest_hook!(on_window_fullscreen_transition(completed, is_fs, &bounds));
+            tabs_task(move |t| t.on_window_fullscreen_transition(completed, is_fs, bounds));
+        }
+
         fn initial_bounds(&self, _window: Option<&mut Window>) -> Rect {
             centered_bounds()
         }

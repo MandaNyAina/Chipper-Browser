@@ -6,7 +6,8 @@
 //!   process messages, so page content has no access to the bridge. Network blocking
 //!   (`handlers::request`, tabs only: the toolbar and `shiper://` bypass it) and
 //!   permissions (`handlers::permission`, both kinds, deny by default) plug in via
-//!   [`crate::handlers`]; fullscreen (Task 6) too.
+//!   [`crate::handlers`]; so does fullscreen (`handlers::display`: HTML fullscreen and
+//!   Escape for tabs, F11 / Ctrl+Cmd+F for both kinds).
 
 use crate::assets::UI_URL_PREFIX;
 use crate::handlers;
@@ -77,6 +78,11 @@ wrap_client! {
             Some(handlers::permission::handler(self.kind))
         }
 
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> {
+            // Both kinds: F11 / Ctrl+Cmd+F work whichever view has the focus.
+            Some(handlers::display::keyboard_handler(self.kind))
+        }
+
         fn on_process_message_received(
             &self,
             browser: Option<&mut Browser>,
@@ -117,6 +123,14 @@ wrap_display_handler! {
             if self.kind == Kind::Tab && main {
                 let (id, url) = (bid(&browser), text(url));
                 tabs_task(move |t| t.on_address(id, url));
+            }
+        }
+
+        fn on_fullscreen_mode_change(&self, browser: Option<&mut Browser>, fullscreen: i32) {
+            // Alloy: the page's fullscreen stays inside the window (the OS window is not
+            // touched); the TabManager hides the toolbar. The toolbar never goes fullscreen.
+            if self.kind == Kind::Tab {
+                handlers::display::on_fullscreen_mode_change(bid(&browser), fullscreen != 0);
             }
         }
 
@@ -228,6 +242,7 @@ wrap_life_span_handler! {
             crate::selftest_hook!(on_browser_closed(id));
             if self.kind == Kind::Tab {
                 handlers::popup::forget(id);
+                handlers::display::forget(id);
             }
             tabs_task(move |t| t.forget_browser(id));
             window::on_browser_closed();
