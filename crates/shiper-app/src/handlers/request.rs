@@ -167,13 +167,13 @@ wrap_request_handler! {
                 .and_then(|b| b.main_frame())
                 .map(|f| string(&f.url()))
                 .unwrap_or_default();
-            Some(BlockingResource::new(source_url(&initiator, &frame_url, &main_url)))
+            Some(BlockingResource::new(source_url(&initiator, &frame_url, &main_url), "tab"))
         }
     }
 }
 
 wrap_resource_request_handler! {
-    struct BlockingResource { source: String }
+    struct BlockingResource { source: String, via: &'static str }
 
     impl ResourceRequestHandler {
         fn on_before_resource_load(
@@ -191,10 +191,46 @@ wrap_resource_request_handler! {
                 let ads = adblock_runtime::current();
                 service().should_block(ads.as_deref(), &url, &self.source, rtype)
             };
-            crate::selftest_hook!(on_resource(&url, &self.source, rtype, block));
+            crate::selftest_hook!(on_resource(&url, &self.source, rtype, block, self.via));
             if block { ReturnValue::CANCEL } else { ReturnValue::CONTINUE }
         }
     }
+}
+
+// Handler of the tabs' request context (`proxy::tab_context`). CEF calls it for requests
+// that have no browser (service workers, shared workers) and for those the tab's
+// `RequestHandler` did not take; it applies the same blocking.
+wrap_request_context_handler! {
+    struct TabContextHandler;
+
+    impl RequestContextHandler {
+        fn on_request_context_initialized(&self, request_context: Option<&mut RequestContext>) {
+            // UI thread, before the context serves its first request.
+            if let Some(ctx) = request_context {
+                crate::proxy::apply_to(ctx, &service().snapshot());
+            }
+        }
+
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _is_navigation: i32,
+            _is_download: i32,
+            request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut i32>,
+        ) -> Option<ResourceRequestHandler> {
+            let initiator = request_initiator.map(|s| s.to_string()).unwrap_or_default();
+            let frame_url = frame.map(|f| string(&f.url())).unwrap_or_default();
+            Some(BlockingResource::new(source_url(&initiator, &frame_url, ""), "context"))
+        }
+    }
+}
+
+/// Handler for the tabs' request context.
+pub fn tab_context_handler() -> RequestContextHandler {
+    TabContextHandler::new()
 }
 
 /// Request handler for tab browsers.

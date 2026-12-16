@@ -68,14 +68,17 @@ pub fn start(base: &str) {
     // A. Startup state: PAC set before the first load, ad engine (seed) loaded.
     let s1 = site.clone();
     at(0, move |t| {
+        // PAC on the global context and on the tabs' context (both before the first
+        // tab), privacy preferences on both.
         let pac = rec(|r| r.pac.clone()).unwrap_or_default();
-        let first = pac.first().cloned();
+        let prefs = rec(|r| r.prefs.clone()).unwrap_or_default();
         check(
-            "pac_applied_at_startup",
-            first
-                .as_ref()
-                .is_some_and(|(h, ok)| *ok && h == &["ads.test.example"]),
-            json!({"pac_calls": pac}),
+            "pac_and_privacy_prefs_applied_to_every_context_at_startup",
+            pac.len() >= 2
+                && pac.iter().all(|(h, ok)| *ok && h == &["ads.test.example"])
+                && prefs.len() >= 2
+                && prefs.iter().all(|p| p.1),
+            json!({"pac_calls": pac, "privacy_prefs": prefs}),
         );
         let engine = crate::adblock_runtime::current();
         check(
@@ -150,6 +153,29 @@ pub fn start(base: &str) {
                         .is_some_and(|s| s.starts_with("http://site.test.example"))
                 }),
             json!(seed),
+        );
+        check(
+            "trailing_dot_encoded_and_param_evasions_blocked",
+            [
+                "ws_dot",
+                "ws_dots_upper",
+                "http_dot",
+                "path_encoded",
+                "path_param",
+            ]
+            .iter()
+            .all(|k| blocked(k))
+                && r["control_ws_dot"] == "OPEN",
+            json!({"ws_dot": r["ws_dot"], "ws_dots_upper": r["ws_dots_upper"],
+                   "http_dot": r["http_dot"], "path_encoded": r["path_encoded"],
+                   "path_param": r["path_param"], "control_ws_dot (sensitivity)": r["control_ws_dot"]}),
+        );
+        let shared = blocked_resources(|u| u.contains("/leak/shared-"));
+        check(
+            "shared_worker_requests_blocked",
+            blocked("shared_path") && blocked("shared_seed") && shared.len() >= 2,
+            json!({"page": {"shared_path": r["shared_path"], "shared_seed": r["shared_seed"]},
+                   "handler": shared}),
         );
         check(
             "unlisted_controls_load",
@@ -252,7 +278,7 @@ pub fn start(base: &str) {
         .unwrap_or(false);
         check(
             "link_to_shiper_ui_cancelled_in_tab",
-            tab["url"] == var("pp_url"),
+            cancelled && tab["url"] == var("pp_url"),
             json!({"tab_url": tab["url"], "reached_on_before_browse": cancelled}),
         );
         set_var("tabs_before_cmd", json!(t.snapshot().len()));
@@ -358,7 +384,10 @@ pub fn start(base: &str) {
                 && r["notification"] == "denied"
                 && denied("clipboard_read")
                 && denied("camera")
-                && !any_allowed,
+                && !any_allowed
+                && prompt_masks.contains(&256)
+                && prompt_masks.contains(&32768)
+                && perms.iter().any(|p| p.0 == "media"),
             json!({"page": r, "handler_calls": perms, "prompt_masks": prompt_masks}),
         );
         // G. Live blocklist change (Task 7 path): add the unlisted host.
@@ -410,10 +439,146 @@ pub fn start(base: &str) {
             json!({"dom": dom, "tabs": t.snapshot().len()}),
         );
     });
-    later(38000, || {
+    // I. Service worker (registered by an unlisted local page) fetching a listed
+    // host/path URL and a seed-listed ad URL: no browser, so only the tab request
+    // context handler can see them.
+    at(38000, |t| {
+        let b = var("base").as_str().unwrap_or_default().to_string();
+        set_var("sw", json!(t.new_tab(&format!("{b}/sw.html"))));
+    });
+    at(43000, |t| {
+        let tab = find(t, var_u32("sw"));
+        let r = title_json(&tab, "SW:");
+        let via_context: Vec<Value> = rec(|r| {
+            r.resources
+                .iter()
+                .filter(|x| x.3 && x.4 == "context" && x.0.contains("/leak/sw-"))
+                .map(|x| json!({"url": x.0, "source": x.1, "type": x.2}))
+                .collect()
+        })
+        .unwrap_or_default();
+        let blocked = |k: &str| r[k].as_str().is_some_and(|v| v != "LOADED");
+        check(
+            "service_worker_requests_blocked_by_context_handler",
+            r["controlled"] == true
+                && blocked("sw_path")
+                && blocked("sw_seed")
+                && r["sw_control"] == "LOADED"
+                && via_context.len() >= 2,
+            json!({"page": r, "context_handler": via_context}),
+        );
+        let b = var("base").as_str().unwrap_or_default().to_string();
+        set_var("pl", json!(t.new_tab(&format!("{b}/pointer.html"))));
+    });
+    // J. Pointer lock: the one permission that may be accepted.
+    at(45500, |t| click(t, var_u32("pl"), 300, 300, 0));
+    at(47500, |t| {
+        let tab = find(t, var_u32("pl"));
+        let calls: Vec<_> = rec(|r| {
+            r.permissions
+                .iter()
+                .filter(|p| p.3 & (1 << 17) != 0)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+        if calls.is_empty() {
+            // Chromium did not ask (no prompt for pointer lock in this configuration):
+            // the allow path cannot be exercised end to end; recorded, not a check.
+            super::log(format!(
+                "INFO pointer_lock_prompt_not_reached page={}",
+                tab["title"]
+            ));
+            set_var(
+                "pointer_lock_info",
+                json!({"reached_handler": false, "page": tab["title"]}),
+            );
+        } else {
+            check(
+                "pointer_lock_prompt_accepted",
+                calls.iter().all(|p| p.4) && tab["title"] == "PL:locked",
+                json!({"calls": calls, "page": tab["title"]}),
+            );
+        }
+        let b = var("base").as_str().unwrap_or_default().to_string();
+        set_var("rtc", json!(t.new_tab(&format!("{b}/webrtc.html"))));
+    });
+    // K. WebRTC: no direct-UDP STUN (the bench server also counts UDP packets on :3478).
+    at(52500, |t| {
+        let tab = find(t, var_u32("rtc"));
+        let r = title_json(&tab, "RTC:");
+        // With disable_non_proxied_udp no direct-UDP candidate is gathered (without the
+        // switch: 2 host candidates and 5 STUN packets reached the bench server).
+        check(
+            "webrtc_gathers_no_direct_udp_candidates",
+            r.is_object() && r["error"].is_null() && r["host"] == 0 && r["srflx"] == 0,
+            r,
+        );
+    });
+    later(53000, || {
         report();
         window::request_quit();
     });
+
     set_var("port", json!(p));
     set_var("base", json!(base));
+}
+
+/// Separate short run (`SHIPER_SELFTEST_LOSSY=1`) with a `blocklist.txt` that is not
+/// valid UTF-8: the readable patterns still block, edits are refused, the UI shows the
+/// warning and keeps it attached to later notices.
+pub fn start_lossy(base: &str) {
+    let p = port(base);
+    super::log("lossy blocklist scenario start");
+    set_var("port", json!(p.clone()));
+    notice_probe(500);
+    at(1000, move |t| {
+        let notice = last_toolbar_title("NOTICE:");
+        check(
+            "lossy_blocklist_warning_shown_at_startup",
+            notice
+                .as_deref()
+                .is_some_and(|n| n.contains("invalid characters")),
+            json!(notice),
+        );
+        let edit = crate::blocklist_service::service().edit(|l| l.add("other.test.example"));
+        check(
+            "lossy_blocklist_edits_refused",
+            edit.is_err(),
+            json!(edit.map_err(|e| e.to_string())),
+        );
+        let id = t.new_tab(&format!("http://site.test.example:{p}/bench.html"));
+        set_var("bench", json!(id));
+    });
+    at(6000, |t| {
+        let tab = find(t, var_u32("bench"));
+        let r = title_json(&tab, "BENCH:");
+        let blocked = |k: &str| r[k].as_str().is_some_and(|v| v != "LOADED" && v != "OPEN");
+        check(
+            "lossy_blocklist_still_blocks",
+            ["fetch", "img", "script", "ws", "path"]
+                .iter()
+                .all(|k| blocked(k))
+                && r["control_fetch"] == "LOADED",
+            r,
+        );
+        let p2 = var("port").as_str().unwrap_or("80").to_string();
+        t.navigate(
+            var_u32("bench"),
+            &format!("ads.test.example:{p2}/leak/typed-lossy"),
+        );
+    });
+    notice_probe(6800);
+    later(7300, || {
+        let notice = last_toolbar_title("NOTICE:");
+        check(
+            "lossy_warning_stays_attached_to_notices",
+            notice.as_deref().is_some_and(|n| {
+                n.contains("Blocked: ads.test.example") && n.contains("invalid characters")
+            }),
+            json!(notice),
+        );
+        report();
+        window::request_quit();
+    });
 }

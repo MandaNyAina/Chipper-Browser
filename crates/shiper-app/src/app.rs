@@ -22,6 +22,7 @@ wrap_app! {
                 // Unsigned app: avoid the "Chromium Safe Storage" keychain prompt. Cookies are
                 // therefore not encrypted with a keychain key (documented decision).
                 cl.append_switch(Some(&CefString::from("use-mock-keychain")));
+                network_switches(cl);
                 #[cfg(debug_assertions)]
                 selftest_switches(cl);
             }
@@ -45,8 +46,13 @@ wrap_browser_process_handler! {
             if !scheme::register_handler_factory() {
                 eprintln!("{APP_NAME}: could not register the shiper:// scheme handler");
             }
-            // ws/wss blocking: the PAC must be in place before the first page loads,
-            // then follow every change of the user's list.
+            // ws/wss blocking: the PAC must be in place before the first page loads, on
+            // the global context and on the tabs' context (created here, before any
+            // tab), then follow every change of the user's list.
+            if proxy::tab_context().is_none() {
+                eprintln!("{APP_NAME}: tabs will use the global request context");
+            }
+            proxy::apply_privacy_prefs_global();
             proxy::apply(&blocklist().snapshot());
             blocklist().on_change(on_blocklist_changed);
             let router = BrowserSideRouter::new(MessageRouterConfig::default());
@@ -73,6 +79,69 @@ fn on_blocklist_changed(patterns: &[String]) {
     proxy::apply(patterns);
     let patterns = patterns.to_vec();
     crate::window::tabs_task(move |t| t.close_listed_tabs(&patterns));
+}
+
+/// Switches that keep Chromium's own traffic off the network ("only the ad-list refresh
+/// leaves the network") and close paths that bypass the request handlers. Every name
+/// was checked against the strings of the CEF 158 framework binary.
+/// - `disable-background-networking`, `disable-component-update`, `disable-sync`,
+///   `disable-domain-reliability`: no background fetches, component or sync traffic;
+/// - `no-pings`: `<a ping>` / hyperlink auditing off;
+/// - `disable-features=...` (appended to the value CEF itself sets, which Chromium reads
+///   last-wins; checked in a net log): `NetworkErrorLogging,Reporting` (NEL and
+///   Reporting-API uploads are sent by the network service and skip our handlers),
+///   `NetworkTimeServiceQuerying` (`clients2.google.com/time` at startup) and
+///   `AimServerEligibilityEnabled,AimEnabled` (the omnibox "AI mode" eligibility fetch
+///   `www.google.com/async/folae`, sent at startup before the PAC is installed, with a
+///   "Cobrowsing" user-agent suffix). The last two were found with `--log-net-log` on an
+///   idle fresh profile; with them off the same run makes no request at all;
+/// - `webrtc-ip-handling-policy=disable_non_proxied_udp` (Chrome's
+///   `force-webrtc-ip-handling-policy` does not exist in CEF 158 and the
+///   `webrtc.ip_handling_policy` preference is not registered by Alloy): no STUN/TURN
+///   over direct UDP, which would bypass the PAC and every handler. Breaks WebRTC calls
+///   that need direct UDP (most peer-to-peer audio/video without a TCP/TLS relay).
+fn network_switches(cl: &mut CommandLine) {
+    for s in [
+        "disable-background-networking",
+        "disable-component-update",
+        "disable-sync",
+        "disable-domain-reliability",
+        "no-pings",
+    ] {
+        cl.append_switch(Some(&CefString::from(s)));
+    }
+    let name = CefString::from("disable-features");
+    let existing = CefString::from(&cl.switch_value(Some(&name))).to_string();
+    let features = join_features(&existing, DISABLED_FEATURES);
+    cl.append_switch_with_value(Some(&name), Some(&CefString::from(features.as_str())));
+    cl.append_switch_with_value(
+        Some(&CefString::from("webrtc-ip-handling-policy")),
+        Some(&CefString::from("disable_non_proxied_udp")),
+    );
+}
+
+/// Chromium features turned off (see [`network_switches`]).
+pub const DISABLED_FEATURES: &[&str] = &[
+    "NetworkErrorLogging",
+    "Reporting",
+    "NetworkTimeServiceQuerying",
+    "AimServerEligibilityEnabled",
+    "AimEnabled",
+];
+
+/// `existing` (comma-separated feature list) plus `add`, without duplicates.
+pub fn join_features(existing: &str, add: &[&str]) -> String {
+    let mut out: Vec<&str> = existing
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    for a in add {
+        if !out.contains(a) {
+            out.push(a);
+        }
+    }
+    out.join(",")
 }
 
 /// Debug builds, selftest only: `SHIPER_SELFTEST_HOST_RULES` becomes Chromium's
@@ -229,9 +298,16 @@ pub fn run_main() -> i32 {
     }
     // The user's list is active before the first request (ad engine or not).
     let list_path = dir.join("blocklist.txt");
+    // Fails closed: invalid UTF-8 is decoded lossily (still blocks); an I/O error is
+    // retried once. Either way edits stay locked and the UI shows a warning.
     if let Err(e) = blocklist().load_from(list_path.clone()) {
         eprintln!(
             "{APP_NAME}: cannot read {} ({e}); the blocklist is empty and locked for this session",
+            list_path.display()
+        );
+    } else if blocklist().warning().is_some() {
+        eprintln!(
+            "{APP_NAME}: {} is not valid UTF-8; applied as read, edits locked",
             list_path.display()
         );
     }
@@ -263,4 +339,21 @@ pub fn run_main() -> i32 {
     run_message_loop();
     shutdown();
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::join_features;
+
+    #[test]
+    fn disable_features_are_merged() {
+        assert_eq!(
+            join_features("", &["NetworkErrorLogging", "Reporting"]),
+            "NetworkErrorLogging,Reporting"
+        );
+        assert_eq!(
+            join_features("Foo, Reporting", &["NetworkErrorLogging", "Reporting"]),
+            "Foo,Reporting,NetworkErrorLogging"
+        );
+    }
 }

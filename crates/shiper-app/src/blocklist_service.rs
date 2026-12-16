@@ -43,11 +43,16 @@ impl BlocklistService {
     }
 
     /// Loads `path` (a missing file is an empty list) and notifies the listeners.
-    /// On a read error the list stays empty and edits stay locked (the file is never
-    /// overwritten); the error is returned for logging.
+    /// Invalid UTF-8 is decoded lossily (still blocks, edits locked). On an I/O error the
+    /// read is retried once after 200 ms; if it still fails the list is empty, edits stay
+    /// locked (the file is never overwritten) and [`warning`](Self::warning) says so.
     pub fn load_from(&self, path: PathBuf) -> std::io::Result<()> {
         let mut list = Blocklist::open(path);
-        let result = list.load();
+        let mut result = list.load();
+        if result.is_err() {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            result = list.load();
+        }
         *self.list.write().unwrap_or_else(|e| e.into_inner()) = list;
         self.notify();
         result
@@ -58,6 +63,20 @@ impl BlocklistService {
         let result = self.list.write().unwrap_or_else(|e| e.into_inner()).load();
         self.notify();
         result
+    }
+
+    /// A message for the UI while the file is unreadable or not valid UTF-8 (edits are
+    /// refused in both cases). Shown at startup and kept attached to every notice.
+    pub fn warning(&self) -> Option<&'static str> {
+        self.read(|l| {
+            if l.load_failed() {
+                Some("Your blocklist file could not be read: its sites are NOT blocked and it cannot be edited until the file is fixed.")
+            } else if l.is_lossy() {
+                Some("Your blocklist file has invalid characters: it is applied as read, but it cannot be edited until the file is fixed.")
+            } else {
+                None
+            }
+        })
     }
 
     /// Active patterns, as stored (`host` or `host/path`, canonical punycode hosts).
@@ -115,19 +134,36 @@ impl BlocklistService {
         rtype: &str,
     ) -> bool {
         self.read(|list| {
-            match catch_unwind(AssertUnwindSafe(|| {
-                should_block(list, ads, url, source, rtype)
-            })) {
-                Ok(b) => b,
-                Err(_) => {
-                    eprintln!(
-                        "Shiper Browser: adblock: engine panicked on a request; not ad-blocking it"
-                    );
-                    should_block(list, None, url, source, rtype)
-                }
-            }
+            guarded(
+                || should_block(list, ads, url, source, rtype),
+                || should_block(list, None, url, source, rtype),
+                || {
+                    if let Some(engine) = ads {
+                        crate::adblock_runtime::shared().discard(engine);
+                    }
+                },
+            )
         })
     }
+}
+
+/// Runs `primary`; if it panics, runs `on_panic` then `fallback`. If the fallback panics
+/// too, the request is blocked (fail closed). Never panics (both closures are run under
+/// `catch_unwind`; `on_panic` must not panic).
+pub fn guarded(
+    primary: impl FnOnce() -> bool,
+    fallback: impl FnOnce() -> bool,
+    on_panic: impl FnOnce(),
+) -> bool {
+    if let Ok(b) = catch_unwind(AssertUnwindSafe(primary)) {
+        return b;
+    }
+    eprintln!("Shiper Browser: adblock: engine panicked on a request; engine disabled");
+    on_panic();
+    catch_unwind(AssertUnwindSafe(fallback)).unwrap_or_else(|_| {
+        eprintln!("Shiper Browser: blocklist check panicked; request blocked");
+        true
+    })
 }
 
 #[cfg(test)]
@@ -182,6 +218,51 @@ mod tests {
             .unwrap();
         assert!(seen.lock().unwrap().is_empty());
         assert!(!s.is_listed("http://evil.example/path/x"));
+    }
+
+    #[test]
+    fn guarded_falls_back_then_fails_closed() {
+        let quiet = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let hits = AtomicUsize::new(0);
+        assert!(!guarded(|| false, || true, || panic!("unused")));
+        assert!(guarded(
+            || panic!("engine"),
+            || true,
+            || {
+                hits.fetch_add(1, Ordering::SeqCst);
+            }
+        ));
+        assert!(!guarded(|| panic!("engine"), || false, || {}));
+        assert!(guarded(|| panic!("engine"), || panic!("list"), || {}));
+        std::panic::set_hook(quiet);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn lossy_file_blocks_and_warns_edits_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("blocklist.txt");
+        std::fs::write(&path, b"ads.test.example\n\xff\n").unwrap();
+        let s = BlocklistService::empty();
+        s.load_from(path).unwrap();
+        assert!(s.is_listed("http://ads.test.example/"));
+        assert!(
+            s.warning()
+                .is_some_and(|w| w.contains("invalid characters"))
+        );
+        assert!(s.edit(|l| l.add("b.example")).is_err());
+    }
+
+    #[test]
+    fn unreadable_file_warns_after_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("blocklist.txt");
+        std::fs::create_dir(&path).unwrap();
+        let s = BlocklistService::empty();
+        assert!(s.load_from(path).is_err());
+        assert!(s.warning().is_some_and(|w| w.contains("could not be read")));
+        assert!(s.snapshot().is_empty());
     }
 
     #[test]

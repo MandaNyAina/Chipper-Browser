@@ -19,6 +19,7 @@
 
 use cef::*;
 use shiper_core::pac::build_pac;
+use std::cell::RefCell;
 
 /// Hosts to put in the PAC and the patterns left out (with the reason).
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -73,13 +74,43 @@ fn pac_safe(host: &str) -> bool {
         })
 }
 
-/// Builds the PAC for `patterns` and sets it on the global request context (UI thread).
-/// Returns false (and logs) if CEF refuses it.
-pub fn apply(patterns: &[String]) -> bool {
-    if currently_on(ThreadId::UI) != 1 {
-        eprintln!("Shiper Browser: PAC: not on the UI thread; proxy rules not updated");
-        return false;
+thread_local! {
+    /// The request context of every tab (UI thread only), see [`tab_context`].
+    static TAB_CONTEXT: RefCell<Option<RequestContext>> = const { RefCell::new(None) };
+}
+
+/// The request context used by every tab BrowserView (never by the toolbar): it shares
+/// storage and preferences with the global context and carries
+/// `handlers::request::TabContextHandler`, which blocks requests that have no browser
+/// (service workers, shared workers) and therefore never reach the tab's
+/// `RequestHandler`. Created on first use (UI thread, after `on_context_initialized`).
+pub fn tab_context() -> Option<RequestContext> {
+    TAB_CONTEXT.with(|c| {
+        if c.borrow().is_none() {
+            let mut global = request_context_get_global_context();
+            let mut handler = crate::handlers::request::tab_context_handler();
+            let ctx =
+                request_context_cef_create_context_shared(global.as_mut(), Some(&mut handler));
+            if ctx.is_none() {
+                eprintln!("Shiper Browser: cannot create the tab request context");
+            }
+            *c.borrow_mut() = ctx;
+        }
+        c.borrow().clone()
+    })
+}
+
+/// Every context whose preferences must carry the PAC and the privacy settings.
+fn contexts() -> Vec<RequestContext> {
+    let mut v: Vec<RequestContext> = request_context_get_global_context().into_iter().collect();
+    if let Some(t) = TAB_CONTEXT.with(|c| c.borrow().clone()) {
+        v.push(t);
     }
+    v
+}
+
+/// The `data:` URL of the PAC for `patterns` (logs the patterns left out).
+fn pac_url(patterns: &[String]) -> (String, Vec<String>) {
     let sel = pac_hosts(patterns);
     for (p, why) in &sel.skipped {
         if *why == PATH_PATTERN {
@@ -93,22 +124,81 @@ pub fn apply(patterns: &[String]) -> bool {
     }
     let script = build_pac(&sel.hosts);
     let encoded = CefString::from(&base64_encode(Some(script.as_bytes()))).to_string();
-    let url = format!("data:application/x-ns-proxy-autoconfig;base64,{encoded}");
-    let ok = set_proxy_pref(&url);
-    crate::selftest_hook!(on_pac_applied(&sel.hosts, ok));
+    (
+        format!("data:application/x-ns-proxy-autoconfig;base64,{encoded}"),
+        sel.hosts,
+    )
+}
+
+/// Builds the PAC for `patterns` and sets it on the global context and the tab context
+/// (UI thread). Returns false (and logs) if CEF refuses it anywhere.
+pub fn apply(patterns: &[String]) -> bool {
+    if currently_on(ThreadId::UI) != 1 {
+        eprintln!("Shiper Browser: PAC: not on the UI thread; proxy rules not updated");
+        return false;
+    }
+    let (url, hosts) = pac_url(patterns);
+    let mut ok = true;
+    for ctx in contexts() {
+        ok &= set_proxy_pref(&ctx, &url);
+    }
+    crate::selftest_hook!(on_pac_applied(&hosts, ok));
     ok
 }
 
-fn set_proxy_pref(pac_url: &str) -> bool {
-    let Some(ctx) = request_context_get_global_context() else {
-        eprintln!("Shiper Browser: PAC: no global request context");
+/// PAC plus privacy preferences on one context (used when the tab context finishes its
+/// initialization, before its first request).
+pub fn apply_to(ctx: &RequestContext, patterns: &[String]) -> bool {
+    let (url, hosts) = pac_url(patterns);
+    let ok = set_proxy_pref(ctx, &url);
+    crate::selftest_hook!(on_pac_applied(&hosts, ok));
+    set_privacy_prefs(ctx) && ok
+}
+
+/// "Only the ad-list refresh leaves the network": `net.network_prediction_options = 2`
+/// (never preconnect, prefetch or predict DNS), set on the global context at startup and
+/// on the tab context.
+///
+/// WebRTC: the `webrtc.ip_handling_policy` preference is not registered by the Alloy
+/// runtime in CEF 158 (`can_set_preference` refuses it; measured), so the policy is set
+/// with the `webrtc-ip-handling-policy=disable_non_proxied_udp` switch instead (see
+/// `app::network_switches`).
+pub fn set_privacy_prefs(ctx: &RequestContext) -> bool {
+    let Some(mut predict) = value_create() else {
         return false;
     };
-    let name = CefString::from("proxy");
-    if ctx.can_set_preference(Some(&name)) != 1 {
-        eprintln!("Shiper Browser: PAC: the proxy preference cannot be set");
+    predict.set_int(2);
+    let ok = set_pref(ctx, "net.network_prediction_options", &mut predict);
+    crate::selftest_hook!(on_pref("network_prediction_options=2", ok));
+    ok
+}
+
+/// Privacy preferences on the global context (UI thread, `on_context_initialized`).
+pub fn apply_privacy_prefs_global() -> bool {
+    request_context_get_global_context().is_some_and(|c| set_privacy_prefs(&c))
+}
+
+fn set_pref(ctx: &RequestContext, name: &str, value: &mut Value) -> bool {
+    let n = CefString::from(name);
+    if ctx.can_set_preference(Some(&n)) != 1 {
+        eprintln!("Shiper Browser: preference {name} cannot be set");
         return false;
     }
+    // Trap of the cef crate: an error out-parameter built with CefString::default() is
+    // passed as a NULL pointer and set_preference then fails silently. Use a non-empty
+    // string.
+    let mut err = CefString::from(" ");
+    let ok = ctx.set_preference(Some(&n), Some(value), Some(&mut err)) == 1;
+    if !ok {
+        eprintln!(
+            "Shiper Browser: set_preference({name}) failed: {}",
+            err.to_string().trim()
+        );
+    }
+    ok
+}
+
+fn set_proxy_pref(ctx: &RequestContext, pac_url: &str) -> bool {
     let (Some(dict), Some(mut value)) = (dictionary_value_create(), value_create()) else {
         eprintln!("Shiper Browser: PAC: cannot allocate CEF values");
         return false;
@@ -121,19 +211,10 @@ fn set_proxy_pref(pac_url: &str) -> bool {
         Some(&CefString::from("pac_url")),
         Some(&CefString::from(pac_url)),
     );
+    // If the PAC cannot be evaluated, fail the request instead of going DIRECT.
+    dict.set_bool(Some(&CefString::from("pac_mandatory")), 1);
     value.set_dictionary(Some(&mut dict.clone()));
-    // Trap of the cef crate: an error out-parameter built with CefString::default() is
-    // passed as a NULL pointer and set_preference then fails silently. Use a non-empty
-    // string.
-    let mut err = CefString::from(" ");
-    let ok = ctx.set_preference(Some(&name), Some(&mut value), Some(&mut err)) == 1;
-    if !ok {
-        eprintln!(
-            "Shiper Browser: PAC: set_preference(proxy) failed: {}",
-            err.to_string().trim()
-        );
-    }
-    ok
+    set_pref(ctx, "proxy", &mut value)
 }
 
 pub const PATH_PATTERN: &str = "has a path (PAC sees hosts only; http(s) still blocked)";

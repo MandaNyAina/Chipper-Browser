@@ -144,6 +144,22 @@ impl SharedEngine {
     pub fn swap(&self, engine: AdEngine) {
         *self.slot.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(engine));
     }
+
+    /// Drops `engine` if it is still the current one (it panicked: a poisoned engine
+    /// must not log on every request). A later refresh installs a new engine. Returns
+    /// whether it was dropped.
+    pub fn discard(&self, engine: &AdEngine) -> bool {
+        let mut slot = self.slot.write().unwrap_or_else(|e| e.into_inner());
+        if slot
+            .as_ref()
+            .is_some_and(|e| std::ptr::eq(Arc::as_ptr(e), engine))
+        {
+            *slot = None;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 static SHARED: OnceLock<SharedEngine> = OnceLock::new();
@@ -193,11 +209,14 @@ impl CachePaths {
     }
 }
 
-/// Starts the engine: loads cache or seed and, unless disabled, keeps the lists fresh
-/// from a background thread. Returns at once with the shared handle (the engine shows up
-/// in it as soon as it is built).
+/// Starts the engine. The seed engine is built synchronously (a few dozen rules, about a
+/// millisecond) so the very first requests are already ad-blocked; a background thread
+/// then swaps in the cached lists and, unless disabled, keeps them fresh.
 pub fn start(data_dir: &Path) -> SharedEngine {
     let engine = shared().clone();
+    if engine.current().is_none() {
+        load_seed(&engine);
+    }
     let paths = CachePaths::new(data_dir);
     let fetch = !fetch_disabled(std::env::var(NO_FETCH_ENV).ok().as_deref());
     let handle = engine.clone();
@@ -220,56 +239,47 @@ fn info(msg: impl AsRef<str>) {
     }
 }
 
+/// How often the refresh thread wakes up to look at the cache age. Short, and based on
+/// the file mtime (wall clock), so a laptop that slept for days refreshes soon after it
+/// wakes instead of after a drifting monotonic `sleep(WEEK)`.
+pub const CHECK_INTERVAL: Duration = Duration::from_secs(3600);
+
 fn run(paths: &CachePaths, engine: &SharedEngine, fetch: bool) {
     let has_cache = paths.exists();
-    let age = paths.age();
-    let source = pick_source(age, has_cache, !SEED.trim().is_empty());
-    let mut refresh_now = match source {
+    let source = pick_source(paths.age(), has_cache, !SEED.trim().is_empty());
+    let mut due = match source {
         Source::Cache | Source::CacheThenRefresh => {
-            if load_cache(paths, engine) {
-                source == Source::CacheThenRefresh
-            } else {
-                load_seed(engine);
-                true
-            }
+            let loaded = load_cache(paths, engine);
+            !loaded || source == Source::CacheThenRefresh
         }
-        Source::SeedThenRefresh => {
-            load_seed(engine);
-            true
-        }
-        Source::NetworkOnly => true,
+        Source::SeedThenRefresh | Source::NetworkOnly => true,
     };
+    if engine.current().is_none() {
+        load_seed(engine);
+    }
     if !fetch {
         info(format!("{NO_FETCH_ENV} set: no list download"));
         return;
     }
-    let mut wait = if refresh_now {
-        Duration::ZERO
-    } else {
-        refresh_due_in(age)
-    };
     let mut attempt: u32 = 0;
     loop {
-        if !refresh_now {
-            std::thread::sleep(wait);
-        }
-        match refresh(paths, engine) {
-            Ok(()) => {
-                attempt = 0;
-                wait = WEEK;
-                refresh_now = false;
-            }
-            Err(e) => {
-                let delay = retry_delay(attempt);
-                eprintln!(
-                    "{TAG} list refresh failed ({e}); retrying in {} s",
-                    delay.as_secs()
-                );
-                attempt = attempt.saturating_add(1);
-                wait = delay;
-                refresh_now = false;
+        if due {
+            match refresh(paths, engine) {
+                Ok(()) => attempt = 0,
+                Err(e) => {
+                    let delay = retry_delay(attempt);
+                    eprintln!(
+                        "{TAG} list refresh failed ({e}); retrying in {} s",
+                        delay.as_secs()
+                    );
+                    attempt = attempt.saturating_add(1);
+                    std::thread::sleep(delay);
+                    continue;
+                }
             }
         }
+        std::thread::sleep(CHECK_INTERVAL);
+        due = is_stale(paths.age());
     }
 }
 
@@ -284,9 +294,13 @@ fn read_capped(path: &Path) -> Result<Vec<u8>, String> {
 
 fn load_cache(paths: &CachePaths, engine: &SharedEngine) -> bool {
     if paths.engine.is_file() {
-        match read_capped(&paths.engine)
-            .and_then(|b| AdEngine::from_serialized(&b).map_err(|e| e.to_string()))
-        {
+        // Deserialization of an old or corrupt file may panic inside `adblock`: caught,
+        // and treated like any other unusable cache (rebuild from the lists / seed).
+        match read_capped(&paths.engine).and_then(|b| {
+            catch_unwind(AssertUnwindSafe(|| AdEngine::from_serialized(&b)))
+                .map_err(|_| "deserialization panicked".to_string())?
+                .map_err(|e| e.to_string())
+        }) {
             Ok(e) => {
                 engine.swap(e);
                 info("engine loaded from cache");
@@ -516,6 +530,22 @@ mod tests {
         f.set_len(MAX_CACHE_BYTES + 1).unwrap();
         assert!(!load_cache(&paths, &engine));
         assert!(engine.current().is_none());
+    }
+
+    #[test]
+    fn discard_drops_only_the_current_engine() {
+        let shared = SharedEngine::default();
+        shared.swap(AdEngine::from_rules("||a.example^"));
+        let old = shared.current().unwrap();
+        shared.swap(AdEngine::from_rules("||b.example^"));
+        assert!(
+            !shared.discard(&old),
+            "an older engine is not the current one"
+        );
+        assert!(shared.current().is_some());
+        let cur = shared.current().unwrap();
+        assert!(shared.discard(&cur));
+        assert!(shared.current().is_none());
     }
 
     #[test]

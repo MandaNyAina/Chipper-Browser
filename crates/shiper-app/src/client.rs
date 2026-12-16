@@ -164,7 +164,7 @@ wrap_load_handler! {
             match self.kind {
                 Kind::Tab => tabs_task(move |t| t.on_main_frame_loaded(id)),
                 // The toolbar page just (re)loaded: give it the current state.
-                Kind::Toolbar => tabs_task(|t| t.broadcast()),
+                Kind::Toolbar => tabs_task(|t| t.on_toolbar_loaded()),
             }
         }
     }

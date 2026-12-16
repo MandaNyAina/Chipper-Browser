@@ -32,8 +32,9 @@ struct Rec {
     permissions: Vec<(String, String, String, u32, bool)>,
     /// (browser, url, main frame, redirect, decision)
     navigations: Vec<(i32, String, bool, bool, String)>,
-    /// (url, source, type, blocked)
-    resources: Vec<(String, String, String, bool)>,
+    /// (url, source, type, blocked, via "tab" | "context")
+    resources: Vec<(String, String, String, bool, String)>,
+    prefs: Vec<(String, bool)>,
 }
 
 static REC: Mutex<Option<Rec>> = Mutex::new(None);
@@ -163,9 +164,11 @@ pub fn on_tab_navigation(
     });
 }
 
-pub fn on_resource(url: &str, source: &str, rtype: &str, blocked: bool) {
+pub fn on_resource(url: &str, source: &str, rtype: &str, blocked: bool, via: &str) {
     if blocked {
-        log(format!("blocked {rtype} {url} (source {source})"));
+        log(format!(
+            "blocked {rtype} {url} (source {source}, via {via})"
+        ));
     }
     rec(|r| {
         r.resources.push((
@@ -173,8 +176,14 @@ pub fn on_resource(url: &str, source: &str, rtype: &str, blocked: bool) {
             source.to_string(),
             rtype.to_string(),
             blocked,
+            via.to_string(),
         ))
     });
+}
+
+pub fn on_pref(what: &str, ok: bool) {
+    log(format!("preferences {what} ok={ok}"));
+    rec(|r| r.prefs.push((what.to_string(), ok)));
 }
 
 pub fn on_browser_created(id: i32) {
@@ -238,6 +247,10 @@ fn at(ms: i64, f: impl FnOnce(&mut TabManager) + 'static) {
 pub fn start() {
     let Some(base) = base() else { return };
     let base = base.to_string();
+    if std::env::var_os("SHIPER_SELFTEST_LOSSY").is_some() {
+        later(3000, move || task5::start_lossy(&base));
+        return;
+    }
     log("scenario start");
 
     // 1. Toolbar loaded from shiper://ui/index.html, UI rendered the initial tab.

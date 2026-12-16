@@ -81,12 +81,15 @@ impl TabManager {
         }
         let mut client = self.client.clone();
         let mut delegate = ShellBrowserViewDelegate::new(0);
+        // Every tab uses the tab request context (its handler also covers service and
+        // shared workers); the toolbar keeps the global one.
+        let mut context = crate::proxy::tab_context();
         let view = browser_view_create(
             Some(&mut client),
             Some(&CefString::from(url.as_str())),
             Some(&BrowserSettings::default()),
             None,
-            None,
+            context.as_mut(),
             Some(&mut delegate),
         );
         let Some(view) = view else {
@@ -385,9 +388,22 @@ impl TabManager {
         self.push_event(&bridge::tabs_changed_event(&self.list.snapshot()));
     }
 
-    /// Pushes `notice {text}` to the toolbar.
+    /// Pushes `notice {text}` to the toolbar. While the blocklist file is unreadable or
+    /// not valid UTF-8, its warning is kept attached to every notice (stays loud).
     pub fn notice(&self, text: &str) {
-        self.push_event(&bridge::notice_event(text));
+        let text = match service().warning() {
+            Some(w) if text != w => format!("{text} {w}"),
+            _ => text.to_string(),
+        };
+        self.push_event(&bridge::notice_event(&text));
+    }
+
+    /// The toolbar page (re)loaded: send the state, and the blocklist warning if any.
+    pub fn on_toolbar_loaded(&self) {
+        self.broadcast();
+        if let Some(w) = service().warning() {
+            self.notice(w);
+        }
     }
 
     fn push_event(&self, event_json: &str) {
