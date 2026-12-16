@@ -1,6 +1,7 @@
-node_modules/
-dist/
-out/
+target/
+*.bin
 .superpowers/
 .DS_Store
-resources/*.bin
+dist/
+out/
+node_modules/
