@@ -318,9 +318,13 @@ pub fn run_main() -> i32 {
         eprintln!("{APP_NAME}: HOME is not set");
         return 1;
     };
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        eprintln!("{APP_NAME}: cannot create {}: {e}", dir.display());
-        return 1;
+    // Owner-only (0700), also for directories left by earlier runs (they were 0755).
+    // The profile holds cookies and storage; CEF would create it with the default mode.
+    for d in [dir.clone(), dir.join("Profile")] {
+        if let Err(e) = shiper_core::fsutil::create_private_dir(&d) {
+            eprintln!("{APP_NAME}: cannot create {}: {e}", d.display());
+            return 1;
+        }
     }
     // The user's list is active before the first request (ad engine or not).
     let list_path = dir.join("blocklist.txt");
