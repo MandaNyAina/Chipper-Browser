@@ -9,7 +9,7 @@ CARGO ?= $(shell command -v cargo 2>/dev/null || echo $(HOME)/.cargo/bin/cargo)
 
 APP := target/bundle-release/Shiper Browser.app
 
-.PHONY: test lint bundle run
+.PHONY: test lint bundle dist run icon
 
 # shiper-app links cef-dll-sys, whose build script needs CEF_PATH (exported above).
 test:
@@ -25,6 +25,17 @@ bundle:
 	$(CARGO) build --release -p shiper-app --bins
 	$(CARGO) run --release -q -p shiper-app --bin bundle -- --release
 	codesign --force --deep -s - "$(APP)"
+
+# Zip of the .app for sharing: dist/Shiper-Browser.zip (ditto keeps the bundle's symlinks,
+# permissions and signature; plain `zip` does not).
+dist: bundle
+	mkdir -p dist
+	rm -f dist/Shiper-Browser.zip
+	ditto -c -k --keepParent "$(APP)" dist/Shiper-Browser.zip
+
+# Regenerates assets/icon-1024.png and the .icns (committed; only needed when the design changes).
+icon:
+	python3 -I scripts/make-icon.py
 
 run: bundle
 	open "$(APP)"

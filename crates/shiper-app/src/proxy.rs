@@ -137,21 +137,21 @@ pub fn apply(patterns: &[String]) -> bool {
         eprintln!("Shiper Browser: PAC: not on the UI thread; proxy rules not updated");
         return false;
     }
-    let (url, hosts) = pac_url(patterns);
+    let (url, _hosts) = pac_url(patterns);
     let mut ok = true;
     for ctx in contexts() {
         ok &= set_proxy_pref(&ctx, &url);
     }
-    crate::selftest_hook!(on_pac_applied(&hosts, ok));
+    crate::selftest_hook!(on_pac_applied(&_hosts, ok));
     ok
 }
 
 /// PAC plus privacy preferences on one context (used when the tab context finishes its
 /// initialization, before its first request).
 pub fn apply_to(ctx: &RequestContext, patterns: &[String]) -> bool {
-    let (url, hosts) = pac_url(patterns);
+    let (url, _hosts) = pac_url(patterns);
     let ok = set_proxy_pref(ctx, &url);
-    crate::selftest_hook!(on_pac_applied(&hosts, ok));
+    crate::selftest_hook!(on_pac_applied(&_hosts, ok));
     set_privacy_prefs(ctx) && ok
 }
 
