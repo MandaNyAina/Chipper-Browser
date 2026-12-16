@@ -22,6 +22,7 @@
 - Aucune ressource externe au runtime pour l'interface (polices, scripts, images embarqués). Seul le rafraîchissement des listes de pubs sort sur le réseau.
 - Données : `~/Library/Application Support/Shiper Browser/` ; `blocklist.txt` : un motif par ligne, `#` commentaire, `#off ` motif désactivé.
 - Design : tokens `mint-pink-accounts` (clair) et `blue-black-cornflower` (sombre, suit le système), Instrument Sans + DM Mono, rayon soft (voir spec).
+- **Résultats du spike (tâche 0, rapport `docs/superpowers/specs/2026-12-16-cef-spike-report.md`, à lire avant les tâches 4, 5, 6, 8)** : fenêtre et TOUTES les vues en `RuntimeStyle::ALLOY` (le style Chrome refuse plusieurs BrowserView) ; `ws`/`wss` bloqués par un script PAC posé via la préférence `proxy` (le handler de requêtes ne les voit jamais) en plus du handler pour http/https ; plein écran HTML sans `Window::set_fullscreen`, Échap géré par l'app ; `cef = "=158.1.1"`.
 
 ## Review Focus
 
@@ -69,16 +70,18 @@
 ### Task 2: Décisions pures : popups, adresse, permissions, favoris, plein écran
 
 **Files:**
-- Create: `crates/shiper-core/src/{popups,address,permissions,bookmarks,fullscreen}.rs`
-- Test: `crates/shiper-core/tests/{popups,address,permissions,bookmarks,fullscreen}.rs`
+- Create: `crates/shiper-core/src/{popups,address,permissions,bookmarks,fullscreen,pac}.rs`
+- Test: `crates/shiper-core/tests/{popups,address,permissions,bookmarks,fullscreen,pac}.rs`
 
 **Interfaces:**
 - Consumes: `blocklist::is_blocked_url`, `fsutil::write_atomic`
-- Produces: `popups::decide_open(url: &str, patterns: &[String]) -> OpenDecision /* Deny | OpenTab */` ; `popups::should_close_tab(current_url: &str, patterns: &[String]) -> bool` ; `address::resolve_input(input: &str) -> String` ; `permissions::is_allowed(permission: &str) -> bool` ; `struct Bookmarks { fn open(PathBuf) -> Self; fn list(&self) -> Vec<Bookmark /* {title,url} */>; fn toggle(&mut self, title: &str, url: &str) -> io::Result<bool>; fn contains(&self, url: &str) -> bool }` ; `fullscreen::{State, Event, Effect, reduce(state: State, event: Event) -> (State, Vec<Effect>)}` avec `Event` ∈ `HtmlEnter(tab)`, `HtmlLeave(tab)`, `TabActivated(tab)`, `TabClosed(tab)`, `TabCrashed(tab)`, `UserOsToggle`, `OsFullscreenChanged(bool)` et `Effect` ∈ `LayoutInWindow(bool)`, `SetOsFullscreen(bool)`, `RevertOsFullscreen`.
+- Produces: `pac::build_pac(patterns: &[String]) -> String` (script PAC : pour chaque motif **sans chemin** — les motifs avec `/` ne se voient pas dans un PAC —, hôte égal ou sous-domaine (`dnsDomainIs(host, '.'+h)`) renvoie `'PROXY 127.0.0.1:9'`, sinon `'DIRECT'` ; hôte mis en minuscules ; guillemets, antislashs et `</script>` échappés ; liste vide → script qui renvoie toujours `DIRECT`) ;
+  `popups::decide_open(url: &str, patterns: &[String]) -> OpenDecision /* Deny | OpenTab */` ; `popups::should_close_tab(current_url: &str, patterns: &[String]) -> bool` ; `address::resolve_input(input: &str) -> String` ; `permissions::is_allowed(permission: &str) -> bool` ; `struct Bookmarks { fn open(PathBuf) -> Self; fn list(&self) -> Vec<Bookmark /* {title,url} */>; fn toggle(&mut self, title: &str, url: &str) -> io::Result<bool>; fn contains(&self, url: &str) -> bool }` ; `fullscreen::{State, Event, Effect, reduce(state: State, event: Event) -> (State, Vec<Effect>)}` avec `Event` ∈ `HtmlEnter(tab)`, `HtmlLeave(tab)`, `TabActivated(tab)`, `TabClosed(tab)`, `TabCrashed(tab)`, `UserOsToggle`, `OsFullscreenChanged(bool)` et `Effect` ∈ `LayoutInWindow(bool)`, `SetOsFullscreen(bool)`, `RevertOsFullscreen`.
 
 - [ ] **Step 1: Tests qui échouent**, valeurs exactes : `decide_open("https://evil.com/x",["evil.com"])` → `Deny` ; `about:blank` → `OpenTab` ; `should_close_tab("https://sub.evil.com/x",…)` vrai, `""` faux ; `resolve_input("example.com")` → `https://example.com`, `"hello world"` → URL de recherche DuckDuckGo encodée, `"localhost:3000"` → `http://localhost:3000`, `"192.168.1.1:8080"` → `http://192.168.1.1:8080`, `""` → `about:blank`, `"HTTPS://X.COM"` conservé en http(s), `"javascript:alert(1)"` et `"file:///etc/passwd"` → recherche ou `about:blank` (jamais chargés) ; `is_allowed("fullscreen")` vrai, `"media"`, `"geolocation"`, `"notifications"` faux ; favoris : doublon une fois, seulement http/https, fichier corrompu → renommé `.bak` puis liste vide, jamais d'écrasement du `.bak` existant ; `reduce` : `HtmlEnter` → `LayoutInWindow(true)` sans `SetOsFullscreen(true)`, `HtmlLeave` pendant F11 laisse l'OS en plein écran, `TabCrashed` du plein écran → `LayoutInWindow(false)`, `OsFullscreenChanged(true)` pendant `HtmlEnter` sans demande utilisateur → `RevertOsFullscreen`, `TabActivated` d'un autre onglet pendant la vidéo → `LayoutInWindow(false)`.
+- [ ] **Step 1b: Tests de `pac::build_pac`** : `build_pac(&["evil.com".into()])` contient `FindProxyForURL`, `"evil.com"`, `PROXY 127.0.0.1:9` et `DIRECT` ; un motif avec chemin (`x.net/banner`) est ignoré ; `["EVIL.com"]` est mis en minuscules ; un motif contenant `"` ou `\` ne casse pas la syntaxe JS (échappé, pas d'injection) ; liste vide → toujours `DIRECT` ; sortie déterministe pour une même liste.
 - [ ] **Step 2: Lancer `cargo test -p shiper-core`**, attendu : FAIL.
-- [ ] **Step 3: Implémenter** les cinq modules purs (aucun import CEF). `reduce` est une fonction pure sans effet de bord.
+- [ ] **Step 3: Implémenter** les six modules purs (aucun import CEF). `reduce` est une fonction pure sans effet de bord.
 - [ ] **Step 4: Lancer `cargo test -p shiper-core`**, attendu : PASS.
 - [ ] **Step 5: Commit.**
 
@@ -110,7 +113,8 @@
 - [ ] **Step 1: Écrire un test d'intégration léger** (sans CEF) pour la sérialisation des messages du pont : `bridge::parse(r#"{"op":"tab.navigate","id":2,"input":"x.com"}"#)` → `Op::TabNavigate{...}` ; un `op` inconnu, un JSON invalide et un `id` négatif → `Err` sans panique ; `cargo test -p shiper-app bridge`.
 - [ ] **Step 2: Lancer** ce test, attendu : FAIL. Puis implémenter `bridge::{parse, Op}`.
 - [ ] **Step 3: Implémenter la fenêtre CEF Views** (taille 1280x800), la vue barre d'outils (`shiper://ui/index.html`), les vues d'onglet, le `TabManager`, le schéma `shiper://` servant des fichiers embarqués (`include_dir!` ou `include_bytes!` ; table fixe de chemins, 404 sinon, types MIME corrects, aucun accès disque par chemin demandé) et le `MessageRouter` accepté seulement pour les navigateurs `shiper://ui/*` et `shiper://blocklist` ; fermer le dernier onglet ouvre un onglet vide ; titre/URL/chargement poussés à l'UI.
-- [ ] **Step 4: Vérifier** : `cargo test --workspace` PASS, build + bundle du `.app` comme dans le rapport du spike, lancement 10 s sans erreur sur stderr ; décrire ce qui n'a pas pu être testé à la main.
+- [ ] **Step 3b: Reprendre les décisions du spike** (rapport sections 1-3 et 6) : `RuntimeStyle::ALLOY` pour la fenêtre et chaque BrowserView ; disposition `BoxLayout` vertical (barre 80 px + panneau `FillLayout` d'onglets empilés, `set_visible` pour changer d'onglet) ; contournement du vol de focus au démarrage (re-donner le focus à l'onglet actif quand un onglet caché finit de charger) ; `Settings.root_cache_path`/`cache_path` sous `~/Library/Application Support/Shiper Browser/` ; `initialize() == 0` (instance déjà ouverte) → quitter proprement sans `assert!` ; `--use-mock-keychain` dans `on_before_command_line_processing` (noter la décision dans le README : pas de chiffrement des cookies par le trousseau) ; petit binaire `bundle` appelant `cef::build_util::mac::bundle()` en release puis `codesign --force --deep -s -`.
+- [ ] **Step 4: Vérifier** : `cargo test --workspace` PASS, build + bundle du `.app` comme dans le rapport du spike, lancement 10 s sans erreur sur stderr (hors la ligne `process_requirement.cc` du paquet signé ad hoc) ; décrire ce qui n'a pas pu être testé à la main.
 - [ ] **Step 5: Commit.**
 
 ### Task 5: Blocage réseau, popups, permissions, moteur de pubs actif
@@ -123,7 +127,7 @@
 - Produces: gestionnaires CEF branchés sur **toutes** les vues (barre d'outils comprise) ; `adblock_runtime::start(data_dir) -> SharedEngine` (cache → bundle → réseau, rafraîchissement en arrière-plan, échange atomique du moteur, jamais de panique).
 
 - [ ] **Step 1: Tests purs d'abord** si de la logique nouvelle apparaît (ex. `adblock_runtime::pick_source(cache_age, has_bundle) -> Source`), RED puis GREEN.
-- [ ] **Step 2: Requêtes** : `ResourceRequestHandler::on_before_resource_load` annule si `should_block` (liste perso d'abord) ; appliquer le repli retenu au spike pour `ws`/`wss`. Même chemin pour sous-cadres et workers.
+- [ ] **Step 2: Requêtes** : `ResourceRequestHandler::on_before_resource_load` (thread IO : état partagé thread-safe) renvoie `ReturnValue::CANCEL` si `should_block` (liste perso d'abord) pour http/https. Pour `ws`/`wss` (jamais vus par le handler) : poser un PAC généré par `pac::build_pac` via `RequestContext::set_preference("proxy", {mode:"pac_script", pac_url:"data:application/x-ns-proxy-autoconfig;base64,…"})` dans `on_context_initialized` (avant le premier chargement), puis à chaque modification de `blocklist.txt`. Piège de la crate : le paramètre d'erreur de `set_preference` doit être initialisé avec `CefString::from(" ")`, jamais `CefString::default()` (pointeur NULL, échec silencieux) — vérifier la valeur de retour et journaliser. Limite connue à documenter : `localhost`/`127.0.0.1`/`[::1]` contournent toujours le PAC ; les connexions déjà ouvertes ne sont pas coupées.
 - [ ] **Step 3: Popups** : `LifeSpanHandler::on_before_popup` refuse toujours le popup natif et rouvre en onglet via `TabManager::new_tab` seulement si `decide_open == OpenTab` ; `on_before_browse`/redirection : annuler une URL listée et fermer un onglet qui n'a rien chargé ; après chargement, `should_close_tab` ferme l'onglet. Une adresse tapée et bloquée envoie `notice` à l'UI et restaure l'URL réelle.
 - [ ] **Step 4: Permissions** : `PermissionHandler` refuse sauf `is_allowed` ; couvrir demandes et vérifications.
 - [ ] **Step 5: Moteur de pubs** : charger cache puis bundle puis réseau ; la liste perso est active dès la création des handlers ; rafraîchir si `cache_is_stale` avec `retry_delay` ; écriture atomique du cache.
@@ -138,7 +142,7 @@
 **Interfaces:**
 - Consumes: `fullscreen::{State, Event, Effect, reduce}`, le mécanisme validé au spike (risque 2)
 
-- [ ] **Step 1: Brancher `reduce`** : `DisplayHandler::on_fullscreen_mode_change` → `HtmlEnter/HtmlLeave` ; activation/fermeture/crash d'onglet et basculement F11 → événements ; interpréter les `Effect` (agrandir la vue active sur toute la zone en masquant la barre d'outils, ou la restaurer ; `Window::set_fullscreen` uniquement pour `SetOsFullscreen`/`RevertOsFullscreen`).
+- [ ] **Step 1: Brancher `reduce`** : `DisplayHandler::on_fullscreen_mode_change` → `HtmlEnter/HtmlLeave` ; activation/fermeture/crash d'onglet et basculement F11 → événements ; interpréter les `Effect` : en style Alloy la page en plein écran ne touche pas à la fenêtre OS, donc masquer la barre d'outils (`View::set_visible(false)`) pour que l'onglet remplisse toute la fenêtre, et la réafficher à la sortie ; `Window::set_fullscreen` uniquement pour `SetOsFullscreen`/`RevertOsFullscreen` ; **Échap** : `KeyboardHandler::on_pre_key_event` → `BrowserHost::exit_fullscreen(1)` (CEF ne le fait pas seul) ; **sortie de F11** : mémoriser les bornes de la fenêtre avant l'entrée et les restaurer dans `WindowDelegate::on_window_fullscreen_transition` (sinon la fenêtre garde la taille de l'écran).
 - [ ] **Step 2: Raccourcis** : `F11` et `Ctrl+Cmd+F` (menu/accélérateurs de la fenêtre), bouton plein écran dans la barre d'outils via le pont (`os.fullscreen.toggle`).
 - [ ] **Step 3: Vérifier avec le banc d'essai** : vidéo plein écran → fenêtre non plein écran OS et vue sur toute la zone ; redimensionnement pendant la vidéo ; sortie (Échap et `document.exitFullscreen()`) → barre d'outils revenue ; F11 puis vidéo puis sortie vidéo → toujours plein écran OS ; fermeture de l'onglet en plein écran → barre d'outils revenue. Joindre les sorties.
 - [ ] **Step 4: Commit.**
@@ -163,7 +167,7 @@
 **Files:**
 - Create/Modify: `README.md`, `Makefile` (ou script `cargo xtask`), icône `.icns`
 
-- [ ] **Step 1: Commande unique** de build du paquet (ex. `cargo run --bin bundle-cef-app -- shiper -o target/bundle -d "Shiper Browser" -i com.shiper.browser`) documentée ; le `.app` s'ouvre ; stderr propre pendant 10 s.
+- [ ] **Step 1: Commande unique** de build du paquet (le binaire `bundle` du spike : build release, `cef::build_util::mac::bundle(...)` avec nom « Shiper Browser » et identifiant `com.shiper.browser`, puis `codesign --force --deep -s -`) documentée dans le Makefile ; taille attendue ≈ 345 Mo (≈ 156 Mo zippé) ; le `.app` s'ouvre ; stderr propre pendant 10 s (hors la ligne `process_requirement.cc` du paquet signé ad hoc).
 - [ ] **Step 2: README en français** : ce que c'est, prérequis (Rust, ~300 Mo CEF), build, test (`cargo test --workspace`), emplacement des données, format de `blocklist.txt`, raccourcis réels, comportement du plein écran, politique de permissions, listes de pubs (embarquées + rafraîchies), app non signée (Réglages Système → Confidentialité et sécurité → « Ouvrir quand même » ; `xattr -dr com.apple.quarantine`), « Limites connues » (pas d'historique ni de mots de passe, macOS seulement, comportements non testés à la main).
 - [ ] **Step 3: Vérification finale** : `cargo test --workspace` PASS, `cargo clippy --workspace -- -D warnings` propre, `cargo fmt --check`, lancement du paquet.
 - [ ] **Step 4: Commit.**
