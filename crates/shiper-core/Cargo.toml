@@ -1,0 +1,12 @@
+[package]
+name = "shiper-core"
+version = "0.1.0"
+edition = "2021"
+description = "Pure-Rust core logic for Shiper Browser (no CEF/UI dependency)"
+
+[dependencies]
+url = "2"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
