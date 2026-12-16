@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'">
+<title>Shiper Browser</title>
+<style>
+  html, body { margin: 0; height: 80px; overflow: hidden; font: 13px -apple-system, system-ui, sans-serif; background: #dfe1e5; user-select: none; }
+  #tabs { display: flex; height: 38px; padding: 6px 6px 0 80px; gap: 2px; -webkit-app-region: drag; box-sizing: border-box; }
+  .tab { display: flex; align-items: center; width: 180px; padding: 0 8px; background: #c9ccd1; border-radius: 8px 8px 0 0; cursor: default; -webkit-app-region: no-drag; }
+  .tab.active { background: #fff; }
+  .tab span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tab button, #plus { border: 0; background: transparent; cursor: pointer; font-size: 14px; -webkit-app-region: no-drag; }
+  #bar { display: flex; gap: 4px; height: 42px; align-items: center; padding: 0 8px; background: #fff; box-sizing: border-box; }
+  #bar button { border: 0; background: transparent; font-size: 16px; cursor: pointer; width: 28px; height: 28px; border-radius: 14px; }
+  #bar button:hover { background: #eee; }
+  #address { flex: 1; height: 28px; border: 0; border-radius: 14px; background: #eef0f2; padding: 0 12px; font-size: 13px; outline: none; }
+</style>
+</head>
+<body>
+<div id="tabs"></div>
+<div id="bar">
+  <button id="back">&larr;</button>
+  <button id="forward">&rarr;</button>
+  <button id="reload">&#8635;</button>
+  <input id="address" type="text" spellcheck="false" placeholder="Rechercher ou saisir une adresse">
+</div>
+<script src="chrome.js"></script>
+</body>
+</html>
