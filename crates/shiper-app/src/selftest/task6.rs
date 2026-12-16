@@ -102,7 +102,7 @@ pub fn on_window_fullscreen_transition(completed: bool, is_fullscreen: bool, bou
 // ------------------------------------------------------------------ helpers
 
 /// The NSWindow behind the CEF window (`window_handle()` is its content NSView on macOS).
-fn ns_window(w: &Window) -> Option<Retained<NSWindow>> {
+pub(super) fn ns_window(w: &Window) -> Option<Retained<NSWindow>> {
     let h = w.window_handle() as *mut AnyObject;
     // SAFETY: CEF hands out a live Cocoa object (or null); its class is checked first.
     let obj = unsafe { h.as_ref()? };
@@ -153,7 +153,7 @@ fn frontmost_app() -> String {
 /// Brings the app and its window to the front, as the user's own click does.
 /// `activateIgnoringOtherApps:` has no effect on recent macOS (cooperative activation),
 /// so the running bundle is "opened" through LaunchServices, which activates it.
-fn activate_app(t: &TabManager) {
+pub(super) fn activate_app(t: &TabManager) {
     let active: bool = objc2::MainThreadMarker::new()
         .map(|m| unsafe { msg_send![&*objc2_app_kit::NSApp(m), isActive] })
         .unwrap_or(false);
@@ -181,7 +181,7 @@ fn activate_app(t: &TabManager) {
 }
 
 /// Window screenshot into `SHIPER_SELFTEST_SHOTS` (if set).
-fn shot(t: &TabManager, name: &str) {
+pub(super) fn shot(t: &TabManager, name: &str) {
     let Some(dir) = std::env::var_os("SHIPER_SELFTEST_SHOTS") else {
         return;
     };
@@ -267,7 +267,7 @@ const NS_FUNCTION: usize = 1 << 23;
 const KVK_F: u16 = 0x03;
 const KVK_F11: u16 = 0x67;
 
-fn devtools(t: &TabManager, id: u32, msg: &str) {
+pub(super) fn devtools(t: &TabManager, id: u32, msg: &str) {
     if let Some(host) = t.browser(id).and_then(|b| b.host()) {
         let ok = host.send_dev_tools_message(Some(msg.as_bytes()));
         log(format!("devtools -> tab {id}: {msg} (sent={ok})"));
@@ -903,7 +903,12 @@ pub fn start(base: &str) {
         log(format!("task6 trace {}", all.unwrap_or(Value::Null)));
     });
     s.then(500, |_| {
-        report();
-        window::request_quit();
+        if std::env::var("SHIPER_SELFTEST_ONLY").as_deref() == Ok("task6") {
+            report();
+            window::request_quit();
+        } else {
+            // Task 7 runs next and ends the run.
+            super::task7::start(var("base6").as_str().unwrap_or_default());
+        }
     });
 }

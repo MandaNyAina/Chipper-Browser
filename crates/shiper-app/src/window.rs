@@ -1,4 +1,4 @@
-//! The top-level CEF Views window: toolbar BrowserView (80 px) above a FillLayout panel
+//! The top-level CEF Views window: toolbar BrowserView (88 px) above a FillLayout panel
 //! of stacked tab BrowserViews. Also owns the UI-thread state ([`Shell`]) and the
 //! task helpers every handler uses to reach it.
 //!
@@ -17,7 +17,8 @@ use std::sync::Arc;
 
 pub const WINDOW_WIDTH: i32 = 1280;
 pub const WINDOW_HEIGHT: i32 = 800;
-pub const TOOLBAR_HEIGHT: i32 = 80;
+/// Toolbar view height: tab row 44 (8 + 36 px tabs) + navigation row 44 (4 + 36 + 4).
+pub const TOOLBAR_HEIGHT: i32 = 88;
 pub const APP_NAME: &str = "Shiper Browser";
 
 /// UI-thread state of the shell.
@@ -134,7 +135,7 @@ pub fn create(router: Arc<BrowserSideRouter>) {
 }
 
 // Delegate shared by the toolbar and tab views: Alloy style (the Chrome style refuses a
-// second BrowserView in one window) and a preferred height (toolbar: 80, tabs: flex).
+// second BrowserView in one window) and a preferred height (toolbar: 88, tabs: flex).
 wrap_browser_view_delegate! {
     pub struct ShellBrowserViewDelegate { pref_height: i32 }
 
@@ -243,8 +244,14 @@ fn centered_bounds() -> Rect {
 
 fn on_window_created(window: Window) {
     WINDOWS_CREATED.with(|c| c.set(c.get() + 1));
-    let toolbar = SHELL.with(|s| s.try_borrow().ok().and_then(|s| s.toolbar.clone()));
-    let Some(toolbar) = toolbar else { return };
+    let views = SHELL.with(|s| {
+        s.try_borrow()
+            .ok()
+            .and_then(|s| Some((s.toolbar.clone()?, s.router.clone()?)))
+    });
+    let Some((toolbar, router)) = views else {
+        return;
+    };
     let Some(content) = panel_create(None) else {
         eprintln!("{APP_NAME}: could not create the tab panel");
         window.close();
@@ -270,7 +277,8 @@ fn on_window_created(window: Window) {
     // Tabs are stacked in a FillLayout panel; only the active one is visible.
     content.set_to_fill_layout();
 
-    let tab_client = client::new_client(Kind::Tab, None);
+    // Tabs get the router too, for the blocklist page only (`client::bridge_sender`).
+    let tab_client = client::new_client(Kind::Tab, Some(router));
     let mut tabs = TabManager::new(window.clone(), content, toolbar, tab_client);
     tabs.new_tab("about:blank");
 

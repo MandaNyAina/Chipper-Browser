@@ -16,11 +16,13 @@ use std::sync::{Mutex, OnceLock};
 
 mod task5;
 mod task6;
+mod task7;
 
 pub use task6::{
     on_fullscreen_key, on_fullscreen_steps, on_html_fullscreen, on_render_terminated,
     on_window_fullscreen_transition,
 };
+pub use task7::{on_blocklist_registered, on_bookmarks_menu, on_bridge_dropped, on_op_refused};
 
 static BASE: OnceLock<Option<String>> = OnceLock::new();
 
@@ -256,6 +258,10 @@ pub fn start() {
     let base = base.to_string();
     if std::env::var_os("SHIPER_SELFTEST_LOSSY").is_some() {
         later(3000, move || task5::start_lossy(&base));
+        return;
+    }
+    if std::env::var("SHIPER_SELFTEST_ONLY").as_deref() == Ok("task7") {
+        later(3000, move || task7::start(&base));
         return;
     }
     if std::env::var("SHIPER_SELFTEST_ONLY").as_deref() == Ok("task6") {

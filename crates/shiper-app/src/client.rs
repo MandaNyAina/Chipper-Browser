@@ -2,14 +2,17 @@
 //!
 //! - Toolbar client: wired to the MessageRouter (the UI bridge), refuses to navigate
 //!   anywhere but `shiper://ui/`.
-//! - Tab client: tracks title / URL / loading state for the `TabManager`; never forwards
-//!   process messages, so page content has no access to the bridge. Network blocking
+//! - Tab client: tracks title / URL / loading state for the `TabManager`. It forwards
+//!   process messages to the router only for the blocklist page in the tab registered by
+//!   the toolbar (`blocklist_auth`); every other page has no access to the bridge. Network blocking
 //!   (`handlers::request`, tabs only: the toolbar and `shiper://` bypass it) and
 //!   permissions (`handlers::permission`, both kinds, deny by default) plug in via
 //!   [`crate::handlers`]; so does fullscreen (`handlers::display`: HTML fullscreen and
 //!   Escape for tabs, F11 / Ctrl+Cmd+F for both kinds).
 
 use crate::assets::UI_URL_PREFIX;
+use crate::blocklist_auth::auth;
+use crate::bridge::Sender;
 use crate::handlers;
 use crate::window::{self, tabs_task};
 use cef::wrapper::message_router::{BrowserSideRouter, MessageRouterBrowserSideHandlerCallbacks};
@@ -36,19 +39,26 @@ fn text(s: Option<&CefString>) -> String {
     s.map(|s| s.to_string()).unwrap_or_default()
 }
 
-/// The single gate for the UI bridge: the message must come from the toolbar browser,
-/// from its main frame, while that frame shows a `shiper://ui/` page.
-pub fn bridge_allowed(browser: Option<&Browser>, frame: Option<&Frame>) -> bool {
-    let (Some(b), Some(f)) = (browser, frame) else {
-        return false;
-    };
+/// The single gate for the UI bridge, decided by the browser process at message time:
+/// - [`Sender::Toolbar`]: the toolbar browser, its main frame showing `shiper://ui/`;
+/// - [`Sender::BlocklistPage`]: the tab browser registered by the toolbar's
+///   `blocklist.open` (browser identity), its main frame showing exactly
+///   `shiper://blocklist` (`blocklist_auth`).
+///
+/// Anything else (another tab, a sub-frame, a page that navigated away): `None`.
+pub fn bridge_sender(browser: Option<&Browser>, frame: Option<&Frame>) -> Option<Sender> {
+    let (b, f) = (browser?, frame?);
+    let id = b.identifier();
+    let main = f.is_main() == 1;
+    let url = CefString::from(&f.url()).to_string();
     let toolbar = window::toolbar_browser_id();
-    toolbar >= 0
-        && b.identifier() == toolbar
-        && f.is_main() == 1
-        && CefString::from(&f.url())
-            .to_string()
-            .starts_with(UI_URL_PREFIX)
+    if toolbar >= 0 && id == toolbar && main && url.starts_with(UI_URL_PREFIX) {
+        Some(Sender::Toolbar)
+    } else if id != toolbar && auth(|a| a.is_authorized(id, main, &url)) {
+        Some(Sender::BlocklistPage)
+    } else {
+        None
+    }
 }
 
 wrap_client! {
@@ -70,7 +80,7 @@ wrap_client! {
         fn request_handler(&self) -> Option<RequestHandler> {
             match self.kind {
                 Kind::Toolbar => Some(ToolbarRequest::new(self.router.clone())),
-                Kind::Tab => handlers::tab_request_handler(),
+                Kind::Tab => handlers::tab_request_handler(self.router.clone()),
             }
         }
 
@@ -90,14 +100,20 @@ wrap_client! {
             source_process: ProcessId,
             message: Option<&mut ProcessMessage>,
         ) -> i32 {
-            // Page browsers never reach the router.
-            if self.kind != Kind::Toolbar {
-                return 0;
-            }
+            // Only our two pages reach the router, each through its own kind of client:
+            // the toolbar, and the blocklist page in its registered tab. Every other page
+            // (any web page, any other tab) is dropped here.
             let Some(router) = &self.router else { return 0 };
             let browser = browser.map(|b| b.clone());
             let frame = frame.map(|f| f.clone());
-            if !bridge_allowed(browser.as_ref(), frame.as_ref()) {
+            let expected = match self.kind {
+                Kind::Toolbar => Sender::Toolbar,
+                Kind::Tab => Sender::BlocklistPage,
+            };
+            if bridge_sender(browser.as_ref(), frame.as_ref()) != Some(expected) {
+                crate::selftest_hook!(on_bridge_dropped(
+                    browser.as_ref().map(|b| b.identifier()).unwrap_or(-1)
+                ));
                 return 0;
             }
             router.on_process_message_received(browser, frame, source_process, message.map(|m| m.clone()))
@@ -236,13 +252,14 @@ wrap_life_span_handler! {
 
         fn on_before_close(&self, browser: Option<&mut Browser>) {
             let id = bid(&browser);
-            if let (Kind::Toolbar, Some(router)) = (self.kind, &self.router) {
+            if let Some(router) = &self.router {
                 router.on_before_close(browser.map(|b| b.clone()));
             }
             crate::selftest_hook!(on_browser_closed(id));
             if self.kind == Kind::Tab {
                 handlers::popup::forget(id);
                 handlers::display::forget(id);
+                auth(|a| a.forget(id));
             }
             tabs_task(move |t| t.forget_browser(id));
             window::on_browser_closed();

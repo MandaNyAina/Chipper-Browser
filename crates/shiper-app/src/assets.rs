@@ -1,4 +1,7 @@
-//! Files served under `shiper://ui/`: a fixed, compile-time table (no filesystem access).
+//! Files served under `shiper://ui/` (toolbar) and `shiper://blocklist/` (blocklist
+//! page): fixed, compile-time tables, one per host (no filesystem access). Each page loads
+//! only files of its own origin (CSP `'self'`), so the shared files (tokens, fonts, icons)
+//! are listed under both hosts.
 //!
 //! Pure module (no CEF types). `scheme.rs` turns a lookup into a CEF response.
 
@@ -21,11 +24,41 @@ pub const UI_INDEX_URL: &str = "shiper://ui/index.html";
 /// Prefix every toolbar-UI URL starts with.
 pub const UI_URL_PREFIX: &str = "shiper://ui/";
 
-/// The fixed table: URL path (under `shiper://ui`) -> file contents.
+/// Host of the blocklist page (`shiper://blocklist/`).
+pub const BLOCKLIST_HOST: &str = crate::blocklist_auth::BLOCKLIST_HOST;
+
+const TOKENS_CSS: &[u8] = include_bytes!("../ui/css/tokens.css");
+const ICONS_SVG: &[u8] = include_bytes!("../ui/icons.svg");
+const FONT_SANS: &[u8] = include_bytes!("../ui/fonts/InstrumentSans-Variable.woff2");
+const FONT_MONO: &[u8] = include_bytes!("../ui/fonts/DMMono-Regular.woff2");
+const FONT_MONO_MEDIUM: &[u8] = include_bytes!("../ui/fonts/DMMono-Medium.woff2");
+
+/// Toolbar files: URL path (under `shiper://ui`) -> contents.
 const UI_FILES: &[(&str, &[u8])] = &[
     ("/index.html", include_bytes!("../ui/index.html")),
     ("/js/app.js", include_bytes!("../ui/js/app.js")),
     ("/css/app.css", include_bytes!("../ui/css/app.css")),
+    ("/css/tokens.css", TOKENS_CSS),
+    ("/icons.svg", ICONS_SVG),
+    ("/fonts/InstrumentSans-Variable.woff2", FONT_SANS),
+    ("/fonts/DMMono-Regular.woff2", FONT_MONO),
+    ("/fonts/DMMono-Medium.woff2", FONT_MONO_MEDIUM),
+];
+
+/// Blocklist page files: URL path (under `shiper://blocklist`) -> contents. The page
+/// itself is the bare host (`shiper://blocklist/`).
+const BLOCKLIST_FILES: &[(&str, &[u8])] = &[
+    ("/", include_bytes!("../ui/blocklist.html")),
+    ("/js/blocklist.js", include_bytes!("../ui/js/blocklist.js")),
+    (
+        "/css/blocklist.css",
+        include_bytes!("../ui/css/blocklist.css"),
+    ),
+    ("/css/tokens.css", TOKENS_CSS),
+    ("/icons.svg", ICONS_SVG),
+    ("/fonts/InstrumentSans-Variable.woff2", FONT_SANS),
+    ("/fonts/DMMono-Regular.woff2", FONT_MONO),
+    ("/fonts/DMMono-Medium.woff2", FONT_MONO_MEDIUM),
 ];
 
 /// MIME type from a path's extension.
@@ -53,16 +86,19 @@ pub fn lookup(url: &str) -> Option<Asset> {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
     };
-    if host != UI_HOST {
-        return None;
-    }
+    let table = match host {
+        UI_HOST => UI_FILES,
+        BLOCKLIST_HOST => BLOCKLIST_FILES,
+        _ => return None,
+    };
     let path = path.split(['?', '#']).next().unwrap_or(path);
-    UI_FILES
+    table
         .iter()
         .find(|(p, _)| *p == path)
         .map(|(p, bytes)| Asset {
             bytes,
-            mime: mime_for(p),
+            // The page at "/" has no extension.
+            mime: if *p == "/" { "text/html" } else { mime_for(p) },
         })
 }
 
@@ -84,6 +120,62 @@ mod tests {
             "text/javascript"
         );
         assert_eq!(lookup("shiper://ui/css/app.css").unwrap().mime, "text/css");
+        assert_eq!(
+            lookup("shiper://ui/css/tokens.css").unwrap().mime,
+            "text/css"
+        );
+        assert_eq!(
+            lookup("shiper://ui/icons.svg").unwrap().mime,
+            "image/svg+xml"
+        );
+        for f in [
+            "InstrumentSans-Variable.woff2",
+            "DMMono-Regular.woff2",
+            "DMMono-Medium.woff2",
+        ] {
+            for host in ["ui", "blocklist"] {
+                let a = lookup(&format!("shiper://{host}/fonts/{f}")).unwrap();
+                assert_eq!(a.mime, "font/woff2", "{host} {f}");
+                assert_eq!(&a.bytes[..4], b"wOF2", "{host} {f}");
+            }
+        }
+    }
+
+    #[test]
+    fn serves_the_blocklist_page_and_its_files_only() {
+        for u in [
+            "shiper://blocklist/",
+            "shiper://blocklist",
+            "shiper://blocklist/?x#y",
+        ] {
+            let page = lookup(u).unwrap();
+            assert_eq!(page.mime, "text/html", "{u}");
+            assert!(
+                std::str::from_utf8(page.bytes)
+                    .unwrap()
+                    .contains("js/blocklist.js")
+            );
+        }
+        assert_eq!(
+            lookup("shiper://blocklist/js/blocklist.js").unwrap().mime,
+            "text/javascript"
+        );
+        assert_eq!(
+            lookup("shiper://blocklist/css/blocklist.css").unwrap().mime,
+            "text/css"
+        );
+        // Each host serves only its own page and scripts.
+        for u in [
+            "shiper://blocklist/index.html",
+            "shiper://blocklist/js/app.js",
+            "shiper://blocklist/css/app.css",
+            "shiper://ui/blocklist.html",
+            "shiper://ui/js/blocklist.js",
+            "shiper://BLOCKLIST/",
+            "shiper://blocklist:1/",
+        ] {
+            assert_eq!(lookup(u), None, "{u}");
+        }
     }
 
     #[test]
@@ -105,6 +197,8 @@ mod tests {
             "shiper://ui/%2e%2e/Cargo.toml",
             "shiper://ui/../../Cargo.toml",
             "shiper://other/index.html",
+            "shiper://blocklist/nope",
+            "shiper://blocklist/js/../index.html",
             "shiper://ui.evil/index.html",
             "shiper://ui:80/index.html",
             "http://ui/index.html",
@@ -123,26 +217,53 @@ mod tests {
         assert_eq!(mime_for("/noext"), "application/octet-stream");
     }
 
+    /// True if some tag of `html` has an `on...=` attribute (an inline event handler).
+    fn has_inline_handler(html: &str) -> bool {
+        html.split('<').skip(1).any(|tag| {
+            let tag = tag.split('>').next().unwrap_or("");
+            tag.split(|c: char| c.is_whitespace()).skip(1).any(|attr| {
+                let a = attr.to_ascii_lowercase();
+                a.starts_with("on") && a.contains('=')
+            })
+        })
+    }
+
     #[test]
-    fn ui_has_no_inline_script_or_style() {
-        let html = std::str::from_utf8(lookup(UI_INDEX_URL).unwrap().bytes).unwrap();
-        assert!(
-            !html.contains("<style"),
-            "inline <style> would violate the CSP"
-        );
-        assert!(
-            !html.contains("style="),
-            "inline style attribute would violate the CSP"
-        );
-        assert!(
-            !html.contains(" on"),
-            "inline event handlers would violate the CSP"
-        );
-        for tag in html.split("<script").skip(1) {
+    fn inline_handler_detector_works() {
+        assert!(has_inline_handler("<a href=x onclick=\"f()\">"));
+        assert!(has_inline_handler("<img\nonerror=x src=y>"));
+        assert!(!has_inline_handler(
+            "<p>Turn it on or off</p><a href=\"#one\">"
+        ));
+    }
+
+    #[test]
+    fn pages_have_no_inline_script_or_style() {
+        for url in [UI_INDEX_URL, "shiper://blocklist/"] {
+            let html = std::str::from_utf8(lookup(url).unwrap().bytes).unwrap();
             assert!(
-                tag.trim_start().starts_with("type=\"module\" src="),
-                "inline script: {tag}"
+                !html.contains("<style"),
+                "{url}: inline <style> would violate the CSP"
             );
+            assert!(
+                !html.contains("style="),
+                "{url}: inline style attribute would violate the CSP"
+            );
+            assert!(
+                !has_inline_handler(html),
+                "{url}: inline event handlers would violate the CSP"
+            );
+            assert!(!html.contains("javascript:"), "{url}");
+            assert!(
+                !html.contains("http://") && !html.contains("https://"),
+                "{url}: external"
+            );
+            for tag in html.split("<script").skip(1) {
+                assert!(
+                    tag.trim_start().starts_with("type=\"module\" src="),
+                    "{url}: inline script: {tag}"
+                );
+            }
         }
     }
 

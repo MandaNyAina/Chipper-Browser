@@ -18,7 +18,7 @@ pub mod request;
 
 use cef::RequestHandler;
 
-/// Request handler for tab browsers.
-pub fn tab_request_handler() -> Option<RequestHandler> {
-    Some(request::tab_request_handler())
+/// Request handler for tab browsers (`router`: the UI bridge, used by the blocklist page).
+pub fn tab_request_handler(router: crate::client::Router) -> Option<RequestHandler> {
+    Some(request::tab_request_handler(router))
 }

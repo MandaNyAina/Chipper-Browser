@@ -1,9 +1,13 @@
-//! UI <-> Rust bridge: messages from the toolbar UI and events pushed back to it.
+//! UI <-> Rust bridge: messages from our own pages and events pushed back to them.
 //!
 //! Pure module: no CEF types, so it is tested with a plain `cargo test`.
 //! Incoming messages are JSON objects `{"op": "...", ...}` (see [`Op`]); anything
 //! malformed is an `Err`, never a panic. Outgoing events are built with serde_json
 //! and wrapped in a call to the global handler defined by `ui/js/app.js`.
+//!
+//! Two pages may send messages ([`Sender`]): the toolbar (`shiper://ui/`) and the
+//! blocklist page (`shiper://blocklist`, only in the tab the toolbar opened for it).
+//! Each has its own op set ([`op_allowed`]); the dispatcher refuses the others.
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -16,21 +20,70 @@ pub type TabId = u32;
 pub const MAX_INPUT_BYTES: usize = 8192;
 /// Longest accepted raw message, in bytes (checked before JSON parsing).
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+/// Longest accepted blocklist pattern, in bytes.
+pub const MAX_PATTERN_BYTES: usize = 2048;
+
+/// Which of our pages sent a message (decided by the browser process, never by the page).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sender {
+    /// The toolbar view (`shiper://ui/index.html`).
+    Toolbar,
+    /// The blocklist page (`shiper://blocklist`) in the tab registered for it.
+    BlocklistPage,
+}
 
 /// An operation requested by the toolbar UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
-    TabNew { url: Option<String> },
-    TabClose { id: TabId },
-    TabActivate { id: TabId },
-    TabNavigate { id: TabId, input: String },
-    TabBack { id: TabId },
-    TabForward { id: TabId },
-    TabReload { id: TabId },
+    TabNew {
+        url: Option<String>,
+    },
+    TabClose {
+        id: TabId,
+    },
+    TabActivate {
+        id: TabId,
+    },
+    TabNavigate {
+        id: TabId,
+        input: String,
+    },
+    TabBack {
+        id: TabId,
+    },
+    TabForward {
+        id: TabId,
+    },
+    TabReload {
+        id: TabId,
+    },
+    TabStop {
+        id: TabId,
+    },
     BookmarkToggle,
     BookmarkList,
+    BookmarkRemove {
+        url: String,
+    },
+    /// Opens the native bookmarks menu with its top-left corner at `(x, y)`, in CSS
+    /// pixels of the toolbar page (the bookmarks button's bottom-left corner).
+    BookmarkMenu {
+        x: u32,
+        y: u32,
+    },
     OsFullscreenToggle,
     BlocklistOpen,
+    BlocklistList,
+    BlocklistAdd {
+        pattern: String,
+    },
+    BlocklistRemove {
+        pattern: String,
+    },
+    BlocklistSetEnabled {
+        pattern: String,
+        enabled: bool,
+    },
 }
 
 /// Why a message was rejected.
@@ -43,6 +96,7 @@ pub enum BridgeError {
     WrongType(&'static str),
     OutOfRange(&'static str),
     TooLong(&'static str),
+    ControlChars(&'static str),
     UnknownOp,
 }
 
@@ -56,6 +110,7 @@ impl fmt::Display for BridgeError {
             Self::WrongType(k) => write!(f, "field `{k}` has the wrong type"),
             Self::OutOfRange(k) => write!(f, "field `{k}` is out of range"),
             Self::TooLong(k) => write!(f, "field `{k}` is too long"),
+            Self::ControlChars(k) => write!(f, "field `{k}` contains control characters"),
             Self::UnknownOp => write!(f, "unknown op"),
         }
     }
@@ -89,12 +144,90 @@ pub fn parse(msg: &str) -> Result<Op, BridgeError> {
         "tab.back" => Op::TabBack { id: id(obj)? },
         "tab.forward" => Op::TabForward { id: id(obj)? },
         "tab.reload" => Op::TabReload { id: id(obj)? },
+        "tab.stop" => Op::TabStop { id: id(obj)? },
         "bookmark.toggle" => Op::BookmarkToggle,
         "bookmark.list" => Op::BookmarkList,
+        "bookmark.remove" => Op::BookmarkRemove {
+            url: plain_text(obj, "url", MAX_INPUT_BYTES)?,
+        },
+        "bookmark.menu" => Op::BookmarkMenu {
+            x: coord(obj, "x")?,
+            y: coord(obj, "y")?,
+        },
         "os.fullscreen.toggle" => Op::OsFullscreenToggle,
         "blocklist.open" => Op::BlocklistOpen,
+        "blocklist.list" => Op::BlocklistList,
+        "blocklist.add" => Op::BlocklistAdd {
+            pattern: pattern(obj)?,
+        },
+        "blocklist.remove" => Op::BlocklistRemove {
+            pattern: pattern(obj)?,
+        },
+        "blocklist.set_enabled" => Op::BlocklistSetEnabled {
+            pattern: pattern(obj)?,
+            enabled: match obj.get("enabled") {
+                None => return Err(BridgeError::MissingField("enabled")),
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return Err(BridgeError::WrongType("enabled")),
+            },
+        },
         _ => return Err(BridgeError::UnknownOp),
     })
+}
+
+/// Whether `sender` may run `op`: the toolbar runs tab, bookmark, fullscreen and
+/// `blocklist.open` ops; the blocklist page runs only the list edits. Enforced by the
+/// dispatcher after `parse`, before anything is done.
+pub fn op_allowed(sender: Sender, op: &Op) -> bool {
+    let list_edit = matches!(
+        op,
+        Op::BlocklistList
+            | Op::BlocklistAdd { .. }
+            | Op::BlocklistRemove { .. }
+            | Op::BlocklistSetEnabled { .. }
+    );
+    match sender {
+        Sender::Toolbar => !list_edit,
+        Sender::BlocklistPage => list_edit,
+    }
+}
+
+/// Largest accepted menu coordinate (CSS px).
+pub const MAX_COORD: u32 = 100_000;
+
+/// Required coordinate: an integer in `0..=MAX_COORD`.
+fn coord(obj: &Map<String, Value>, key: &'static str) -> Result<u32, BridgeError> {
+    match obj.get(key) {
+        None => Err(BridgeError::MissingField(key)),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|v| *v <= MAX_COORD)
+            .ok_or(BridgeError::OutOfRange(key)),
+        Some(_) => Err(BridgeError::WrongType(key)),
+    }
+}
+
+/// Required `pattern`: a string of at most [`MAX_PATTERN_BYTES`], no control characters.
+fn pattern(obj: &Map<String, Value>) -> Result<String, BridgeError> {
+    plain_text(obj, "pattern", MAX_PATTERN_BYTES)
+}
+
+/// Required string field of at most `max` bytes without control characters.
+fn plain_text(
+    obj: &Map<String, Value>,
+    key: &'static str,
+    max: usize,
+) -> Result<String, BridgeError> {
+    match obj.get(key) {
+        None => Err(BridgeError::MissingField(key)),
+        Some(Value::String(s)) if s.len() > max => Err(BridgeError::TooLong(key)),
+        Some(Value::String(s)) if s.chars().any(char::is_control) => {
+            Err(BridgeError::ControlChars(key))
+        }
+        Some(Value::String(s)) => Ok(s.clone()),
+        Some(_) => Err(BridgeError::WrongType(key)),
+    }
 }
 
 /// Required `id`: a non-negative integer that fits in a [`TabId`].
@@ -130,12 +263,67 @@ pub struct TabInfo {
     pub loading: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    /// The tab's URL is in the bookmarks (the toolbar's star is filled).
+    pub bookmarked: bool,
+}
+
+/// One bookmark as shown in the toolbar's bookmarks menu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BookmarkInfo {
+    pub title: String,
+    pub url: String,
+}
+
+/// One blocklist entry as shown by the blocklist page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlocklistEntry {
+    pub pattern: String,
+    pub enabled: bool,
+    /// Only HTTP(S) requests are blocked for it (WebSockets are not: see
+    /// `blocklist_ops::ws_unblocked`).
+    pub http_only: bool,
+}
+
+/// Reply to every `blocklist.*` op of the blocklist page: the whole list, so the page
+/// re-renders from what Rust holds.
+/// `{"entries":[{"pattern","enabled"}],"blocked":N,"disabled":M,"locked":null|"why",
+///   "warning":null|"..."}`: `locked` is set while the file cannot be edited (the page
+/// shows a banner and disables editing); `warning` follows an add whose pattern
+/// WebSockets are not blocked for.
+pub fn blocklist_state_json(
+    entries: &[BlocklistEntry],
+    locked: Option<&str>,
+    warning: Option<&str>,
+) -> String {
+    let disabled = entries.iter().filter(|e| !e.enabled).count();
+    serde_json::json!({
+        "entries": entries,
+        "blocked": entries.len() - disabled,
+        "disabled": disabled,
+        "locked": locked,
+        "warning": warning,
+    })
+    .to_string()
+}
+
+/// `bookmarks.changed` event JSON: `{"type":"bookmarks.changed","bookmarks":[...]}`.
+pub fn bookmarks_changed_event(bookmarks: &[BookmarkInfo]) -> String {
+    serde_json::json!({ "type": "bookmarks.changed", "bookmarks": bookmarks }).to_string()
+}
+
+/// Reply to `bookmark.list`: the JSON array `[{"title","url"}, ...]`.
+pub fn bookmarks_json(bookmarks: &[BookmarkInfo]) -> String {
+    serde_json::json!(bookmarks).to_string()
 }
 
 /// `tabs.changed` event JSON: `{"type":"tabs.changed","tabs":[...]}`.
 pub fn tabs_changed_event(tabs: &[TabInfo]) -> String {
     serde_json::json!({ "type": "tabs.changed", "tabs": tabs }).to_string()
 }
+
+/// Sent when the native bookmarks menu closes (the toolbar resets its button state).
+pub const MENU_CLOSED_EVENT: &str = r#"{"type":"menu.closed"}"#;
 
 /// `notice` event JSON: `{"type":"notice","text":"..."}`.
 pub fn notice_event(text: &str) -> String {
@@ -145,7 +333,7 @@ pub fn notice_event(text: &str) -> String {
 /// JS statement delivering an event to the toolbar UI's global handler
 /// (`window.__shiper.onEvent`, defined in `ui/js/app.js`).
 ///
-/// `event_json` must come from [`tabs_changed_event`] / [`notice_event`]: serde_json
+/// `event_json` must come from one of the `*_event` functions of this module: serde_json
 /// output is a valid JS object literal (strings are escaped, U+2028/2029 are legal in
 /// JS string literals since ES2019), so user data is never spliced into code.
 pub fn dispatch_js(event_json: &str) -> String {
@@ -381,6 +569,7 @@ mod tests {
             loading: false,
             can_go_back: true,
             can_go_forward: false,
+            bookmarked: true,
         }];
         let ev: Value = serde_json::from_str(&tabs_changed_event(&tabs)).unwrap();
         assert_eq!(ev["type"], "tabs.changed");
@@ -390,6 +579,7 @@ mod tests {
         assert_eq!(ev["tabs"][0]["canGoForward"], false);
         assert_eq!(ev["tabs"][0]["active"], true);
         assert_eq!(ev["tabs"][0]["loading"], false);
+        assert_eq!(ev["tabs"][0]["bookmarked"], true);
     }
 
     #[test]
@@ -403,5 +593,319 @@ mod tests {
         assert!(js.ends_with(");"));
         // The payload is embedded as a JSON (hence JS) object literal, verbatim.
         assert!(js.contains(&ev));
+    }
+
+    // ---------------------------------------------------------------- Task 7 ops
+
+    fn pat_msg(op: &str, pattern: &str) -> String {
+        serde_json::json!({"op": op, "pattern": pattern}).to_string()
+    }
+
+    #[test]
+    fn blocklist_ops_parse() {
+        assert_eq!(ok(r#"{"op":"blocklist.list"}"#), Op::BlocklistList);
+        assert_eq!(
+            ok(r#"{"op":"blocklist.add","pattern":"ads.example.com"}"#),
+            Op::BlocklistAdd {
+                pattern: "ads.example.com".into()
+            }
+        );
+        assert_eq!(
+            ok(r#"{"op":"blocklist.remove","pattern":"ads.example.com/x"}"#),
+            Op::BlocklistRemove {
+                pattern: "ads.example.com/x".into()
+            }
+        );
+        assert_eq!(
+            ok(r#"{"op":"blocklist.set_enabled","pattern":"a.example","enabled":false}"#),
+            Op::BlocklistSetEnabled {
+                pattern: "a.example".into(),
+                enabled: false
+            }
+        );
+        assert_eq!(
+            ok(r#"{"op":"blocklist.set_enabled","pattern":"a.example","enabled":true,"x":1}"#),
+            Op::BlocklistSetEnabled {
+                pattern: "a.example".into(),
+                enabled: true
+            }
+        );
+        // The page's raw input is passed on untouched (the core normalizes it).
+        assert_eq!(
+            ok(r#"{"op":"blocklist.add","pattern":"  https://WWW.Ads.example/p?q  "}"#),
+            Op::BlocklistAdd {
+                pattern: "  https://WWW.Ads.example/p?q  ".into()
+            }
+        );
+    }
+
+    #[test]
+    fn blocklist_pattern_missing_or_wrong_type() {
+        for op in ["blocklist.add", "blocklist.remove", "blocklist.set_enabled"] {
+            let m = format!(r#"{{"op":"{op}","enabled":true}}"#);
+            assert_eq!(err(&m), BridgeError::MissingField("pattern"), "{op}");
+            for bad in ["5", "null", "true", "[\"a.example\"]", "{\"p\":1}"] {
+                let m = format!(r#"{{"op":"{op}","pattern":{bad},"enabled":true}}"#);
+                assert_eq!(err(&m), BridgeError::WrongType("pattern"), "{op} {bad}");
+            }
+        }
+    }
+
+    #[test]
+    fn blocklist_set_enabled_needs_a_bool() {
+        assert_eq!(
+            err(r#"{"op":"blocklist.set_enabled","pattern":"a.example"}"#),
+            BridgeError::MissingField("enabled")
+        );
+        for bad in ["\"true\"", "1", "0", "null"] {
+            let m = format!(
+                r#"{{"op":"blocklist.set_enabled","pattern":"a.example","enabled":{bad}}}"#
+            );
+            assert_eq!(err(&m), BridgeError::WrongType("enabled"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn blocklist_pattern_over_2048_bytes_is_err() {
+        assert_eq!(MAX_PATTERN_BYTES, 2048);
+        let at_limit = "a".repeat(2048);
+        assert_eq!(
+            ok(&pat_msg("blocklist.add", &at_limit)),
+            Op::BlocklistAdd { pattern: at_limit }
+        );
+        assert_eq!(
+            err(&pat_msg("blocklist.add", &"a".repeat(2049))),
+            BridgeError::TooLong("pattern")
+        );
+        // Bytes, not chars: 683 x 3-byte char = 2049 bytes.
+        assert_eq!(
+            err(&pat_msg("blocklist.remove", &"€".repeat(683))),
+            BridgeError::TooLong("pattern")
+        );
+        assert_eq!(
+            err(&pat_msg("blocklist.set_enabled", &"a".repeat(5000))),
+            BridgeError::TooLong("pattern")
+        );
+    }
+
+    #[test]
+    fn blocklist_pattern_with_control_chars_is_err() {
+        for bad in [
+            "a\u{0}b",
+            "a.example\n",
+            "\ta.example",
+            "a\u{7f}",
+            "a\u{85}b",
+            "a\u{1b}[31m",
+        ] {
+            assert_eq!(
+                err(&pat_msg("blocklist.add", bad)),
+                BridgeError::ControlChars("pattern"),
+                "{bad:?}"
+            );
+        }
+        // Spaces and non-ASCII letters are not control characters (the core decides).
+        assert_eq!(
+            ok(&pat_msg("blocklist.add", "bücher.example")),
+            Op::BlocklistAdd {
+                pattern: "bücher.example".into()
+            }
+        );
+    }
+
+    #[test]
+    fn unknown_blocklist_and_bookmark_ops_are_err() {
+        for m in [
+            r#"{"op":"blocklist.drop","pattern":"a"}"#,
+            r#"{"op":"blocklist.ADD","pattern":"a"}"#,
+            r#"{"op":"blocklist.set-enabled","pattern":"a","enabled":true}"#,
+            r#"{"op":"blocklist","pattern":"a"}"#,
+            r#"{"op":"bookmark.delete","url":"https://a.com/"}"#,
+        ] {
+            assert_eq!(err(m), BridgeError::UnknownOp, "{m}");
+        }
+    }
+
+    #[test]
+    fn bookmark_remove_parses_and_validates() {
+        assert_eq!(
+            ok(r#"{"op":"bookmark.remove","url":"https://a.com/x"}"#),
+            Op::BookmarkRemove {
+                url: "https://a.com/x".into()
+            }
+        );
+        assert_eq!(
+            err(r#"{"op":"bookmark.remove"}"#),
+            BridgeError::MissingField("url")
+        );
+        assert_eq!(
+            err(r#"{"op":"bookmark.remove","url":3}"#),
+            BridgeError::WrongType("url")
+        );
+        let long = serde_json::json!({"op":"bookmark.remove","url":"a".repeat(9000)}).to_string();
+        assert_eq!(err(&long), BridgeError::TooLong("url"));
+        assert_eq!(
+            err(r#"{"op":"bookmark.remove","url":"https://a.com/\u0007"}"#),
+            BridgeError::ControlChars("url")
+        );
+    }
+
+    #[test]
+    fn tab_stop_and_bookmark_menu_parse() {
+        assert_eq!(ok(r#"{"op":"tab.stop","id":4}"#), Op::TabStop { id: 4 });
+        assert_eq!(err(r#"{"op":"tab.stop"}"#), BridgeError::MissingField("id"));
+        assert_eq!(
+            ok(r#"{"op":"bookmark.menu","x":812,"y":80}"#),
+            Op::BookmarkMenu { x: 812, y: 80 }
+        );
+        assert_eq!(
+            ok(r#"{"op":"bookmark.menu","x":100000,"y":0}"#),
+            Op::BookmarkMenu { x: 100_000, y: 0 }
+        );
+        assert_eq!(
+            err(r#"{"op":"bookmark.menu","y":80}"#),
+            BridgeError::MissingField("x")
+        );
+        for (m, e) in [
+            (
+                r#"{"op":"bookmark.menu","x":100001,"y":0}"#,
+                BridgeError::OutOfRange("x"),
+            ),
+            (
+                r#"{"op":"bookmark.menu","x":-1,"y":0}"#,
+                BridgeError::OutOfRange("x"),
+            ),
+            (
+                r#"{"op":"bookmark.menu","x":1.5,"y":0}"#,
+                BridgeError::OutOfRange("x"),
+            ),
+            (
+                r#"{"op":"bookmark.menu","x":1,"y":"2"}"#,
+                BridgeError::WrongType("y"),
+            ),
+        ] {
+            assert_eq!(err(m), e, "{m}");
+        }
+    }
+
+    /// One value of every op.
+    fn all_ops() -> Vec<Op> {
+        vec![
+            Op::TabNew { url: None },
+            Op::TabClose { id: 1 },
+            Op::TabActivate { id: 1 },
+            Op::TabNavigate {
+                id: 1,
+                input: "x".into(),
+            },
+            Op::TabBack { id: 1 },
+            Op::TabForward { id: 1 },
+            Op::TabReload { id: 1 },
+            Op::TabStop { id: 1 },
+            Op::BookmarkToggle,
+            Op::BookmarkList,
+            Op::BookmarkRemove { url: "u".into() },
+            Op::BookmarkMenu { x: 1, y: 2 },
+            Op::OsFullscreenToggle,
+            Op::BlocklistOpen,
+            Op::BlocklistList,
+            Op::BlocklistAdd {
+                pattern: "p".into(),
+            },
+            Op::BlocklistRemove {
+                pattern: "p".into(),
+            },
+            Op::BlocklistSetEnabled {
+                pattern: "p".into(),
+                enabled: true,
+            },
+        ]
+    }
+
+    #[test]
+    fn op_matrix_by_sender() {
+        let table: Vec<(Op, bool, bool)> = all_ops()
+            .into_iter()
+            .map(|op| {
+                let t = op_allowed(Sender::Toolbar, &op);
+                let b = op_allowed(Sender::BlocklistPage, &op);
+                (op, t, b)
+            })
+            .collect();
+        let expected = [
+            // (toolbar, blocklist page)
+            (true, false), // tab.new
+            (true, false), // tab.close
+            (true, false), // tab.activate
+            (true, false), // tab.navigate
+            (true, false), // tab.back
+            (true, false), // tab.forward
+            (true, false), // tab.reload
+            (true, false), // tab.stop
+            (true, false), // bookmark.toggle
+            (true, false), // bookmark.list
+            (true, false), // bookmark.remove
+            (true, false), // bookmark.menu
+            (true, false), // os.fullscreen.toggle
+            (true, false), // blocklist.open
+            (false, true), // blocklist.list
+            (false, true), // blocklist.add
+            (false, true), // blocklist.remove
+            (false, true), // blocklist.set_enabled
+        ];
+        assert_eq!(table.len(), expected.len());
+        for ((op, t, b), (et, eb)) in table.iter().zip(expected) {
+            assert_eq!((*t, *b), (et, eb), "{op:?}");
+        }
+    }
+
+    #[test]
+    fn blocklist_state_json_exact() {
+        let entries = vec![
+            BlocklistEntry {
+                pattern: "ads.example".into(),
+                enabled: true,
+                http_only: false,
+            },
+            BlocklistEntry {
+                pattern: "t.example/p".into(),
+                enabled: false,
+                http_only: true,
+            },
+            BlocklistEntry {
+                pattern: "x.example".into(),
+                enabled: true,
+                http_only: false,
+            },
+        ];
+        assert_eq!(
+            blocklist_state_json(&entries, None, None),
+            r#"{"blocked":2,"disabled":1,"entries":[{"enabled":true,"httpOnly":false,"pattern":"ads.example"},{"enabled":false,"httpOnly":true,"pattern":"t.example/p"},{"enabled":true,"httpOnly":false,"pattern":"x.example"}],"locked":null,"warning":null}"#
+        );
+        assert_eq!(
+            blocklist_state_json(&[], Some("locked </script>"), Some("ws \"note\"")),
+            r#"{"blocked":0,"disabled":0,"entries":[],"locked":"locked </script>","warning":"ws \"note\""}"#
+        );
+    }
+
+    #[test]
+    fn bookmark_events_exact() {
+        let b = vec![BookmarkInfo {
+            title: "A \"q\" </script>".into(),
+            url: "https://a.com/".into(),
+        }];
+        assert_eq!(
+            bookmarks_changed_event(&b),
+            r#"{"bookmarks":[{"title":"A \"q\" </script>","url":"https://a.com/"}],"type":"bookmarks.changed"}"#
+        );
+        assert_eq!(
+            bookmarks_json(&b),
+            r#"[{"title":"A \"q\" </script>","url":"https://a.com/"}]"#
+        );
+        assert_eq!(bookmarks_json(&[]), "[]");
+        assert_eq!(
+            bookmarks_changed_event(&[]),
+            r#"{"bookmarks":[],"type":"bookmarks.changed"}"#
+        );
     }
 }

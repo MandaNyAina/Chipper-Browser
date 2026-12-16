@@ -9,7 +9,9 @@
 //! [`Controller`] (the `shiper_core::fullscreen` reducer plus bounds and echo tracking);
 //! [`TabManager::run_steps`] executes the resulting plan.
 
+use crate::blocklist_auth::{BLOCKLIST_URL, auth, is_blocklist_url};
 use crate::blocklist_service::service;
+use crate::bookmark_store;
 use crate::bridge::{self, TabId};
 use crate::fullscreen_plan::{Bounds, Controller, Step};
 use crate::handlers::request::{NavDecision, navigation_decision};
@@ -45,6 +47,9 @@ pub struct TabManager {
     loaded: HashSet<TabId>,
     /// HTML / OS fullscreen state of the window.
     fs: Controller,
+    /// A tab opened for the blocklist page whose browser did not exist yet: registered
+    /// and loaded once its first page (about:blank) finished loading.
+    pending_blocklist: Option<TabId>,
 }
 
 /// The notice shown when a navigation to `url` is refused.
@@ -94,6 +99,7 @@ impl TabManager {
             closing: Vec::new(),
             loaded: HashSet::new(),
             fs: Controller::new(),
+            pending_blocklist: None,
         }
     }
 
@@ -107,6 +113,11 @@ impl TabManager {
             self.notice(&blocked_notice(&url, d));
             return 0;
         }
+        self.create_tab(&url)
+    }
+
+    /// Creates and activates a tab on an already checked URL.
+    fn create_tab(&mut self, url: &str) -> TabId {
         let mut client = self.client.clone();
         let mut delegate = ShellBrowserViewDelegate::new(0);
         // Every tab uses the tab request context (its handler also covers service and
@@ -114,7 +125,7 @@ impl TabManager {
         let mut context = crate::proxy::tab_context();
         let view = browser_view_create(
             Some(&mut client),
-            Some(&CefString::from(url.as_str())),
+            Some(&CefString::from(url)),
             Some(&BrowserSettings::default()),
             None,
             context.as_mut(),
@@ -126,9 +137,63 @@ impl TabManager {
         };
         self.content.add_child_view(Some(&mut View::from(&view)));
         view.set_visible(0);
-        let id = self.list.add(view, &url);
+        let id = self.list.add(view, url);
         self.activate(id);
         id
+    }
+
+    // -------------------------------------------------------------- blocklist page
+
+    /// The toolbar's `blocklist.open`: shows the blocklist tab, reusing the registered one
+    /// (at most one exists), else opens a new tab for it.
+    pub fn open_blocklist(&mut self) {
+        let registered = auth(|a| a.blocklist_tab()).and_then(|b| self.id_for_browser(b));
+        if let Some(id) = registered {
+            self.activate(id);
+            let showing = self
+                .browser(id)
+                .and_then(|b| b.main_frame())
+                .is_some_and(|f| is_blocklist_url(&CefString::from(&f.url()).to_string()));
+            if !showing {
+                self.load_blocklist(id);
+            }
+            return;
+        }
+        let id = self.create_tab("about:blank");
+        if id != 0 {
+            self.load_blocklist(id);
+        }
+    }
+
+    /// Registers tab `id` as the blocklist tab (by its browser identity; any other tab
+    /// loses that role) and loads the page with the one-shot allowance.
+    fn load_blocklist(&mut self, id: TabId) {
+        let Some(browser) = self.browser(id) else {
+            // The browser is created asynchronously: finish in on_main_frame_loaded.
+            self.pending_blocklist = Some(id);
+            return;
+        };
+        self.pending_blocklist = None;
+        auth(|a| a.register_blocklist_tab(browser.identifier()));
+        crate::selftest_hook!(on_blocklist_registered(id, browser.identifier()));
+        if let Some(t) = self.list.get_mut(id) {
+            t.url = BLOCKLIST_URL.to_string();
+        }
+        if let Some(frame) = browser.main_frame() {
+            frame.load_url(Some(&CefString::from(BLOCKLIST_URL)));
+        }
+        if self.list.active_id() == Some(id) {
+            self.focus_view(id);
+        }
+        self.broadcast();
+    }
+
+    /// Re-arms the blocklist tab before a navigation our toolbar starts in it (reload,
+    /// back, forward), so the page can come back; a page's own navigations never can.
+    fn arm_if_blocklist_tab(&self, id: TabId) {
+        if let Some(b) = self.browser(id) {
+            auth(|a| a.arm(b.identifier()));
+        }
     }
 
     /// Closes a tab. Closing the last tab opens a blank one.
@@ -137,6 +202,9 @@ impl TabManager {
             return;
         };
         self.loaded.remove(&id);
+        if self.pending_blocklist == Some(id) {
+            self.pending_blocklist = None;
+        }
         self.fs_event(FsEvent::TabClosed(id));
         let view = entry.view;
         view.set_visible(0);
@@ -216,7 +284,12 @@ impl TabManager {
         if !self.contains(id) {
             return;
         }
-        // TODO(Task 7): allow exactly `shiper://blocklist` here (typed input only).
+        // Typed `shiper://blocklist`: this tab becomes the blocklist tab (same registration
+        // as the toolbar's button). Every other shiper:// address stays refused.
+        if is_blocklist_url(&url) {
+            self.load_blocklist(id);
+            return;
+        }
         let d = navigation_decision(&url, |u| service().is_listed(u));
         if d != NavDecision::Allow {
             self.notice(&blocked_notice(&url, d));
@@ -238,21 +311,73 @@ impl TabManager {
     }
 
     pub fn go_back(&mut self, id: TabId) {
-        if let Some(b) = self.browser(id) {
+        if let Some(b) = self.browser(id).filter(|b| b.can_go_back() == 1) {
+            self.arm_if_blocklist_tab(id);
             b.go_back();
         }
     }
 
     pub fn go_forward(&mut self, id: TabId) {
-        if let Some(b) = self.browser(id) {
+        if let Some(b) = self.browser(id).filter(|b| b.can_go_forward() == 1) {
+            self.arm_if_blocklist_tab(id);
             b.go_forward();
         }
     }
 
     pub fn reload(&mut self, id: TabId) {
+        self.arm_if_blocklist_tab(id);
         if let Some(b) = self.browser(id) {
             b.reload();
         }
+    }
+
+    pub fn stop(&mut self, id: TabId) {
+        if let Some(b) = self.browser(id) {
+            b.stop_load();
+        }
+    }
+
+    // -------------------------------------------------------------- bookmarks
+
+    /// The star: bookmarks the active tab's page, or removes it.
+    pub fn toggle_bookmark(&mut self) -> Result<(), String> {
+        let Some((title, url)) = self.list.active().map(|t| (t.title.clone(), t.url.clone()))
+        else {
+            return Err(bookmark_store::NOT_WEB.to_string());
+        };
+        bookmark_store::with(|s| s.toggle(&title, &url))
+            .unwrap_or_else(|| Err(bookmark_store::SAVE_FAILED.to_string()))?;
+        self.bookmarks_changed();
+        Ok(())
+    }
+
+    /// Removes a bookmark (bookmarks menu).
+    pub fn remove_bookmark(&mut self, url: &str) -> Result<(), String> {
+        bookmark_store::with(|s| s.remove(url))
+            .unwrap_or_else(|| Err(bookmark_store::SAVE_FAILED.to_string()))?;
+        self.bookmarks_changed();
+        Ok(())
+    }
+
+    /// The bookmarks, for `bookmark.list`.
+    pub fn bookmarks(&self) -> Vec<bridge::BookmarkInfo> {
+        bookmark_store::with(|s| s.list()).unwrap_or_default()
+    }
+
+    /// Opens the native bookmarks menu under the toolbar's bookmarks button (`x`, `y`:
+    /// the button's bottom-left corner in toolbar CSS px).
+    pub fn show_bookmarks_menu(&self, x: u32, y: u32) {
+        let origin = self.toolbar.bounds_in_screen();
+        let at = Point {
+            x: origin.x + x.min(i32::MAX as u32) as i32,
+            y: origin.y + y.min(i32::MAX as u32) as i32,
+        };
+        crate::bookmarks_menu::show(&self.window, self.bookmarks(), at);
+    }
+
+    fn bookmarks_changed(&self) {
+        self.broadcast();
+        self.push_event(&bridge::bookmarks_changed_event(&self.bookmarks()));
     }
 
     pub fn contains(&self, id: TabId) -> bool {
@@ -264,7 +389,13 @@ impl TabManager {
     }
 
     pub fn snapshot(&self) -> Vec<bridge::TabInfo> {
-        self.list.snapshot()
+        let mut tabs = self.list.snapshot();
+        bookmark_store::with(|s| {
+            for t in &mut tabs {
+                t.bookmarked = s.contains(&t.url);
+            }
+        });
+        tabs
     }
 
     /// Tab views plus views still closing (for the window close).
@@ -292,7 +423,7 @@ impl TabManager {
         self.list.get(id).and_then(|t| t.view.browser())
     }
 
-    fn id_for_browser(&self, browser_id: i32) -> Option<TabId> {
+    pub fn id_for_browser(&self, browser_id: i32) -> Option<TabId> {
         self.list
             .find_id(|t| self::browser_id(&t.view) == Some(browser_id))
     }
@@ -347,6 +478,9 @@ impl TabManager {
             return;
         };
         self.loaded.insert(id);
+        if self.pending_blocklist == Some(id) {
+            self.load_blocklist(id);
+        }
         let Some(active) = self.list.active_id() else {
             return;
         };
@@ -498,7 +632,7 @@ impl TabManager {
                     }
                 }
                 Step::Chrome { hidden } => {
-                    // The BoxLayout gives a hidden toolbar's 80 px to the tab panel, so the
+                    // The BoxLayout gives a hidden toolbar's 88 px to the tab panel, so the
                     // active tab covers the whole content area of the window.
                     self.toolbar.set_visible((!hidden) as i32);
                     self.window.layout();
@@ -516,7 +650,7 @@ impl TabManager {
 
     /// Pushes `tabs.changed` to the toolbar.
     pub fn broadcast(&self) {
-        self.push_event(&bridge::tabs_changed_event(&self.list.snapshot()));
+        self.push_event(&bridge::tabs_changed_event(&self.snapshot()));
     }
 
     /// Pushes `notice {text}` to the toolbar. While the blocklist file is unreadable or
@@ -532,12 +666,14 @@ impl TabManager {
     /// The toolbar page (re)loaded: send the state, and the blocklist warning if any.
     pub fn on_toolbar_loaded(&self) {
         self.broadcast();
+        self.push_event(&bridge::bookmarks_changed_event(&self.bookmarks()));
         if let Some(w) = service().warning() {
             self.notice(w);
         }
     }
 
-    fn push_event(&self, event_json: &str) {
+    /// Pushes an event (one of `bridge::*_event`) to the toolbar page.
+    pub fn push_event(&self, event_json: &str) {
         let Some(frame) = self.toolbar.browser().and_then(|b| b.main_frame()) else {
             return;
         };

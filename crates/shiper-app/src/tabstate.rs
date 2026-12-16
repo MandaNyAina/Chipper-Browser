@@ -124,6 +124,7 @@ impl<V> TabList<V> {
                 loading: t.loading,
                 can_go_back: t.can_go_back,
                 can_go_forward: t.can_go_forward,
+                bookmarked: false,
             })
             .collect()
     }

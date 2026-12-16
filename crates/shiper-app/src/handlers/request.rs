@@ -3,15 +3,18 @@
 //!
 //! - `RequestHandler::on_before_browse` (UI thread): every navigation of a tab (main
 //!   frame or sub-frame, including redirects, `location=`, link clicks) is cancelled if
-//!   it targets the user's list, or any `shiper://` URL. A cancelled main-frame
+//!   it targets the user's list, or any `shiper://` URL. The one exception is the
+//!   blocklist page in the tab the toolbar registered for it, with the one-shot
+//!   allowance our own code armed (`crate::blocklist_auth`). A cancelled main-frame
 //!   navigation goes to `TabManager::on_navigation_blocked` (closes a tab that never
 //!   loaded anything, else shows a notice and restores the real URL).
 //! - `RequestHandler::on_open_urlfrom_tab` (middle / Cmd+click): treated like a popup.
 //! - `ResourceRequestHandler::on_before_resource_load` (IO thread): every http(s)
 //!   request (page, sub-frames, workers, redirects) goes through
 //!   `BlocklistService::should_block` (user's list first, then the ad engine; never a
-//!   panic). `shiper://` requests from tabs are cancelled too. ws/wss never reach this
-//!   handler: see `crate::proxy` (PAC).
+//!   panic). `shiper://` requests from tabs are cancelled too, except the blocklist page
+//!   and its own files in its registered tab. ws/wss never reach this handler: see
+//!   `crate::proxy` (PAC).
 //!
 //! Source URL given to the ad engine (for `$third-party` rules): the request initiator
 //! origin CEF passes to `GetResourceRequestHandler` (the document that made the
@@ -21,8 +24,11 @@
 
 use super::popup;
 use crate::adblock_runtime;
+use crate::blocklist_auth::auth;
 use crate::blocklist_service::service;
+use crate::client::Router;
 use crate::window::tabs_task;
+use cef::wrapper::message_router::MessageRouterBrowserSideHandlerCallbacks;
 use cef::*;
 
 /// Verdict for a tab navigation.
@@ -45,9 +51,8 @@ pub fn is_internal_url(url: &str) -> bool {
 /// redirects, `window.open` and `location=` are web-initiated, and typed input is checked
 /// by `TabManager::navigate` with the same function.
 ///
-/// TODO(Task 7): `shiper://blocklist` typed in the address bar (bridge op `tab.navigate`)
-/// is the one future exception; it must be allowed only for that op, by
-/// `TabManager::navigate`, never here (web-initiated navigations stay denied).
+/// The blocklist page is the one exception, decided by the caller with
+/// `blocklist_auth` (browser identity + one-shot allowance), never by this URL check.
 pub fn navigation_decision(url: &str, is_listed: impl Fn(&str) -> bool) -> NavDecision {
     if is_internal_url(url) {
         NavDecision::DenyInternal
@@ -99,7 +104,7 @@ fn bid(browser: &Option<&mut Browser>) -> i32 {
 }
 
 wrap_request_handler! {
-    pub struct TabRequest;
+    pub struct TabRequest { router: Router }
 
     impl RequestHandler {
         fn on_before_browse(
@@ -108,14 +113,26 @@ wrap_request_handler! {
             frame: Option<&mut Frame>,
             request: Option<&mut Request>,
             _user_gesture: i32,
-            _is_redirect: i32,
+            is_redirect: i32,
         ) -> i32 {
             let url = request.map(|r| string(&r.url())).unwrap_or_default();
-            let main = frame.map(|f| f.is_main() == 1).unwrap_or(false);
+            let main = frame.as_ref().map(|f| f.is_main() == 1).unwrap_or(false);
             let id = bid(&browser);
-            let d = navigation_decision(&url, |u| service().is_listed(u));
-            crate::selftest_hook!(on_tab_navigation(id, &url, main, _is_redirect != 0, d));
+            let mut d = navigation_decision(&url, |u| service().is_listed(u));
+            // Every main-frame navigation goes through the registry, so the one-shot
+            // allowance is used up by whatever navigates next.
+            if main
+                && auth(|a| a.allow_navigation(id, &url, main, is_redirect != 0))
+                && d == NavDecision::DenyInternal
+            {
+                d = NavDecision::Allow;
+            }
+            crate::selftest_hook!(on_tab_navigation(id, &url, main, is_redirect != 0, d));
             if d == NavDecision::Allow {
+                if let Some(router) = &self.router {
+                    // Cancels pending bridge queries of a page that navigates away.
+                    router.on_before_browse(browser.map(|b| b.clone()), frame.map(|f| f.clone()));
+                }
                 return 0;
             }
             if main {
@@ -179,6 +196,9 @@ wrap_request_handler! {
         ) {
             // UI thread. A crashed page no longer holds an HTML fullscreen (Task 6).
             super::display::on_render_process_terminated(bid(&browser));
+            if let Some(router) = &self.router {
+                router.on_render_process_terminated(browser.map(|b| b.clone()));
+            }
         }
     }
 }
@@ -189,16 +209,28 @@ wrap_resource_request_handler! {
     impl ResourceRequestHandler {
         fn on_before_resource_load(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             _frame: Option<&mut Frame>,
             request: Option<&mut Request>,
             _callback: Option<&mut Callback>,
         ) -> ReturnValue {
-            // IO thread: only thread-safe shared state (RwLock'd list, Arc'd engine).
+            // IO thread: only thread-safe shared state (RwLock'd list, Arc'd engine, the
+            // Mutex'd blocklist-page registry).
             let Some(r) = request else { return ReturnValue::CONTINUE };
             let url = string(&r.url());
             let rtype = resource_type_name(r.resource_type().get_raw());
-            let block = is_internal_url(&url) || {
+            let block = if is_internal_url(&url) {
+                // Only the blocklist page and its own files, in its registered tab
+                // (requests without a browser, e.g. workers, never qualify).
+                let id = browser.as_ref().map(|b| b.identifier()).unwrap_or(-1);
+                !auth(|a| {
+                    if rtype == "main_frame" {
+                        a.allow_page_request(id, &url)
+                    } else {
+                        a.allow_subresource(id, &url)
+                    }
+                })
+            } else {
                 let ads = adblock_runtime::current();
                 service().should_block(ads.as_deref(), &url, &self.source, rtype)
             };
@@ -245,8 +277,8 @@ pub fn tab_context_handler() -> RequestContextHandler {
 }
 
 /// Request handler for tab browsers.
-pub fn tab_request_handler() -> RequestHandler {
-    TabRequest::new()
+pub fn tab_request_handler(router: Router) -> RequestHandler {
+    TabRequest::new(router)
 }
 
 #[cfg(test)]

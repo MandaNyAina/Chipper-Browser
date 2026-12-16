@@ -1,67 +1,455 @@
-/* Provisional toolbar style (Task 7 replaces it). */
-* { box-sizing: border-box; }
-html, body {
+/* Toolbar (88 px view): tab strip (44) above the navigation bar (44). Tokens: tokens.css. */
+
+html,
+body {
   margin: 0;
-  height: 80px;
+  height: 88px;
   overflow: hidden;
-  font: 13px -apple-system, system-ui, sans-serif;
-  background: #eeeeee;
-  color: #0a0a0a;
+}
+
+body {
+  background: var(--chrome-strip);
+  color: var(--p-ink);
+  font: 400 var(--t-ui) / 1.3 var(--font-sans);
+  font-optical-sizing: auto;
+  -webkit-font-smoothing: antialiased;
   user-select: none;
+  cursor: default;
 }
-#strip, #bar {
+
+button {
+  font: inherit;
+  color: inherit;
+  margin: 0;
+}
+
+/* ------------------------------------------------------------------ icon buttons */
+
+.icon-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--target);
+  height: var(--target);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--p-ink);
+  transition:
+    background-color var(--m-out) var(--ease),
+    color var(--m-out) var(--ease),
+    transform var(--m-out) var(--ease);
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--p-hover);
+  transition-duration: var(--m-in);
+}
+
+.icon-btn:active:not(:disabled) {
+  background: var(--p-press);
+  transform: scale(0.94);
+  transition-duration: var(--m-press);
+}
+
+.icon-btn:disabled {
+  color: var(--p-muted);
+  opacity: 0.55;
+}
+
+.icon-btn[aria-expanded="true"],
+.icon-btn.is-current {
+  background: var(--p-press);
+}
+
+/* ------------------------------------------------------------------ tab strip */
+
+.strip {
   display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 6px;
-  height: 40px;
+  align-items: flex-end;
+  gap: var(--s-1);
+  height: 44px;
+  padding: 0 var(--s-2);
 }
-#tabs { display: flex; gap: 2px; min-width: 0; overflow: hidden; }
+
+.tabs {
+  display: flex;
+  align-items: flex-end;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 44px;
+  gap: 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+
+/* More tabs than room: the cut-off side fades out. */
+.tabs.more-left {
+  mask-image: linear-gradient(to right, transparent, #000 24px);
+}
+.tabs.more-right {
+  mask-image: linear-gradient(to left, transparent, #000 24px);
+}
+.tabs.more-left.more-right {
+  mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+}
+
 .tab {
+  position: relative;
   display: flex;
   align-items: center;
-  max-width: 200px;
-  min-width: 60px;
-  height: 30px;
-  border-radius: 6px;
-  background: #e0e0e0;
+  /* A definite width: the size containment below would otherwise make the strip's
+     intrinsic width zero and every tab collapse to its minimum. */
+  flex: 0 1 auto;
+  width: 216px;
+  min-width: 52px;
+  height: var(--target);
+  border-radius: var(--r-sm) var(--r-sm) 0 0;
+  color: var(--p-muted);
+  container-type: inline-size;
+  transition:
+    background-color var(--m-out) var(--ease),
+    color var(--m-out) var(--ease);
 }
-.tab.active { background: #f8f8f8; }
-.tab.loading .tab-title { font-style: italic; }
-.tab-title {
+
+/* Hairline between two inactive tabs. */
+.tab + .tab::before {
+  content: "";
+  position: absolute;
+  left: -2px;
+  top: 10px;
+  width: 1px;
+  height: 16px;
+  background: var(--p-line);
+}
+.tab.active::before,
+.tab.active + .tab::before,
+.tab:hover::before,
+.tab:hover + .tab::before {
+  background: transparent;
+}
+
+/* Hover and active tabs read in ink (muted text on the hover tint would fall under 4.5:1). */
+.tab:hover {
+  background: var(--p-hover);
+  color: var(--p-ink);
+  transition-duration: var(--m-in);
+}
+
+.tab.active {
+  background: var(--chrome-bar);
+  color: var(--p-ink);
+  box-shadow: var(--shadow-tab);
+}
+
+/* The active tab runs into the bar: no seam at its foot. */
+.tab.active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 3px;
+  background: var(--chrome-bar);
+}
+
+.tab-main {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
   flex: 1;
   min-width: 0;
   height: 100%;
-  padding: 0 8px;
+  padding: 0 var(--s-1) 0 var(--s-3);
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  text-align: left;
+}
+
+.tab-main:focus-visible {
+  outline-offset: -2px;
+}
+
+.favicon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.favicon .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.tab:not(.active):not(:hover) .favicon {
+  color: var(--p-muted);
+}
+
+/* Loading: a quiet ring in the accent. */
+.spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px solid var(--p-line);
+  border-top-color: var(--p-accent);
+  animation: spin 800ms linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.tab-title {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  text-align: left;
+  letter-spacing: -0.005em;
+}
+
+.tab.active .tab-title {
+  font-weight: 500;
+}
+
+.tab-close {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: var(--target);
+  margin-right: var(--s-1);
+  padding: 0;
   border: 0;
   background: none;
-  color: inherit;
-  font: inherit;
+  color: var(--p-ink);
+  opacity: 0;
+  transition: opacity var(--m-out) var(--ease);
 }
-.tab-close, #new-tab, #bar button {
-  min-width: 30px;
-  height: 30px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: inherit;
-  font: inherit;
+
+.tab-close::before {
+  content: "";
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  transition: background-color var(--m-out) var(--ease);
 }
-.tab-close:hover, #new-tab:hover, #bar button:hover:not(:disabled) { background: #d6d6d6; }
-#bar button:disabled { opacity: 0.35; }
-#address-form { flex: 1; }
+
+.tab-close .icon {
+  position: relative;
+  width: 16px;
+  height: 16px;
+}
+
+.tab:hover .tab-close,
+.tab.active .tab-close,
+.tab-close:focus-visible {
+  opacity: 1;
+  transition-duration: var(--m-in);
+}
+
+.tab-close:hover::before {
+  background: var(--p-hover);
+}
+
+.tab-close:active::before {
+  background: var(--p-press);
+}
+
+.tab-close:focus-visible {
+  outline-offset: -4px;
+}
+
+/* Narrow tabs: only the active one keeps its close button; very narrow, the icon only. */
+@container (max-width: 104px) {
+  .tab:not(.active) .tab-close {
+    display: none;
+  }
+  .tab:not(.active) .tab-main {
+    padding-right: var(--s-2);
+  }
+}
+
+@container (max-width: 72px) {
+  .tab-title {
+    display: none;
+  }
+  .tab-main {
+    justify-content: center;
+    padding: 0;
+  }
+  .tab.active .favicon {
+    display: none;
+  }
+  .tab.active .tab-close {
+    flex: 1;
+    margin: 0;
+  }
+  .tab.active .tab-main {
+    flex: 0 0 0;
+    overflow: hidden;
+  }
+}
+
+#new-tab {
+  margin-left: 2px;
+}
+
+/* ------------------------------------------------------------------ navigation bar */
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: 44px;
+  padding: 0 var(--s-2);
+  background: var(--chrome-bar);
+  border-bottom: 1px solid var(--p-line);
+}
+
+.group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.address {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  height: var(--target);
+  padding: 0 0 0 var(--s-3);
+  border-radius: var(--r-pill);
+  background: var(--field-rest);
+  transition:
+    background-color var(--m-out) var(--ease),
+    box-shadow var(--m-out) var(--ease);
+}
+
+.address:hover {
+  box-shadow: inset 0 0 0 1px var(--p-line);
+  transition-duration: var(--m-in);
+}
+
+.address:has(#address:focus) {
+  background: var(--field-focus);
+  box-shadow: inset 0 0 0 1px var(--p-line);
+  outline: 2px solid var(--focus);
+  outline-offset: 0;
+}
+
+.address-glyph {
+  width: 16px;
+  height: 16px;
+  color: var(--p-muted);
+}
+
 #address {
-  width: 100%;
-  height: 30px;
-  padding: 0 10px;
-  border: 1px solid #cccccc;
-  border-radius: 6px;
-  background: #f8f8f8;
-  font: inherit;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 var(--s-2);
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--p-ink);
+  font: 400 14px / 1 var(--font-sans);
+  letter-spacing: -0.005em;
+  caret-color: var(--p-accent);
+  user-select: text;
 }
-#address:focus { outline: 2px solid #1f6b3a; outline-offset: -1px; }
-#notice { max-width: 30%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #8a1f1f; }
+
+#address::placeholder {
+  color: var(--p-muted);
+  opacity: 1;
+}
+
+.star {
+  border-radius: var(--r-pill);
+}
+
+.star[aria-pressed="true"] {
+  color: var(--p-accent);
+}
+
+.star[aria-pressed="true"] .icon {
+  fill: currentColor;
+}
+
+/* ------------------------------------------------------------------ notice */
+
+.notice {
+  position: absolute;
+  top: 4px;
+  right: calc(var(--target) + 2px);
+  bottom: 4px;
+  display: none;
+  align-items: center;
+  gap: var(--s-1);
+  max-width: min(64%, 520px);
+  padding: 0 2px 0 var(--s-3);
+  border-radius: var(--r-pill);
+  background: var(--chrome-bar);
+  box-shadow: inset 0 0 0 1px var(--p-line);
+  color: var(--p-ink);
+  font-size: var(--t-small);
+  cursor: pointer;
+}
+
+.notice.show {
+  display: flex;
+  animation: notice-in var(--m-panel) var(--ease);
+}
+
+@keyframes notice-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+}
+
+.notice-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.notice-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--p-muted);
+}
+
+.notice-close .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.notice:hover .notice-close {
+  color: var(--p-ink);
+  background: var(--p-hover);
+}

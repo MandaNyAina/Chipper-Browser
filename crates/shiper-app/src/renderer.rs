@@ -1,10 +1,13 @@
 //! Helper-process `App` (renderer side of the UI bridge).
 //!
-//! `window.cefQuery` is injected ONLY into the main frame of a `shiper://ui/` page.
-//! This is defence in depth: the browser process independently refuses any query that
-//! does not come from the toolbar browser's main frame (`client::bridge_allowed`).
+//! `window.cefQuery` is injected ONLY into the main frame of a `shiper://ui/` page or of
+//! the `shiper://blocklist` page. This is defence in depth: the renderer cannot know which
+//! browser is authorized; the browser process independently refuses any query that does
+//! not come from the toolbar's main frame or from the registered blocklist tab's main
+//! frame on that exact page (`client::bridge_sender`).
 
 use crate::assets::UI_URL_PREFIX;
+use crate::blocklist_auth::is_blocklist_url;
 use crate::scheme;
 use cef::wrapper::message_router::{
     MessageRouterConfig, MessageRouterRendererSide, MessageRouterRendererSideHandlerCallbacks,
@@ -32,10 +35,8 @@ wrap_app! {
 }
 
 fn is_ui_main_frame(frame: &Frame) -> bool {
-    frame.is_main() == 1
-        && CefString::from(&frame.url())
-            .to_string()
-            .starts_with(UI_URL_PREFIX)
+    let url = CefString::from(&frame.url()).to_string();
+    frame.is_main() == 1 && (url.starts_with(UI_URL_PREFIX) || is_blocklist_url(&url))
 }
 
 wrap_render_process_handler! {

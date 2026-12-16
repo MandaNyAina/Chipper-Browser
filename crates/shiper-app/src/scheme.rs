@@ -2,6 +2,7 @@
 //! embedded files of [`crate::assets`].
 
 use crate::assets::{self, CSP};
+use crate::blocklist_auth::auth;
 use cef::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -33,13 +34,20 @@ wrap_scheme_handler_factory! {
     impl SchemeHandlerFactory {
         fn create(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             _frame: Option<&mut Frame>,
             _scheme_name: Option<&CefString>,
             request: Option<&mut Request>,
         ) -> Option<ResourceHandler> {
             let url = request.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();
-            let (status, asset) = match assets::lookup(&url) {
+            // The blocklist page's files go to the registered blocklist tab only (the
+            // request handlers already cancel everything else; this is a second lock).
+            let id = browser.map(|b| b.identifier());
+            let allowed = !url.starts_with("shiper://blocklist")
+                || id.is_some_and(|id| {
+                    auth(|a| a.allow_page_request(id, &url) || a.allow_subresource(id, &url))
+                });
+            let (status, asset) = match assets::lookup(&url).filter(|_| allowed) {
                 Some(a) => (200, a),
                 None => (404, assets::Asset { bytes: b"Not found", mime: "text/plain" }),
             };

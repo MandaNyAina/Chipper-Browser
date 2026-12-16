@@ -10,14 +10,18 @@
 //! extended by Tasks 5-6), [`mac`] (NSApplication glue).
 
 pub mod assets;
+pub mod blocklist_auth;
+pub mod bookmark_store;
 pub mod bridge;
 pub mod fullscreen_plan;
 pub mod tabstate;
 
 pub mod adblock_runtime;
+pub mod blocklist_ops;
 pub mod blocklist_service;
 
 pub mod app;
+pub mod bookmarks_menu;
 pub mod client;
 pub mod handlers;
 pub mod mac;

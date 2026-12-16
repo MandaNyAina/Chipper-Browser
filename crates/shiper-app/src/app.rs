@@ -2,7 +2,7 @@
 
 use crate::blocklist_service::service as blocklist;
 use crate::bridge::{self, Op};
-use crate::client::bridge_allowed;
+use crate::client::bridge_sender;
 use crate::window::{self, APP_NAME, shell_task};
 use crate::{adblock_runtime, mac, proxy, scheme};
 use cef::wrapper::message_router::{
@@ -165,10 +165,10 @@ struct BridgeHandler;
 
 type Callback = Arc<Mutex<dyn BrowserSideCallback>>;
 
-fn reply(callback: &Callback, result: Result<(), String>) {
+fn reply(callback: &Callback, result: Result<String, String>) {
     if let Ok(cb) = callback.lock() {
         match result {
-            Ok(()) => cb.success_str("ok"),
+            Ok(body) => cb.success_str(&body),
             Err(msg) => cb.failure(1, &msg),
         }
     }
@@ -185,13 +185,17 @@ impl BrowserSideHandler for BridgeHandler {
         callback: Callback,
     ) -> bool {
         // Checked again here (the client already filters) so that no future code path can
-        // route a page's query into this handler.
-        if !bridge_allowed(browser.as_ref(), frame.as_ref()) {
+        // route a page's query into this handler. The sender decides the allowed ops.
+        let Some(sender) = bridge_sender(browser.as_ref(), frame.as_ref()) else {
             reply(&callback, Err("forbidden".into()));
             return true;
-        }
+        };
         match bridge::parse(request) {
             Err(e) => reply(&callback, Err(e.to_string())),
+            Ok(op) if !bridge::op_allowed(sender, &op) => {
+                crate::selftest_hook!(on_op_refused(sender, &op));
+                reply(&callback, Err("forbidden".into()));
+            }
             Ok(op) => shell_task(move |s| match s.tabs.as_mut() {
                 Some(t) => reply(&callback, dispatch(t, op)),
                 None => reply(&callback, Err("shutting down".into())),
@@ -201,7 +205,12 @@ impl BrowserSideHandler for BridgeHandler {
     }
 }
 
-fn dispatch(t: &mut crate::tabs::TabManager, op: Op) -> Result<(), String> {
+/// Runs an op already allowed for its sender (UI thread). `Ok` = the reply body.
+fn dispatch(t: &mut crate::tabs::TabManager, op: Op) -> Result<String, String> {
+    if currently_on(ThreadId::UI) != 1 {
+        // Edits notify the PAC listener, which must run on the UI thread.
+        return Err("not on the UI thread".into());
+    }
     let known = |t: &crate::tabs::TabManager, id| {
         if t.contains(id) {
             Ok(())
@@ -237,14 +246,24 @@ fn dispatch(t: &mut crate::tabs::TabManager, op: Op) -> Result<(), String> {
             known(t, id)?;
             t.reload(id);
         }
+        Op::TabStop { id } => {
+            known(t, id)?;
+            t.stop(id);
+        }
         // The toolbar's fullscreen button: same path as F11.
         Op::OsFullscreenToggle => t.toggle_os_fullscreen(),
-        // Task 7 implements these.
-        Op::BookmarkToggle | Op::BookmarkList | Op::BlocklistOpen => {
-            return Err("not available yet".into());
-        }
+        Op::BookmarkToggle => t.toggle_bookmark()?,
+        Op::BookmarkList => return Ok(bridge::bookmarks_json(&t.bookmarks())),
+        Op::BookmarkRemove { url } => t.remove_bookmark(&url)?,
+        Op::BookmarkMenu { x, y } => t.show_bookmarks_menu(x, y),
+        Op::BlocklistOpen => t.open_blocklist(),
+        // The blocklist page's ops: the whole list back, or a message for the page.
+        op @ (Op::BlocklistList
+        | Op::BlocklistAdd { .. }
+        | Op::BlocklistRemove { .. }
+        | Op::BlocklistSetEnabled { .. }) => return crate::blocklist_ops::run(blocklist(), &op),
     }
-    Ok(())
+    Ok("ok".into())
 }
 
 // ------------------------------------------------------------------ startup
@@ -335,6 +354,8 @@ pub fn run_main() -> i32 {
         eprintln!("{APP_NAME}: not starting a second instance (another one is using {root}).");
         return 0;
     }
+    // Bookmarks (`bookmarks.json`, read once, written atomically on every change).
+    crate::bookmark_store::init(dir.join("bookmarks.json"));
     // Ad engine: cache, else seed, then background refresh (never blocks startup).
     adblock_runtime::start(&dir);
     let _delegate = mac::setup_app_delegate();

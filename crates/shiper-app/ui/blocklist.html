@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Blocklist</title>
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/blocklist.css">
+<script type="module" src="js/blocklist.js"></script>
+</head>
+<body>
+<main class="page">
+  <header class="head">
+    <div class="head-text">
+      <h1>Blocklist</h1>
+      <p class="lead">Shiper refuses every request to these sites in every tab, subdomains included, before it leaves your Mac.</p>
+    </div>
+    <p id="count" class="count" aria-live="polite"></p>
+  </header>
+
+  <div id="locked" class="banner" role="alert" hidden>
+    <svg class="icon" aria-hidden="true"><use href="icons.svg#alert"></use></svg>
+    <p id="locked-text"></p>
+  </div>
+
+  <form id="add-form" class="add" novalidate>
+    <label for="pattern" class="label">Add a site</label>
+    <div class="add-row">
+      <input id="pattern" type="text" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="ads.example.com or a link" aria-describedby="pattern-error pattern-note">
+      <button id="add" class="btn" type="submit">Add to blocklist</button>
+    </div>
+    <p id="pattern-error" class="field-msg field-error" hidden><svg class="icon" aria-hidden="true"><use href="icons.svg#alert"></use></svg><span id="pattern-error-text"></span></p>
+    <p id="pattern-note" class="field-msg field-note" role="status" hidden><svg class="icon" aria-hidden="true"><use href="icons.svg#info"></use></svg><span id="pattern-note-text"></span></p>
+  </form>
+
+  <section class="entries" aria-labelledby="list-h">
+    <h2 id="list-h" class="visually-hidden">Blocked sites</h2>
+    <ul id="list" class="list" hidden></ul>
+    <div id="empty" class="empty" hidden>
+      <svg class="icon" aria-hidden="true"><use href="icons.svg#shield"></use></svg>
+      <p class="empty-title">Nothing blocked yet</p>
+      <p class="empty-text">Add a host such as ads.example.com. Its subdomains are blocked too.</p>
+    </div>
+  </section>
+</main>
+</body>
+</html>
