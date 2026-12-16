@@ -5,12 +5,14 @@
 //!   `RequestHandler` + `ResourceRequestHandler` in `handlers/request.rs` and return it
 //!   from [`tab_request_handler`] (called by `ShellClient::request_handler` for tabs).
 //!   Install the PAC preference from `app::on_context_initialized`. Popups to listed URLs:
-//!   filter in [`popup::open_as_tab`] with `shiper_core::popups::decide_open`.
+//!   pass the live blocklist patterns in [`popup::on_popup`] (already calls
+//!   `shiper_core::popups::decide_open` via [`popup_policy`], with an empty list for now).
 //! - Task 6 (permissions, fullscreen): add `permission_handler`, `keyboard_handler`
 //!   (Escape) and `DisplayHandler::on_fullscreen_mode_change` for `Kind::Tab` in
 //!   `crate::client`, delegating to new modules here.
 
 pub mod popup;
+pub mod popup_policy;
 
 use cef::RequestHandler;
 

@@ -171,13 +171,13 @@ wrap_life_span_handler! {
     impl LifeSpanHandler {
         fn on_before_popup(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             _frame: Option<&mut Frame>,
             _popup_id: i32,
             target_url: Option<&CefString>,
             _target_frame_name: Option<&CefString>,
             _target_disposition: WindowOpenDisposition,
-            _user_gesture: i32,
+            user_gesture: i32,
             _popup_features: Option<&PopupFeatures>,
             _window_info: Option<&mut WindowInfo>,
             _client: Option<&mut Option<Client>>,
@@ -185,9 +185,13 @@ wrap_life_span_handler! {
             _extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut i32>,
         ) -> i32 {
-            // Never create a native popup window (return 1 = cancel).
+            // Never create a native popup window (return 1 = cancel). Tabs: the popup
+            // policy (gesture required, rate limit, target check) may open a tab instead.
+            // Applies to sub-frames (ad iframes) too: the source is the whole browser.
             if self.kind == Kind::Tab {
-                handlers::popup::open_as_tab(text(target_url));
+                let (id, url) = (bid(&browser), text(target_url));
+                let _verdict = handlers::popup::on_popup(id, user_gesture != 0, url.clone());
+                crate::selftest_hook!(on_popup(id, user_gesture != 0, &url, _verdict));
             }
             1
         }
@@ -217,6 +221,9 @@ wrap_life_span_handler! {
                 router.on_before_close(browser.map(|b| b.clone()));
             }
             crate::selftest_hook!(on_browser_closed(id));
+            if self.kind == Kind::Tab {
+                handlers::popup::forget(id);
+            }
             tabs_task(move |t| t.forget_browser(id));
             window::on_browser_closed();
         }

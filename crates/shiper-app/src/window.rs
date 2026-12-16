@@ -307,7 +307,13 @@ pub fn request_quit() {
         None => quit_message_loop(),
     }
     // Safety net if a browser never reports closing.
-    later(5000, quit_message_loop);
+    later(5000, || {
+        let open = SHELL.with(|s| s.try_borrow().map(|s| s.open_browsers).unwrap_or(-1));
+        eprintln!(
+            "{APP_NAME}: shutdown safety net fired after 5 s with {open} browser(s) still open; quitting anyway."
+        );
+        quit_message_loop();
+    });
 }
 
 /// Shows and focuses the main window (second launch of the app).

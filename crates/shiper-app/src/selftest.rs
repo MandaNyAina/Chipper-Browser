@@ -20,6 +20,7 @@ struct Rec {
     load_ends: Vec<(String, i32, String, i32)>,
     scheme_requests: Vec<(String, i32)>,
     created: Vec<i32>,
+    popups: Vec<(i32, bool, String, String)>,
     closed: Vec<i32>,
     vars: serde_json::Map<String, Value>,
 }
@@ -98,6 +99,18 @@ pub fn on_main_frame_load_end(kind: Kind, browser_id: i32, url: &str, status: i3
     rec(|r| {
         r.load_ends
             .push((format!("{kind:?}"), browser_id, url.to_string(), status))
+    });
+}
+
+pub fn on_popup(
+    source: i32,
+    gesture: bool,
+    url: &str,
+    verdict: crate::handlers::popup_policy::Verdict,
+) {
+    rec(|r| {
+        r.popups
+            .push((source, gesture, url.to_string(), format!("{verdict:?}")))
     });
 }
 
@@ -384,22 +397,103 @@ pub fn start() {
         );
     });
 
+    // 4b. Popup abuse: a page calling window.open in a loop without a gesture opens
+    // nothing (one notice); 7 real clicks open exactly 5 tabs (cap 5 per 10 s).
+    let b4 = base.clone();
+    at(27000, move |t| {
+        set_var("count_before_loop", json!(t.snapshot().len()));
+        let l = t.new_tab(&format!("{b4}/popup-loop.html"));
+        set_var("l", json!(l));
+    });
+    js_at(
+        29500,
+        "document.title='NOTICE:'+document.getElementById('notice').textContent",
+    );
+    at(30000, |t| {
+        let l = var_u32("l");
+        let src = t.browser(l).map(|b| b.identifier()).unwrap_or(-2);
+        set_var("l_bid", json!(src));
+        let tabs = t.snapshot();
+        let before = var_u32("count_before_loop") as usize;
+        let no_gesture =
+            rec(|r| r.popups.iter().filter(|p| p.0 == src && !p.1).count()).unwrap_or(0);
+        // The page sets its title to LOOP:<attempts>:<times window.open returned null>.
+        let page = find(t, l);
+        let counts: Vec<u64> = page["title"]
+            .as_str()
+            .and_then(|x| x.strip_prefix("LOOP:"))
+            .map(|x| x.split(':').filter_map(|n| n.parse().ok()).collect())
+            .unwrap_or_default();
+        let attempted = counts.first().copied().unwrap_or(0);
+        let all_null = counts.len() == 2 && counts[0] == counts[1];
+        let notice = last_toolbar_title("NOTICE:");
+        // No-gesture opens are either stopped by Chromium's popup blocker before
+        // on_before_popup (no notice then), or denied by our policy (a notice is due).
+        let notice_ok = no_gesture == 0
+            || notice.as_deref() == Some("NOTICE:Pop-up blocked (it was not opened by a click).");
+        check(
+            "popup_loop_without_gesture_opens_nothing",
+            tabs.len() == before + 1 && attempted > 50 && all_null && notice_ok,
+            json!({
+                "tabs": tabs.len(), "expected": before + 1, "page_title": page["title"],
+                "attempts": attempted, "all_returned_null": all_null,
+                "reached_on_before_popup": no_gesture, "notice": notice,
+            }),
+        );
+        set_var("count_before_clicks", json!(tabs.len()));
+        // 7 real clicks, each a user gesture opening one popup.
+        if let Some(host) = t.browser(l).and_then(|x| x.host()) {
+            let e = MouseEvent {
+                x: 200,
+                y: 200,
+                modifiers: 0,
+            };
+            host.send_mouse_move_event(Some(&e), 0);
+            for _ in 0..7 {
+                host.send_mouse_click_event(Some(&e), MouseButtonType::LEFT, 0, 1);
+                host.send_mouse_click_event(Some(&e), MouseButtonType::LEFT, 1, 1);
+            }
+        }
+    });
+    at(34000, |t| {
+        let src = var("l_bid").as_i64().unwrap_or(-2) as i32;
+        let tabs = t.snapshot();
+        let before = var_u32("count_before_clicks") as usize;
+        let burst = tabs.iter().filter(|x| x.url.contains("burst=")).count();
+        let verdicts: Vec<String> = rec(|r| {
+            r.popups
+                .iter()
+                .filter(|p| p.0 == src && p.1)
+                .map(|p| p.3.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+        check(
+            "gesture_popups_capped_at_5_per_10s",
+            burst == 5
+                && tabs.len() == before + 5
+                && verdicts.len() == 7
+                && verdicts.iter().filter(|v| *v == "Allow").count() == 5,
+            json!({"burst_tabs": burst, "tabs": tabs.len(), "before": before, "gesture_verdicts": verdicts}),
+        );
+    });
+
     // 5. Focus trap (spike report section 2): open two tabs back to back, so the hidden
     // one finishes loading after the active one was shown; the active page must keep
     // the keyboard focus.
     let b3 = base.clone();
-    at(27000, move |t| {
+    at(35000, move |t| {
         let c = t.new_tab(&format!("{b3}/page1.html?focus=hidden"));
         let d = t.new_tab(&format!("{b3}/page2.html?focus=active"));
         set_var("c", json!(c));
         set_var("d", json!(d));
     });
-    at(30000, |t| {
+    at(38000, |t| {
         for k in ["c", "d"] {
             js_in_tab(t, var_u32(k), "document.title='F:'+document.hasFocus()");
         }
     });
-    at(31000, |t| {
+    at(39000, |t| {
         let (c, d) = (find(t, var_u32("c")), find(t, var_u32("d")));
         check(
             "active_tab_keeps_focus_when_hidden_tab_loads",
@@ -413,7 +507,7 @@ pub fn start() {
             t.close(id);
         }
     });
-    at(34000, |t| {
+    at(42000, |t| {
         let tabs = t.snapshot();
         let max_id = var_u32("max_id");
         let alive = rec(|r| r.created.len() as i64 - r.closed.len() as i64).unwrap_or(-1);
@@ -432,10 +526,10 @@ pub fn start() {
         );
     });
     js_at(
-        34200,
+        42200,
         "document.title='DOMTABS:'+document.querySelectorAll('#tabs .tab').length",
     );
-    later(34700, || {
+    later(42700, || {
         let t = last_toolbar_title("DOMTABS:");
         check(
             "toolbar_dom_after_close_all",
@@ -460,6 +554,7 @@ fn report() {
             "total": r.checks.len(),
             "checks": r.checks,
             "toolbar_titles": r.toolbar_titles,
+            "popup_requests": r.popups.len(),
         })
     });
     if let Some(out) = out {

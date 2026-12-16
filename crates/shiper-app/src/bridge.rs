@@ -346,18 +346,29 @@ mod tests {
     }
 
     #[test]
-    fn hostile_inputs_never_panic() {
-        let deep = "[".repeat(100_000);
-        for s in [
-            deep.as_str(),
-            "\u{0}",
-            r#"{"op":"tab.navigate","id":2,"input":"\ud800"}"#,
-            r#"{"op":"tab.navigate","id":18446744073709551616,"input":"x"}"#,
-            r#"{"op":"tab.navigate","id":-0,"input":"x"}"#,
-            r#"{"op":["tab.new"]}"#,
-        ] {
-            let _ = parse(s);
-        }
+    fn hostile_inputs_have_pinned_results() {
+        // 60 000 nested arrays fit under the size cap: serde_json's depth limit (128)
+        // rejects them without recursing deeply.
+        assert_eq!(err(&"[".repeat(60_000)), BridgeError::InvalidJson);
+        // 100 000 bytes: rejected before parsing.
+        assert_eq!(err(&"[".repeat(100_000)), BridgeError::MessageTooLarge);
+        assert_eq!(err("\u{0}"), BridgeError::InvalidJson);
+        // Lone surrogate escape: not valid UTF-16, serde_json refuses it.
+        assert_eq!(
+            err(r#"{"op":"tab.navigate","id":2,"input":"\ud800"}"#),
+            BridgeError::InvalidJson
+        );
+        // Beyond u64: parsed as a float, so not an integer id.
+        assert_eq!(
+            err(r#"{"op":"tab.navigate","id":18446744073709551616,"input":"x"}"#),
+            BridgeError::OutOfRange("id")
+        );
+        // `-0` is parsed as the float -0.0: rejected (ids are non-negative integers).
+        assert_eq!(
+            err(r#"{"op":"tab.navigate","id":-0,"input":"x"}"#),
+            BridgeError::OutOfRange("id")
+        );
+        assert_eq!(err(r#"{"op":["tab.new"]}"#), BridgeError::WrongType("op"));
     }
 
     #[test]

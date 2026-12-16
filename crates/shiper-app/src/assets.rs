@@ -3,7 +3,9 @@
 //! Pure module (no CEF types). `scheme.rs` turns a lookup into a CEF response.
 
 /// Content-Security-Policy sent with every `shiper://` response.
-pub const CSP: &str = "default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self'; connect-src 'none'";
+/// Stricter than the spec string: also forbids framing (clickjacking), `<base>` and form
+/// submissions.
+pub const CSP: &str = "default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self'; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 /// An embedded file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,8 +148,12 @@ mod tests {
 
     #[test]
     fn csp_is_strict() {
-        assert!(CSP.starts_with("default-src 'none'"));
-        assert!(CSP.contains("connect-src 'none'"));
+        assert_eq!(
+            CSP,
+            "default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; \
+             img-src 'self'; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'; \
+             form-action 'none'"
+        );
         assert!(!CSP.contains("unsafe"));
     }
 }

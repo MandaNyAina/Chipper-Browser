@@ -95,8 +95,9 @@ impl TabManager {
             None => self.content.remove_child_view(Some(&mut View::from(&view))),
         }
         if self.list.is_empty() {
+            // On failure new_tab only posts a notice: the broadcast below still runs so
+            // the UI never keeps showing the closed tab.
             self.new_tab("about:blank");
-            return; // new_tab broadcast
         }
         if let Some(active) = self.list.active_id() {
             self.show_only(active);
