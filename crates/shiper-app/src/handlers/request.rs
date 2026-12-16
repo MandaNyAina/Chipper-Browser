@@ -1,0 +1,294 @@
+//! Network blocking for tab browsers (the toolbar keeps `client::ToolbarRequest`, which
+//! has no resource handler: our own UI and `shiper://` bypass the blocker).
+//!
+//! - `RequestHandler::on_before_browse` (UI thread): every navigation of a tab (main
+//!   frame or sub-frame, including redirects, `location=`, link clicks) is cancelled if
+//!   it targets the user's list, or any `shiper://` URL. A cancelled main-frame
+//!   navigation goes to `TabManager::on_navigation_blocked` (closes a tab that never
+//!   loaded anything, else shows a notice and restores the real URL).
+//! - `RequestHandler::on_open_urlfrom_tab` (middle / Cmd+click): treated like a popup.
+//! - `ResourceRequestHandler::on_before_resource_load` (IO thread): every http(s)
+//!   request (page, sub-frames, workers, redirects) goes through
+//!   `BlocklistService::should_block` (user's list first, then the ad engine; never a
+//!   panic). `shiper://` requests from tabs are cancelled too. ws/wss never reach this
+//!   handler: see `crate::proxy` (PAC).
+//!
+//! Source URL given to the ad engine (for `$third-party` rules): the request initiator
+//! origin CEF passes to `GetResourceRequestHandler` (the document that made the
+//! request), else the URL of the frame the request belongs to, else the browser's main
+//! frame URL. `Request::referrer_url()` is never used: Referrer-Policy may strip it, and
+//! an empty source would make every tracker look first-party.
+
+use super::popup;
+use crate::adblock_runtime;
+use crate::blocklist_service::service;
+use crate::window::tabs_task;
+use cef::*;
+
+/// Verdict for a tab navigation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavDecision {
+    Allow,
+    /// `shiper://...` (our own pages) from a tab.
+    DenyInternal,
+    /// The URL is in the user's list.
+    DenyListed,
+}
+
+/// True for `shiper:` URLs (scheme compared without case).
+pub fn is_internal_url(url: &str) -> bool {
+    url.get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("shiper:"))
+}
+
+/// Decides a tab navigation to `url`. Tabs may never navigate to `shiper://`: links,
+/// redirects, `window.open` and `location=` are web-initiated, and typed input is checked
+/// by `TabManager::navigate` with the same function.
+///
+/// TODO(Task 7): `shiper://blocklist` typed in the address bar (bridge op `tab.navigate`)
+/// is the one future exception; it must be allowed only for that op, by
+/// `TabManager::navigate`, never here (web-initiated navigations stay denied).
+pub fn navigation_decision(url: &str, is_listed: impl Fn(&str) -> bool) -> NavDecision {
+    if is_internal_url(url) {
+        NavDecision::DenyInternal
+    } else if is_listed(url) {
+        NavDecision::DenyListed
+    } else {
+        NavDecision::Allow
+    }
+}
+
+/// Maps a CEF `cef_resource_type_t` value to the name `AdEngine::check` understands.
+pub fn resource_type_name(raw: u32) -> &'static str {
+    // Values of cef_resource_type_t (CEF 158), checked against the crate in the tests.
+    match raw {
+        0 | 19 => "main_frame", // MAIN_FRAME, NAVIGATION_PRELOAD_MAIN_FRAME
+        1 | 20 => "sub_frame",  // SUB_FRAME, NAVIGATION_PRELOAD_SUB_FRAME
+        2 => "stylesheet",
+        3 | 9 | 10 | 15 => "script", // SCRIPT, WORKER, SHARED_WORKER, SERVICE_WORKER
+        4 | 12 => "image",           // IMAGE, FAVICON
+        5 => "font",
+        7 | 17 => "object", // OBJECT, PLUGIN_RESOURCE
+        8 => "media",
+        13 => "xhr", // XHR (fetch included)
+        14 => "ping",
+        _ => "other", // SUB_RESOURCE, PREFETCH, CSP_REPORT, unknown
+    }
+}
+
+/// The source URL for the ad engine (see the module doc): the first of `initiator`,
+/// `frame_url`, `main_frame_url` that is an http(s) URL with a host; else empty (the
+/// engine then treats the request as first-party).
+pub fn source_url(initiator: &str, frame_url: &str, main_frame_url: &str) -> String {
+    [initiator, frame_url, main_frame_url]
+        .into_iter()
+        .find(|u| {
+            url::Url::parse(u)
+                .is_ok_and(|p| matches!(p.scheme(), "http" | "https") && p.host_str().is_some())
+        })
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn string(s: &CefStringUserfree) -> String {
+    CefString::from(s).to_string()
+}
+
+fn bid(browser: &Option<&mut Browser>) -> i32 {
+    browser.as_ref().map(|b| b.identifier()).unwrap_or(-1)
+}
+
+wrap_request_handler! {
+    pub struct TabRequest;
+
+    impl RequestHandler {
+        fn on_before_browse(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _user_gesture: i32,
+            _is_redirect: i32,
+        ) -> i32 {
+            let url = request.map(|r| string(&r.url())).unwrap_or_default();
+            let main = frame.map(|f| f.is_main() == 1).unwrap_or(false);
+            let id = bid(&browser);
+            let d = navigation_decision(&url, |u| service().is_listed(u));
+            crate::selftest_hook!(on_tab_navigation(id, &url, main, _is_redirect != 0, d));
+            if d == NavDecision::Allow {
+                return 0;
+            }
+            if main {
+                tabs_task(move |t| t.on_navigation_blocked(id, url, d));
+            }
+            1
+        }
+
+        fn on_open_urlfrom_tab(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            target_url: Option<&CefString>,
+            target_disposition: WindowOpenDisposition,
+            user_gesture: i32,
+        ) -> i32 {
+            let new_window = [
+                WindowOpenDisposition::NEW_FOREGROUND_TAB,
+                WindowOpenDisposition::NEW_BACKGROUND_TAB,
+                WindowOpenDisposition::NEW_WINDOW,
+                WindowOpenDisposition::NEW_POPUP,
+                WindowOpenDisposition::OFF_THE_RECORD,
+            ]
+            .contains(&target_disposition);
+            if !new_window {
+                return 0; // navigate in place (on_before_browse still applies)
+            }
+            let url = target_url.map(|s| s.to_string()).unwrap_or_default();
+            let _verdict = popup::on_popup(bid(&browser), user_gesture != 0, url.clone());
+            crate::selftest_hook!(on_popup(bid(&browser), user_gesture != 0, &url, _verdict));
+            1
+        }
+
+        fn resource_request_handler(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _is_navigation: i32,
+            _is_download: i32,
+            request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut i32>,
+        ) -> Option<ResourceRequestHandler> {
+            // IO thread. Frame and Browser getters may be called on any browser-process
+            // thread.
+            let initiator = request_initiator.map(|s| s.to_string()).unwrap_or_default();
+            let frame_url = frame.map(|f| string(&f.url())).unwrap_or_default();
+            let main_url = browser
+                .and_then(|b| b.main_frame())
+                .map(|f| string(&f.url()))
+                .unwrap_or_default();
+            Some(BlockingResource::new(source_url(&initiator, &frame_url, &main_url)))
+        }
+    }
+}
+
+wrap_resource_request_handler! {
+    struct BlockingResource { source: String }
+
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _callback: Option<&mut Callback>,
+        ) -> ReturnValue {
+            // IO thread: only thread-safe shared state (RwLock'd list, Arc'd engine).
+            let Some(r) = request else { return ReturnValue::CONTINUE };
+            let url = string(&r.url());
+            let rtype = resource_type_name(r.resource_type().get_raw());
+            let block = is_internal_url(&url) || {
+                let ads = adblock_runtime::current();
+                service().should_block(ads.as_deref(), &url, &self.source, rtype)
+            };
+            crate::selftest_hook!(on_resource(&url, &self.source, rtype, block));
+            if block { ReturnValue::CANCEL } else { ReturnValue::CONTINUE }
+        }
+    }
+}
+
+/// Request handler for tab browsers.
+pub fn tab_request_handler() -> RequestHandler {
+    TabRequest::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn internal_urls() {
+        assert!(is_internal_url("shiper://ui/index.html"));
+        assert!(is_internal_url("SHIPER://blocklist"));
+        assert!(is_internal_url("shiper:foo"));
+        assert!(!is_internal_url("https://shiper.example/"));
+        assert!(!is_internal_url("shipe"));
+        assert!(!is_internal_url(""));
+        assert!(!is_internal_url("é€shiper://x")); // multi-byte prefix: no panic
+    }
+
+    #[test]
+    fn navigation_decisions() {
+        let listed = |u: &str| u.contains("ads.test.example");
+        assert_eq!(
+            navigation_decision("http://site.example/", listed),
+            NavDecision::Allow
+        );
+        assert_eq!(
+            navigation_decision("about:blank", listed),
+            NavDecision::Allow
+        );
+        assert_eq!(
+            navigation_decision("http://ads.test.example/x", listed),
+            NavDecision::DenyListed
+        );
+        assert_eq!(
+            navigation_decision("shiper://ui/index.html", listed),
+            NavDecision::DenyInternal
+        );
+        assert_eq!(
+            navigation_decision("shiper://blocklist", |_| false),
+            NavDecision::DenyInternal
+        );
+    }
+
+    #[test]
+    fn resource_types_match_cef_and_adblock_names() {
+        let cases = [
+            (ResourceType::MAIN_FRAME, "main_frame"),
+            (ResourceType::SUB_FRAME, "sub_frame"),
+            (ResourceType::STYLESHEET, "stylesheet"),
+            (ResourceType::SCRIPT, "script"),
+            (ResourceType::IMAGE, "image"),
+            (ResourceType::FONT_RESOURCE, "font"),
+            (ResourceType::SUB_RESOURCE, "other"),
+            (ResourceType::OBJECT, "object"),
+            (ResourceType::MEDIA, "media"),
+            (ResourceType::WORKER, "script"),
+            (ResourceType::SHARED_WORKER, "script"),
+            (ResourceType::PREFETCH, "other"),
+            (ResourceType::FAVICON, "image"),
+            (ResourceType::XHR, "xhr"),
+            (ResourceType::PING, "ping"),
+            (ResourceType::SERVICE_WORKER, "script"),
+            (ResourceType::CSP_REPORT, "other"),
+            (ResourceType::PLUGIN_RESOURCE, "object"),
+            (ResourceType::NAVIGATION_PRELOAD_MAIN_FRAME, "main_frame"),
+            (ResourceType::NAVIGATION_PRELOAD_SUB_FRAME, "sub_frame"),
+        ];
+        for (t, name) in cases {
+            assert_eq!(resource_type_name(t.get_raw()), name, "raw {}", t.get_raw());
+        }
+        assert_eq!(resource_type_name(18), "other");
+        assert_eq!(resource_type_name(999), "other");
+    }
+
+    #[test]
+    fn source_prefers_initiator_then_frame_then_main() {
+        let (i, f, m) = (
+            "https://a.example",
+            "https://b.example/f",
+            "https://c.example/",
+        );
+        assert_eq!(source_url(i, f, m), i);
+        assert_eq!(source_url("", f, m), f);
+        assert_eq!(source_url("null", f, m), f); // opaque origin
+        assert_eq!(source_url("", "about:srcdoc", m), m);
+        assert_eq!(source_url("", "about:blank", "about:blank"), "");
+        assert_eq!(source_url("shiper://ui", "", ""), "");
+        assert_eq!(
+            source_url("", "", "http://c.example:8080/p"),
+            "http://c.example:8080/p"
+        );
+    }
+}

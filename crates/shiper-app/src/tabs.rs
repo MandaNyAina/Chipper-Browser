@@ -4,11 +4,14 @@
 //! Lives in [`crate::window::Shell`] and is only used on the UI thread, from posted
 //! tasks ([`crate::window::tabs_task`]).
 
+use crate::blocklist_service::service;
 use crate::bridge::{self, TabId};
+use crate::handlers::request::{NavDecision, navigation_decision};
 use crate::tabstate::TabList;
 use crate::window::{APP_NAME, ShellBrowserViewDelegate};
 use cef::*;
 use shiper_core::address::resolve_input;
+use shiper_core::popups::should_close_tab;
 use std::cell::RefCell;
 use std::collections::HashSet;
 
@@ -31,6 +34,22 @@ pub struct TabManager {
     list: TabList<BrowserView>,
     /// Views of closed tabs whose browser has not finished closing yet.
     closing: Vec<BrowserView>,
+    /// Tabs whose main frame finished loading at least once.
+    loaded: HashSet<TabId>,
+}
+
+/// The notice shown when a navigation to `url` is refused.
+pub fn blocked_notice(url: &str, decision: NavDecision) -> String {
+    match decision {
+        NavDecision::DenyInternal => "Internal shiper:// pages cannot be opened in a tab.".into(),
+        _ => {
+            let host = url::Url::parse(url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+                .unwrap_or_else(|| "This address".into());
+            format!("Blocked: {host} is in your blocklist.")
+        }
+    }
 }
 
 fn browser_id(view: &BrowserView) -> Option<i32> {
@@ -46,13 +65,20 @@ impl TabManager {
             client,
             list: TabList::new(),
             closing: Vec::new(),
+            loaded: HashSet::new(),
         }
     }
 
-    /// Opens a tab on `url` (passed through `resolve_input`, so only http(s),
-    /// about:blank and shiper: can load) and activates it.
+    /// Opens a tab on `url` (passed through `resolve_input`) and activates it. A URL on
+    /// the user's list or a `shiper://` URL opens nothing (notice): returns 0, never a
+    /// real id.
     pub fn new_tab(&mut self, url: &str) -> TabId {
         let url = resolve_input(url);
+        let d = navigation_decision(&url, |u| service().is_listed(u));
+        if d != NavDecision::Allow {
+            self.notice(&blocked_notice(&url, d));
+            return 0;
+        }
         let mut client = self.client.clone();
         let mut delegate = ShellBrowserViewDelegate::new(0);
         let view = browser_view_create(
@@ -79,6 +105,7 @@ impl TabManager {
         let Some(entry) = self.list.remove(id) else {
             return;
         };
+        self.loaded.remove(&id);
         let view = entry.view;
         view.set_visible(0);
         match view.browser() {
@@ -142,8 +169,20 @@ impl TabManager {
         }
     }
 
+    /// Loads typed input in a tab. A listed or `shiper://` address is not loaded: a
+    /// notice is shown and the address bar gets the tab's real URL back.
     pub fn navigate(&mut self, id: TabId, input: &str) {
         let url = resolve_input(input);
+        if !self.contains(id) {
+            return;
+        }
+        // TODO(Task 7): allow exactly `shiper://blocklist` here (typed input only).
+        let d = navigation_decision(&url, |u| service().is_listed(u));
+        if d != NavDecision::Allow {
+            self.notice(&blocked_notice(&url, d));
+            self.restore_url(id);
+            return;
+        }
         let Some(t) = self.list.get_mut(id) else {
             return;
         };
@@ -225,6 +264,12 @@ impl TabManager {
         let Some(id) = self.id_for_browser(browser_id) else {
             return;
         };
+        // A tab that landed on a listed URL anyway (e.g. the list changed) closes.
+        if should_close_tab(&url, &service().snapshot()) {
+            self.notice(&blocked_notice(&url, NavDecision::DenyListed));
+            self.close(id);
+            return;
+        }
         if let Some(t) = self.list.get_mut(id) {
             t.url = url;
         }
@@ -249,6 +294,7 @@ impl TabManager {
         let Some(id) = self.id_for_browser(browser_id) else {
             return;
         };
+        self.loaded.insert(id);
         let Some(active) = self.list.active_id() else {
             return;
         };
@@ -269,6 +315,49 @@ impl TabManager {
         } else {
             self.focus_view(active);
         }
+    }
+
+    /// A main-frame navigation was cancelled by `handlers::request` (listed URL or
+    /// `shiper://`). A tab that never loaded anything (e.g. a popup tab whose first
+    /// navigation redirected to a listed URL) is closed; otherwise a notice is shown
+    /// and the address bar gets the real URL back.
+    pub fn on_navigation_blocked(&mut self, browser_id: i32, url: String, d: NavDecision) {
+        let Some(id) = self.id_for_browser(browser_id) else {
+            return;
+        };
+        self.notice(&blocked_notice(&url, d));
+        if !self.loaded.contains(&id) {
+            self.close(id);
+        } else {
+            self.restore_url(id);
+        }
+    }
+
+    /// Closes every tab showing a URL of `patterns` (after a blocklist change).
+    pub fn close_listed_tabs(&mut self, patterns: &[String]) {
+        let ids: Vec<TabId> = self
+            .list
+            .iter()
+            .filter(|t| should_close_tab(&t.url, patterns))
+            .map(|t| t.id)
+            .collect();
+        for id in ids {
+            self.close(id);
+        }
+    }
+
+    /// Sets the tab's URL back to what its main frame really shows and broadcasts.
+    fn restore_url(&mut self, id: TabId) {
+        let real = self
+            .browser(id)
+            .and_then(|b| b.main_frame())
+            .map(|f| CefString::from(&f.url()).to_string());
+        if let (Some(real), Some(t)) = (real, self.list.get_mut(id))
+            && !real.is_empty()
+        {
+            t.url = real;
+        }
+        self.broadcast();
     }
 
     fn focus_view(&self, id: TabId) {

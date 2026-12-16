@@ -15,13 +15,16 @@ thread_local! {
 
 /// Handles a popup request from tab browser `source` (UI thread). Returns the verdict.
 pub fn on_popup(source: i32, user_gesture: bool, target_url: String) -> Verdict {
-    // Task 5: pass the live blocklist patterns here. The blocklist is not loaded in the
-    // app yet, so the placeholder is an empty list (decide_open still denies every
-    // non-http(s) target other than about:blank).
-    let blocklist: &[String] = &[];
+    // The live user's list: a listed target never opens (silently).
+    let blocklist = crate::blocklist_service::service().snapshot();
     let verdict = POLICY.with(|p| {
-        p.borrow_mut()
-            .decide(source, user_gesture, &target_url, blocklist, Instant::now())
+        p.borrow_mut().decide(
+            source,
+            user_gesture,
+            &target_url,
+            &blocklist,
+            Instant::now(),
+        )
     });
     match verdict {
         Verdict::Allow => tabs_task(move |t| {

@@ -3,8 +3,10 @@
 //! - Toolbar client: wired to the MessageRouter (the UI bridge), refuses to navigate
 //!   anywhere but `shiper://ui/`.
 //! - Tab client: tracks title / URL / loading state for the `TabManager`; never forwards
-//!   process messages, so page content has no access to the bridge. Network blocking,
-//!   permissions and fullscreen (Tasks 5-6) plug in via [`crate::handlers`].
+//!   process messages, so page content has no access to the bridge. Network blocking
+//!   (`handlers::request`, tabs only: the toolbar and `shiper://` bypass it) and
+//!   permissions (`handlers::permission`, both kinds, deny by default) plug in via
+//!   [`crate::handlers`]; fullscreen (Task 6) too.
 
 use crate::assets::UI_URL_PREFIX;
 use crate::handlers;
@@ -67,9 +69,12 @@ wrap_client! {
         fn request_handler(&self) -> Option<RequestHandler> {
             match self.kind {
                 Kind::Toolbar => Some(ToolbarRequest::new(self.router.clone())),
-                // Task 5: return the blocking RequestHandler from crate::handlers here.
                 Kind::Tab => handlers::tab_request_handler(),
             }
+        }
+
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            Some(handlers::permission::handler(self.kind))
         }
 
         fn on_process_message_received(

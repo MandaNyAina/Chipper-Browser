@@ -1,9 +1,10 @@
 //! Browser-process `App`, startup sequence and the bridge query handler.
 
+use crate::blocklist_service::service as blocklist;
 use crate::bridge::{self, Op};
 use crate::client::bridge_allowed;
 use crate::window::{self, APP_NAME, shell_task};
-use crate::{mac, scheme};
+use crate::{adblock_runtime, mac, proxy, scheme};
 use cef::wrapper::message_router::{
     BrowserSideCallback, BrowserSideHandler, BrowserSideRouter, MessageRouterBrowserSide,
     MessageRouterConfig,
@@ -21,6 +22,8 @@ wrap_app! {
                 // Unsigned app: avoid the "Chromium Safe Storage" keychain prompt. Cookies are
                 // therefore not encrypted with a keychain key (documented decision).
                 cl.append_switch(Some(&CefString::from("use-mock-keychain")));
+                #[cfg(debug_assertions)]
+                selftest_switches(cl);
             }
         }
 
@@ -42,6 +45,10 @@ wrap_browser_process_handler! {
             if !scheme::register_handler_factory() {
                 eprintln!("{APP_NAME}: could not register the shiper:// scheme handler");
             }
+            // ws/wss blocking: the PAC must be in place before the first page loads,
+            // then follow every change of the user's list.
+            proxy::apply(&blocklist().snapshot());
+            blocklist().on_change(on_blocklist_changed);
             let router = BrowserSideRouter::new(MessageRouterConfig::default());
             router.add_handler(Arc::new(BridgeHandler), false);
             window::create(router);
@@ -53,6 +60,34 @@ wrap_browser_process_handler! {
             window::activate_window();
             1
         }
+    }
+}
+
+/// Listener of `BlocklistService::on_change` (UI thread: edits come from the bridge):
+/// re-applies the PAC and closes tabs that now show a listed URL.
+fn on_blocklist_changed(patterns: &[String]) {
+    if currently_on(ThreadId::UI) != 1 {
+        eprintln!("{APP_NAME}: blocklist changed off the UI thread; PAC not updated");
+        return;
+    }
+    proxy::apply(patterns);
+    let patterns = patterns.to_vec();
+    crate::window::tabs_task(move |t| t.close_listed_tabs(&patterns));
+}
+
+/// Debug builds, selftest only: `SHIPER_SELFTEST_HOST_RULES` becomes Chromium's
+/// `--host-resolver-rules` (maps test host names such as `ads.test.example` to the
+/// local bench server). Never compiled into release builds.
+#[cfg(debug_assertions)]
+fn selftest_switches(cl: &mut CommandLine) {
+    if std::env::var_os("SHIPER_SELFTEST").is_none() {
+        return;
+    }
+    if let Ok(rules) = std::env::var("SHIPER_SELFTEST_HOST_RULES") {
+        cl.append_switch_with_value(
+            Some(&CefString::from("host-resolver-rules")),
+            Some(&CefString::from(rules.as_str())),
+        );
     }
 }
 
@@ -192,6 +227,14 @@ pub fn run_main() -> i32 {
         eprintln!("{APP_NAME}: cannot create {}: {e}", dir.display());
         return 1;
     }
+    // The user's list is active before the first request (ad engine or not).
+    let list_path = dir.join("blocklist.txt");
+    if let Err(e) = blocklist().load_from(list_path.clone()) {
+        eprintln!(
+            "{APP_NAME}: cannot read {} ({e}); the blocklist is empty and locked for this session",
+            list_path.display()
+        );
+    }
     let root = dir.to_string_lossy().to_string();
     let cache = dir.join("Profile").to_string_lossy().to_string();
     let settings = Settings {
@@ -214,6 +257,8 @@ pub fn run_main() -> i32 {
         eprintln!("{APP_NAME}: not starting a second instance (another one is using {root}).");
         return 0;
     }
+    // Ad engine: cache, else seed, then background refresh (never blocks startup).
+    adblock_runtime::start(&dir);
     let _delegate = mac::setup_app_delegate();
     run_message_loop();
     shutdown();

@@ -3,6 +3,8 @@
 //! the base URL of a local test server serving `page1.html`, `page2.html`,
 //! `noquery.html` and `popup.html`. Drives the real `TabManager`, the real toolbar bridge
 //! and page browsers, then prints one `SELFTEST_REPORT {json}` line and quits.
+//! Task 5 adds [`task5`] (blocking, popups, permissions), run after the shell steps; it
+//! needs the bench server and `SHIPER_SELFTEST_HOST_RULES` (see that module).
 
 use crate::client::Kind;
 use crate::tabs::TabManager;
@@ -10,6 +12,8 @@ use crate::window::{self, later, shell_task, tabs_task};
 use cef::*;
 use serde_json::{Value, json};
 use std::sync::{Mutex, OnceLock};
+
+mod task5;
 
 static BASE: OnceLock<Option<String>> = OnceLock::new();
 
@@ -23,6 +27,13 @@ struct Rec {
     popups: Vec<(i32, bool, String, String)>,
     closed: Vec<i32>,
     vars: serde_json::Map<String, Value>,
+    pac: Vec<(Vec<String>, bool)>,
+    /// (handler, kind, origin, mask, allowed)
+    permissions: Vec<(String, String, String, u32, bool)>,
+    /// (browser, url, main frame, redirect, decision)
+    navigations: Vec<(i32, String, bool, bool, String)>,
+    /// (url, source, type, blocked)
+    resources: Vec<(String, String, String, bool)>,
 }
 
 static REC: Mutex<Option<Rec>> = Mutex::new(None);
@@ -111,6 +122,58 @@ pub fn on_popup(
     rec(|r| {
         r.popups
             .push((source, gesture, url.to_string(), format!("{verdict:?}")))
+    });
+}
+
+pub fn on_pac_applied(hosts: &[String], ok: bool) {
+    log(format!("PAC applied ok={ok} hosts={hosts:?}"));
+    rec(|r| r.pac.push((hosts.to_vec(), ok)));
+}
+
+pub fn on_permission(handler: &str, kind: Kind, origin: &str, mask: u32, allowed: bool) {
+    log(format!(
+        "permission {handler} {kind:?} {origin} mask={mask:#x} allowed={allowed}"
+    ));
+    rec(|r| {
+        r.permissions.push((
+            handler.to_string(),
+            format!("{kind:?}"),
+            origin.to_string(),
+            mask,
+            allowed,
+        ))
+    });
+}
+
+pub fn on_tab_navigation(
+    browser: i32,
+    url: &str,
+    main: bool,
+    redirect: bool,
+    d: crate::handlers::request::NavDecision,
+) {
+    if d != crate::handlers::request::NavDecision::Allow {
+        log(format!(
+            "navigation cancelled b{browser} main={main} redirect={redirect} {d:?} {url}"
+        ));
+    }
+    rec(|r| {
+        r.navigations
+            .push((browser, url.to_string(), main, redirect, format!("{d:?}")))
+    });
+}
+
+pub fn on_resource(url: &str, source: &str, rtype: &str, blocked: bool) {
+    if blocked {
+        log(format!("blocked {rtype} {url} (source {source})"));
+    }
+    rec(|r| {
+        r.resources.push((
+            url.to_string(),
+            source.to_string(),
+            rtype.to_string(),
+            blocked,
+        ))
     });
 }
 
@@ -310,46 +373,54 @@ pub fn start() {
         );
         if let Some(b) = b {
             set_var("b", json!(b.id));
-            // A tab showing the UI page itself: the renderer injects cefQuery (main
-            // frame is shiper://ui/) but the browser process must refuse it.
+            set_var("b_url", json!(b.url));
+            // Task 5 ruling: a tab may never show a shiper:// page. Typed input is
+            // refused by TabManager::navigate (notice + real URL restored).
             t.navigate(b.id, "shiper://ui/index.html");
         }
         set_var("count_before_ui_in_tab", json!(tabs.len()));
     });
-    at(16000, |t| {
-        let b = var_u32("b");
-        js_in_tab(
-            t,
-            b,
-            "document.title='ATTEMPT:'+typeof window.cefQuery; if (window.cefQuery) window.cefQuery(\
-             {request:'{\"op\":\"tab.new\"}',onSuccess:()=>document.title='LEAK',\
-             onFailure:(c,m)=>document.title='DENIED:'+m});",
-        );
-    });
-    at(18500, |t| {
+    js_at(
+        15000,
+        "document.title='NOTICE:'+document.getElementById('notice').textContent",
+    );
+    at(15500, |t| {
         let b = var_u32("b");
         let tab = find(t, b);
+        let notice = last_toolbar_title("NOTICE:");
         let before = var_u32("count_before_ui_in_tab") as usize;
         check(
-            "ui_page_in_tab_cannot_use_bridge",
-            t.snapshot().len() == before && tab["title"] != "LEAK",
-            json!({"tab": tab, "tabs": t.snapshot().len(), "before": before}),
+            "typed_shiper_url_refused_in_tab",
+            tab["url"] == var("b_url")
+                && t.snapshot().len() == before
+                && notice.as_deref()
+                    == Some("NOTICE:Internal shiper:// pages cannot be opened in a tab."),
+            json!({"tab": tab, "notice": notice}),
         );
-        t.navigate(b, "shiper://ui/nope");
+        // Web-initiated navigation (location=) to the UI page: cancelled in
+        // on_before_browse.
+        js_in_tab(t, b, "location.href='shiper://ui/index.html';");
     });
-    at(20500, |t| {
+    at(18000, |t| {
         let b = var_u32("b");
+        let tab = find(t, b);
         let browser_id = t.browser(b).map(|x| x.identifier()).unwrap_or(-2);
-        let got = rec(|r| {
-            r.load_ends
-                .iter()
-                .any(|(_, id, u, s)| *id == browser_id && u == "shiper://ui/nope" && *s == 404)
-                && r.scheme_requests
+        let (cancelled, loaded) = rec(|r| {
+            (
+                r.navigations.iter().any(|n| {
+                    n.0 == browser_id && n.1 == "shiper://ui/index.html" && n.4 == "DenyInternal"
+                }),
+                r.load_ends
                     .iter()
-                    .any(|(u, s)| u == "shiper://ui/nope" && *s == 404)
+                    .any(|(_, id, u, _)| *id == browser_id && u.starts_with("shiper:")),
+            )
         })
-        .unwrap_or(false);
-        check("unknown_shiper_path_is_404", got, find(t, b));
+        .unwrap_or((false, true));
+        check(
+            "web_initiated_shiper_navigation_cancelled",
+            cancelled && !loaded && tab["url"] == var("b_url"),
+            json!({"tab": tab, "on_before_browse_cancelled": cancelled, "shiper_load_end": loaded}),
+        );
     });
 
     // 4. window.open (on load and on a real click) -> new tab, never a native window.
@@ -529,23 +600,23 @@ pub fn start() {
         42200,
         "document.title='DOMTABS:'+document.querySelectorAll('#tabs .tab').length",
     );
-    later(42700, || {
+    let base_for_task5 = base.clone();
+    later(42700, move || {
         let t = last_toolbar_title("DOMTABS:");
         check(
             "toolbar_dom_after_close_all",
             t.as_deref() == Some("DOMTABS:1"),
             json!(t),
         );
-        report();
-        window::request_quit();
+        task5::start(&base_for_task5);
     });
 }
 
-fn js_at(ms: i64, code: &'static str) {
+pub(crate) fn js_at(ms: i64, code: &'static str) {
     later(ms, move || js_in_toolbar(code));
 }
 
-fn report() {
+pub(crate) fn report() {
     let out = rec(|r| {
         let all = r.checks.iter().all(|c| c["pass"] == true);
         json!({
