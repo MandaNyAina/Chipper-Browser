@@ -1,4 +1,10 @@
 //! Core logic for Shiper Browser. Pure Rust: no CEF or UI dependency.
 
+pub mod address;
 pub mod blocklist;
+pub mod bookmarks;
 pub mod fsutil;
+pub mod fullscreen;
+pub mod pac;
+pub mod permissions;
+pub mod popups;
