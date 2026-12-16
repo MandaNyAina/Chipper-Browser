@@ -15,6 +15,10 @@ contextBridge.exposeInMainWorld('shiper', {
   goBack: (id: number) => ipcRenderer.send('tab:back', id),
   goForward: (id: number) => ipcRenderer.send('tab:forward', id),
   reload: (id: number) => ipcRenderer.send('tab:reload', id),
+  openBlocklist: () => ipcRenderer.send('tab:open-blocklist'),
+  listBookmarks: (): Promise<Array<{ title: string; url: string }>> => ipcRenderer.invoke('bookmarks:list'),
+  showBookmarksMenu: () => ipcRenderer.send('bookmarks:menu'),
+  toggleBookmark: (): Promise<boolean> => ipcRenderer.invoke('bookmarks:toggle-active'),
   toggleOsFullscreen: () => ipcRenderer.send('window:toggle-os-fullscreen'),
   onTabs: (cb: (tabs: TabInfo[]) => void) => {
     ipcRenderer.on('tabs', (_e, tabs: TabInfo[]) => cb(tabs));

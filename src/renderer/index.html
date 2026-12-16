@@ -14,6 +14,7 @@
   #bar { display: flex; gap: 4px; height: 42px; align-items: center; padding: 0 8px; background: #fff; box-sizing: border-box; }
   #bar button { border: 0; background: transparent; font-size: 16px; cursor: pointer; width: 28px; height: 28px; border-radius: 14px; }
   #bar button:hover { background: #eee; }
+  #bar #bookmarks { width: auto; padding: 0 10px; font-size: 12px; }
   #address { flex: 1; height: 28px; border: 0; border-radius: 14px; background: #eef0f2; padding: 0 12px; font-size: 13px; outline: none; }
 </style>
 </head>
@@ -24,6 +25,9 @@
   <button id="forward">&rarr;</button>
   <button id="reload">&#8635;</button>
   <input id="address" type="text" spellcheck="false" placeholder="Rechercher ou saisir une adresse">
+  <button id="star" title="Ajouter aux favoris">&#9734;</button>
+  <button id="bookmarks" title="Favoris">Favoris</button>
+  <button id="blocklist" title="Liste de blocage">&#128683;</button>
   <button id="fullscreen" title="Plein écran (F11)">&#x26F6;</button>
 </div>
 <script src="chrome.js"></script>

@@ -1,7 +1,9 @@
 import { BrowserWindow, WebContentsView } from 'electron';
+import * as path from 'path';
 import { resolveInput } from './address';
 import type { Blocklist } from './blocklist';
 import { shouldRevertOsFullscreen } from './fullscreen';
+import { isInternalUrl } from './internal';
 import { contentBounds } from './layout';
 import { decideOpen, shouldCloseTab } from './popups';
 
@@ -113,8 +115,11 @@ export class TabManager {
   }
 
   newTab(url = 'about:blank'): number {
+    // Only shiper:// internal pages get the page preload; ordinary tabs never do.
+    const internal = isInternalUrl(url);
     const view = new WebContentsView({
       webPreferences: {
+        ...(internal ? { preload: path.join(__dirname, 'preload-pages.js') } : {}),
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
@@ -161,7 +166,16 @@ export class TabManager {
 
   navigate(id: number, input: string): void {
     const tab = this.get(id);
-    if (tab) this.load(tab, resolveInput(input));
+    if (!tab) return;
+    const url = resolveInput(input);
+    if (isInternalUrl(url)) {
+      // Internal pages need their own preload, chosen at view creation: open a fresh tab.
+      const wasEmpty = !tab.committed;
+      this.newTab(url);
+      if (wasEmpty) this.close(tab.id);
+      return;
+    }
+    this.load(tab, url);
   }
 
   goBack(id: number): void {

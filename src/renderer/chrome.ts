@@ -13,6 +13,10 @@ interface ShiperApi {
   goBack(id: number): void;
   goForward(id: number): void;
   reload(id: number): void;
+  openBlocklist(): void;
+  listBookmarks(): Promise<Array<{ title: string; url: string }>>;
+  showBookmarksMenu(): void;
+  toggleBookmark(): Promise<boolean>;
   toggleOsFullscreen(): void;
   onTabs(cb: (tabs: TabInfo[]) => void): void;
   onFocusAddress(cb: () => void): void;
@@ -20,12 +24,27 @@ interface ShiperApi {
 
 const api = (window as unknown as { shiper: ShiperApi }).shiper;
 const tabsEl = document.getElementById('tabs') as HTMLDivElement;
+const star = document.getElementById('star') as HTMLButtonElement;
 const address = document.getElementById('address') as HTMLInputElement;
 let activeId = -1;
 
 function activeUrl(tabs: TabInfo[]): string {
   const url = tabs.find((t) => t.active)?.url ?? '';
   return url === 'about:blank' ? '' : url;
+}
+
+function setStar(on: boolean): void {
+  star.textContent = on ? '\u2605' : '\u2606';
+  star.title = on ? 'Retirer des favoris' : 'Ajouter aux favoris';
+}
+
+async function refreshStar(url: string): Promise<void> {
+  try {
+    const all = await api.listBookmarks();
+    setStar(all.some((b) => b.url === url));
+  } catch {
+    setStar(false);
+  }
 }
 
 api.onTabs((tabs) => {
@@ -52,6 +71,7 @@ api.onTabs((tabs) => {
   plus.textContent = '+';
   plus.addEventListener('click', () => api.newTab());
   tabsEl.appendChild(plus);
+  void refreshStar(tabs.find((t) => t.active)?.url ?? '');
   if (document.activeElement !== address || prev !== activeId) address.value = activeUrl(tabs);
 });
 
@@ -69,3 +89,8 @@ api.onFocusAddress(() => {
   address.focus();
   address.select();
 });
+star.addEventListener('click', () => {
+  api.toggleBookmark().then(setStar, () => {});
+});
+document.getElementById('bookmarks')!.addEventListener('click', () => api.showBookmarksMenu());
+document.getElementById('blocklist')!.addEventListener('click', () => api.openBlocklist());
