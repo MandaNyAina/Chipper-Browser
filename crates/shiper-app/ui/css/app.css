@@ -151,6 +151,7 @@ button {
 /* The active tab runs into the bar: no seam at its foot. */
 .tab.active::after {
   content: "";
+  pointer-events: none;
   position: absolute;
   left: 0;
   right: 0;
@@ -246,6 +247,14 @@ button {
   height: 22px;
   border-radius: 50%;
   transition: background-color var(--m-out) var(--ease);
+}
+
+/* Hit area 36 x 36 (the button is 28 wide so the title keeps its room; the glyph and
+   its hover circle stay small). */
+.tab-close::after {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
 }
 
 .tab-close .icon {
@@ -397,7 +406,8 @@ button {
 .notice {
   position: absolute;
   top: 4px;
-  right: calc(var(--target) + 2px);
+  /* Clear of the star even with the close button's 36 px hit area. */
+  right: calc(var(--target) + 6px);
   bottom: 4px;
   display: none;
   align-items: center;
@@ -442,6 +452,17 @@ button {
   border-radius: 50%;
   background: none;
   color: var(--p-muted);
+}
+
+/* Hit area 36 x 36 around the 24 px circle (fits the 36 px address field). */
+.notice-close {
+  position: relative;
+}
+
+.notice-close::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
 }
 
 .notice-close .icon {
