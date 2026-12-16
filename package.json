@@ -1,27 +1,45 @@
 {
   "name": "shiper-browser",
   "version": "1.0.0",
-  "description": "",
+  "description": "Navigateur Electron avec blocage des publicités",
   "main": "out/main/main.js",
-  "directories": {
-    "doc": "docs"
-  },
   "scripts": {
     "test": "vitest run",
     "build": "tsc -p . && mkdir -p out/renderer && cp src/renderer/*.html src/renderer/*.css out/renderer/",
-    "start": "npm run build && electron ."
+    "start": "npm run build && electron .",
+    "dist": "npm run build && electron-builder --mac"
   },
   "author": "",
   "license": "ISC",
   "dependencies": {
     "@ghostery/adblocker-electron": "^2.20.3",
-    "cross-fetch": "^4.1.0",
-    "electron": "^45.7.0"
+    "cross-fetch": "^4.1.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   },
-  "private": true
+  "private": true,
+  "build": {
+    "appId": "com.shiper.browser",
+    "productName": "Shiper Browser",
+    "files": [
+      "out/**",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "dir"
+      ],
+      "identity": null,
+      "category": "public.app-category.productivity"
+    }
+  }
 }
