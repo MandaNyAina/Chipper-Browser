@@ -82,6 +82,7 @@ function showNote(text) {
 function renderRow(e) {
   const li = document.createElement("li");
   li.className = "row" + (e.enabled ? "" : " off");
+  li.dataset.pattern = e.pattern;
 
   const pattern = document.createElement("span");
   pattern.className = "pattern";
@@ -108,7 +109,7 @@ function renderRow(e) {
   sw.setAttribute("aria-checked", e.enabled ? "true" : "false");
   sw.setAttribute("aria-label", "Block " + e.pattern);
   sw.title = e.enabled ? "Pause blocking" : "Block again";
-  sw.disabled = !!state.locked;
+  sw.disabled = disabledReason() !== "";
   const track = document.createElement("span");
   track.className = "track";
   const knob = document.createElement("span");
@@ -116,7 +117,10 @@ function renderRow(e) {
   track.append(knob);
   sw.append(track);
   sw.addEventListener("click", () =>
-    run({ op: "blocklist.set_enabled", pattern: e.pattern, enabled: !e.enabled }, sw),
+    run(
+      { op: "blocklist.set_enabled", pattern: e.pattern, enabled: !e.enabled },
+      focusTarget(li, ".switch"),
+    ),
   );
 
   const remove = document.createElement("button");
@@ -124,9 +128,11 @@ function renderRow(e) {
   remove.className = "icon-btn";
   remove.setAttribute("aria-label", "Remove " + e.pattern);
   remove.title = "Remove";
-  remove.disabled = !!state.locked;
+  remove.disabled = disabledReason() !== "";
   remove.append(icon("trash"));
-  remove.addEventListener("click", () => run({ op: "blocklist.remove", pattern: e.pattern }));
+  remove.addEventListener("click", () =>
+    run({ op: "blocklist.remove", pattern: e.pattern }, focusTarget(li, ".icon-btn")),
+  );
 
   li.append(status, sw, remove);
   return li;
@@ -139,12 +145,54 @@ function render() {
   els.list.hidden = entries.length === 0;
   els.empty.hidden = entries.length !== 0;
 
-  const locked = state.locked ? String(state.locked) : "";
-  els.locked.hidden = !locked;
-  els.lockedText.textContent = locked ? locked + " Adding and removing sites is turned off until it is fixed." : "";
-  els.input.disabled = !!locked;
-  els.add.disabled = !!locked || busy;
+  const why = disabledReason();
+  els.locked.hidden = !why;
+  els.lockedText.textContent = why;
+  els.input.disabled = !!why;
+  els.add.disabled = !!why || busy;
 }
+
+/** Why editing is off ("" when it is on): this page was replaced, or the list is locked. */
+function disabledReason() {
+  if (replaced) return REPLACED + " Use that tab to edit the list.";
+  if (state.locked) return String(state.locked) + " Adding and removing sites is turned off until it is fixed.";
+  return "";
+}
+
+// ------------------------------------------------------------------ focus after an edit
+
+/** Where focus should go after re-rendering: the same control of the same row, else of
+ *  the row now at that position (the next one), else of the last row, else the field. */
+function focusTarget(li, sel) {
+  return { pattern: li.dataset.pattern, index: [...els.list.children].indexOf(li), sel };
+}
+
+function restoreFocus(t) {
+  if (!t) return;
+  const rows = [...els.list.children];
+  const row =
+    rows.find((r) => r.dataset.pattern === t.pattern) ||
+    rows[Math.min(t.index, rows.length - 1)];
+  const el = row && row.querySelector(t.sel);
+  if (el && !el.disabled) el.focus();
+  else if (!els.input.disabled) els.input.focus();
+}
+
+// ------------------------------------------------------------------ replaced
+
+/** Exactly the browser's message for a page another Blocklist tab took over. */
+const REPLACED = "This page was replaced by another Blocklist tab.";
+let replaced = false;
+
+function markReplaced() {
+  replaced = true;
+  clearError();
+  showNote(null);
+  render();
+}
+
+// Sent by the browser when another tab becomes the Blocklist tab.
+window.addEventListener("shiper:replaced", markReplaced);
 
 function apply(next) {
   if (next && typeof next === "object") {
@@ -166,12 +214,13 @@ async function run(msg, focusAfter) {
     if (next && next.warning) showNote(String(next.warning));
     return true;
   } catch (e) {
-    showError(e.message);
+    if (e.message === REPLACED) markReplaced();
+    else showError(e.message);
     return false;
   } finally {
     busy = false;
     render();
-    if (focusAfter && focusAfter.isConnected) focusAfter.focus();
+    restoreFocus(focusAfter);
   }
 }
 
@@ -206,4 +255,6 @@ els.input.addEventListener("keydown", (e) => {
 // ------------------------------------------------------------------ start
 
 render();
-send({ op: "blocklist.list" }).then(apply, (e) => showError(e.message));
+send({ op: "blocklist.list" }).then(apply, (e) =>
+  e.message === REPLACED ? markReplaced() : showError(e.message),
+);

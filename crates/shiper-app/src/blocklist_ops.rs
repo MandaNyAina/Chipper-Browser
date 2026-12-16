@@ -14,6 +14,8 @@ use crate::bridge::{self, BlocklistEntry, Op};
 use crate::proxy::pac_hosts;
 use shiper_core::blocklist::{BlocklistError, normalize_pattern};
 
+/// Reply to a blocklist page another Blocklist tab took over (the page shows it).
+pub const REPLACED: &str = "This page was replaced by another Blocklist tab.";
 /// Shown after adding a pattern the PAC cannot express (`host/path`, IPv6 literal).
 pub const WS_WARNING: &str =
     "WebSocket connections to this pattern are not blocked; only HTTP(S) requests are.";

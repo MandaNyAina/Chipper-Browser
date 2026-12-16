@@ -24,7 +24,7 @@
 
 use super::popup;
 use crate::adblock_runtime;
-use crate::blocklist_auth::auth;
+use crate::blocklist_auth::{auth, now_ms};
 use crate::blocklist_service::service;
 use crate::client::Router;
 use crate::window::tabs_task;
@@ -122,7 +122,7 @@ wrap_request_handler! {
             // Every main-frame navigation goes through the registry, so the one-shot
             // allowance is used up by whatever navigates next.
             if main
-                && auth(|a| a.allow_navigation(id, &url, main, is_redirect != 0))
+                && auth(|a| a.allow_navigation(id, &url, main, is_redirect != 0, now_ms()))
                 && d == NavDecision::DenyInternal
             {
                 d = NavDecision::Allow;

@@ -9,7 +9,7 @@
 //! [`Controller`] (the `shiper_core::fullscreen` reducer plus bounds and echo tracking);
 //! [`TabManager::run_steps`] executes the resulting plan.
 
-use crate::blocklist_auth::{BLOCKLIST_URL, auth, is_blocklist_url};
+use crate::blocklist_auth::{BLOCKLIST_URL, auth, history_target, is_blocklist_url, now_ms};
 use crate::blocklist_service::service;
 use crate::bookmark_store;
 use crate::bridge::{self, TabId};
@@ -174,7 +174,28 @@ impl TabManager {
             return;
         };
         self.pending_blocklist = None;
-        auth(|a| a.register_blocklist_tab(browser.identifier()));
+        let old = auth(|a| {
+            let old = a.blocklist_tab();
+            a.register_blocklist_tab(browser.identifier(), now_ms());
+            old
+        });
+        // A previous Blocklist tab still on the page: tell it it was replaced (its ops are
+        // refused from now on with the same message).
+        if let Some(frame) = old
+            .filter(|&o| o != browser.identifier())
+            .and_then(|o| self.id_for_browser(o))
+            .and_then(|o| self.browser(o))
+            .and_then(|b| b.main_frame())
+            .filter(|f| is_blocklist_url(&CefString::from(&f.url()).to_string()))
+        {
+            frame.execute_java_script(
+                Some(&CefString::from(
+                    "window.dispatchEvent(new Event('shiper:replaced'))",
+                )),
+                None,
+                0,
+            );
+        }
         crate::selftest_hook!(on_blocklist_registered(id, browser.identifier()));
         if let Some(t) = self.list.get_mut(id) {
             t.url = BLOCKLIST_URL.to_string();
@@ -188,11 +209,26 @@ impl TabManager {
         self.broadcast();
     }
 
-    /// Re-arms the blocklist tab before a navigation our toolbar starts in it (reload,
-    /// back, forward), so the page can come back; a page's own navigations never can.
-    fn arm_if_blocklist_tab(&self, id: TabId) {
-        if let Some(b) = self.browser(id) {
-            auth(|a| a.arm(b.identifier()));
+    /// Re-arms the blocklist tab before a navigation our toolbar starts in it, only when
+    /// that navigation's target is the blocklist page: `delta` 0 = reload (the current
+    /// URL), -1 / +1 = back / forward (that history entry). A page's own navigations never
+    /// can; the allowance is cleared by the browser's next load event or after a few
+    /// seconds (`blocklist_auth`).
+    fn arm_if_blocklist_tab(&self, id: TabId, delta: i32) {
+        let Some(b) = self.browser(id) else { return };
+        let bid = b.identifier();
+        if auth(|a| a.blocklist_tab()) != Some(bid) {
+            return;
+        }
+        let target = if delta == 0 {
+            b.main_frame()
+                .map(|f| CefString::from(&f.url()).to_string())
+        } else {
+            let entries = history_entries(&b);
+            history_target(&entries, delta).map(String::from)
+        };
+        if let Some(target) = target {
+            auth(|a| a.arm(bid, &target, now_ms()));
         }
     }
 
@@ -312,20 +348,20 @@ impl TabManager {
 
     pub fn go_back(&mut self, id: TabId) {
         if let Some(b) = self.browser(id).filter(|b| b.can_go_back() == 1) {
-            self.arm_if_blocklist_tab(id);
+            self.arm_if_blocklist_tab(id, -1);
             b.go_back();
         }
     }
 
     pub fn go_forward(&mut self, id: TabId) {
         if let Some(b) = self.browser(id).filter(|b| b.can_go_forward() == 1) {
-            self.arm_if_blocklist_tab(id);
+            self.arm_if_blocklist_tab(id, 1);
             b.go_forward();
         }
     }
 
     pub fn reload(&mut self, id: TabId) {
-        self.arm_if_blocklist_tab(id);
+        self.arm_if_blocklist_tab(id, 0);
         if let Some(b) = self.browser(id) {
             b.reload();
         }
@@ -684,4 +720,29 @@ impl TabManager {
             1,
         );
     }
+}
+
+wrap_navigation_entry_visitor! {
+    struct HistoryVisitor { out: std::sync::Arc<std::sync::Mutex<Vec<(String, bool)>>> }
+
+    impl NavigationEntryVisitor {
+        fn visit(&self, entry: Option<&mut NavigationEntry>, current: i32, _index: i32, _total: i32) -> i32 {
+            let url = entry.map(|e| CefString::from(&e.url()).to_string()).unwrap_or_default();
+            if let Ok(mut v) = self.out.lock() {
+                v.push((url, current != 0));
+            }
+            1
+        }
+    }
+}
+
+/// The browser's history, in order: (url, is current). CEF calls the visitor
+/// synchronously on the UI thread.
+fn history_entries(b: &Browser) -> Vec<(String, bool)> {
+    let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    if let Some(host) = b.host() {
+        let mut v = HistoryVisitor::new(out.clone());
+        host.navigation_entries(Some(&mut v), 0);
+    }
+    out.lock().map(|v| v.clone()).unwrap_or_default()
 }

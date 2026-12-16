@@ -6,7 +6,7 @@
 //! `shiper://blocklist`) at the `SHIPER_SELFTEST` base URL, and `/hits` on the bench
 //! server (requests it saw, to prove a blocked request never left). Ends the run.
 
-use super::task6::{activate_app, devtools, shot};
+use super::task6::{activate_app, click, devtools, shot};
 use super::{at, check, find, js_in_tab, js_in_toolbar, last_toolbar_title, log, rec, report};
 use super::{set_var, var, var_u32};
 use crate::blocklist_auth::{BLOCKLIST_URL, auth};
@@ -250,7 +250,8 @@ rows:[...document.querySelectorAll('#list .row')].map(r=>({p:r.querySelector('.p
 on:r.querySelector('.switch').getAttribute('aria-checked'),http:!!r.querySelector('.tag')})),\
 err:g('pattern-error').hidden?null:g('pattern-error-text').textContent,\
 note:g('pattern-note').hidden?null:g('pattern-note-text').textContent,\
-empty:!g('empty').hidden,locked:!g('locked').hidden,addDisabled:g('add').disabled};\
+empty:!g('empty').hidden,locked:!g('locked').hidden,addDisabled:g('add').disabled,\
+focus:((document.activeElement.closest('.row')||{dataset:{}}).dataset.pattern||document.activeElement.id)+'|'+document.activeElement.className};\
 document.title='DOM:'+JSON.stringify(s)})()";
 
 fn ui_add(t: &TabManager, id: u32, pattern: &str) {
@@ -381,6 +382,18 @@ impl Seq {
         at(self.0, f);
     }
 }
+
+/// Every visible button / input answers a hit 17 px from its centre in the four
+/// directions, and at (±12, ±12) (a 36 px target with rounded corners: Chromium hit-tests
+/// the border radius). Measured with elementFromPoint, so pseudo-element hit areas count.
+/// Inactive tabs' hidden close buttons are skipped.
+const TARGETS: &str = "(()=>{const bad=[];document.querySelectorAll('button,input').forEach(el=>{\
+const r=el.getBoundingClientRect();const cs=getComputedStyle(el);\
+if(!r.width||!r.height||cs.visibility==='hidden'||cs.opacity==='0'||el.closest('[hidden]'))return;\
+const cx=r.left+r.width/2,cy=r.top+r.height/2;\
+for(const [dx,dy] of [[-17,0],[17,0],[0,-17],[0,17],[-12,-12],[12,-12],[-12,12],[12,12]]){const h=document.elementFromPoint(cx+dx,cy+dy);\
+if(!h||!(h===el||el.contains(h))){bad.push((el.id||el.className)+'@'+dx+','+dy+'->'+(h?(h.id||h.className||h.tagName):'none'));break;}}});\
+document.title='TARGETS:'+JSON.stringify(bad)})()";
 
 const WS: &str =
     "WebSocket connections to this pattern are not blocked; only HTTP(S) requests are.";
@@ -641,6 +654,7 @@ pub fn start(base: &str) {
     });
     s.then(2000, move |t| {
         let d = page(t, var_u32("bl"), "DOM");
+        set_var("focus_after_toggle", d["focus"].clone());
         let hits = server_hits("t7c-paused");
         let off = d["rows"].as_array().is_some_and(|r| {
             r.iter()
@@ -674,6 +688,7 @@ pub fn start(base: &str) {
     s.then(1500, move |t| {
         set_var("file_removed", json!(profile_file("blocklist.txt")));
         fetch_probe(t, var_u32("p7"), &format!("{ph}/t7c-removed"), "C4");
+        js_in_tab(t, var_u32("bl"), DOM);
     });
     s.then(2000, |t| {
         let hits = server_hits("t7c-removed");
@@ -689,6 +704,15 @@ pub fn start(base: &str) {
                     .as_str()
                     .is_some_and(|f| !f.contains("added.test.example")),
             json!({"probe": page(t, var_u32("p7"), "C4"), "server_hits": hits}),
+        );
+        // Keyboard focus after an edit: the toggled row's switch; after a removal, the
+        // same control of the row that took its place.
+        let removed_dom = page(t, var_u32("bl"), "DOM");
+        check(
+            "t7_focus_restored_after_toggle_and_remove",
+            var("focus_after_toggle") == "added.test.example|switch"
+                && removed_dom["focus"] == "paths.test.example/t7path|icon-btn",
+            json!({"after_toggle": var("focus_after_toggle"), "after_remove": removed_dom["focus"]}),
         );
         ui_row(t, var_u32("bl"), "paths.test.example/t7path", ".icon-btn");
     });
@@ -762,6 +786,72 @@ pub fn start(base: &str) {
                 && bridge_sender_of(t, bl) == Some(Sender::BlocklistPage)
                 && q["ok"].as_str().is_some_and(|s| s.contains("\"entries\"")),
             json!({"tab": back, "query": q}),
+        );
+    });
+
+    // ---------------------------------------------------------- leftover allowance
+    // The person types an address in the blocklist tab; the page adds a same-document
+    // history entry (#a); the toolbar's Back only changes the fragment (no
+    // on_before_browse); the page then tries location='shiper://blocklist'.
+    let b = base.clone();
+    s.then(300, move |t| {
+        t.navigate(var_u32("bl"), &format!("{b}/t.html?t=Evil"))
+    });
+    // A link to #a clicked with a (synthetic) user gesture, so Chromium keeps the entry.
+    s.then(1800, |t| {
+        js_in_tab(
+            t,
+            var_u32("bl"),
+            "const a=document.createElement('a');a.href='#a';a.textContent='a';\
+             a.style.cssText='position:fixed;left:0;top:0;width:300px;height:300px;display:block';\
+             document.body.append(a)",
+        )
+    });
+    s.then(500, |t| {
+        activate_app(t);
+        click(t, var_u32("bl"), 60, 60);
+    });
+    s.then(800, |t| {
+        set_var("h_before_back", find(t, var_u32("bl")));
+        t.go_back(var_u32("bl"));
+    });
+    s.then(800, |t| {
+        set_var("h_after_back", find(t, var_u32("bl")));
+        set_var(
+            "scheme_h",
+            json!(rec(|r| r.scheme_requests.len()).unwrap_or(0)),
+        );
+        js_in_tab(t, var_u32("bl"), "location.href='shiper://blocklist'");
+    });
+    s.then(1500, |t| {
+        let bl = var_u32("bl");
+        let tab = find(t, bl);
+        let from = var_u32("scheme_h") as usize;
+        let served: usize = rec(|r| {
+            r.scheme_requests[from..]
+                .iter()
+                .filter(|x| x.0.starts_with("shiper://blocklist"))
+                .count()
+        })
+        .unwrap_or(0);
+        query(t, bl, "H1", r#"{"op":"blocklist.list"}"#);
+        set_var("h_tab", tab.clone());
+        set_var("h_served", json!(served));
+    });
+    s.then(700, |t| {
+        let bl = var_u32("bl");
+        let tab = var("h_tab");
+        let back = var("h_after_back");
+        check(
+            "t7_h_same_document_back_leaves_no_allowance",
+            var("h_before_back")["url"].as_str().is_some_and(|u| u.ends_with("t.html?t=Evil#a"))
+                && back["url"].as_str().is_some_and(|u| u.ends_with("t.html?t=Evil"))
+                && tab["url"].as_str().is_some_and(|u| u.contains("t.html?t=Evil"))
+                && var("h_served") == 0
+                && bridge_sender_of(t, bl).is_none()
+                && page(t, bl, "H1") == json!({"nobridge": true}),
+            json!({"before_back": var("h_before_back"), "after_back": back, "after_script": tab, "served": var("h_served"),
+                   "query": page(t, bl, "H1")}),
         );
     });
 
@@ -884,6 +974,43 @@ pub fn start(base: &str) {
         );
     });
 
+    // ---------------------------------------------------------- replaced page
+    // The blocklist page in tab bl, then the address typed in another tab: that tab
+    // becomes the Blocklist tab and the first page says it was replaced.
+    s.then(300, |_| {
+        js_in_toolbar("document.getElementById('blocklist').click()")
+    });
+    s.then(1800, |t| {
+        set_var("r_old", json!(var_u32("bl")));
+        let n = t.new_tab("about:blank");
+        set_var("r_new", json!(n));
+    });
+    s.then(1200, |t| t.navigate(var_u32("r_new"), "shiper://blocklist"));
+    s.then(1800, |t| {
+        js_in_tab(t, var_u32("r_old"), DOM);
+        query(t, var_u32("r_old"), "R1", r#"{"op":"blocklist.list"}"#);
+    });
+    s.then(800, |t| {
+        let old = var_u32("r_old");
+        let q = page(t, old, "R1");
+        set_var("r_query", q);
+        js_in_tab(t, old, "document.title='BANNER:'+JSON.stringify(document.getElementById('locked-text').textContent+'|'+document.getElementById('pattern').disabled)");
+    });
+    s.then(600, |t| {
+        let (old, new) = (var_u32("r_old"), var_u32("r_new"));
+        let banner = page(t, old, "BANNER");
+        check(
+            "t7_replaced_page_says_so",
+            bl_id(t) == new
+                && var("r_query") == json!({"err": crate::blocklist_ops::REPLACED})
+                && banner.as_str().is_some_and(|b| {
+                    b.starts_with(crate::blocklist_ops::REPLACED) && b.ends_with("|true")
+                })
+                && find(t, new)["url"] == BLOCKLIST_URL,
+            json!({"query": var("r_query"), "banner": banner, "new_tab": find(t, new)}),
+        );
+    });
+
     // ---------------------------------------------------------- screenshots
     for dark in [false, true] {
         shots(&mut s, &base, dark);
@@ -961,6 +1088,9 @@ fn shots(s: &mut Seq, base: &str, dark: bool) {
     });
     s.then(700, move |t| {
         shot(t, &format!("{th}-04-notice"));
+        if !dark {
+            js_in_toolbar(TARGETS);
+        }
         for x in t.bookmarks() {
             let _ = t.remove_bookmark(&x.url);
         }
@@ -970,6 +1100,14 @@ fn shots(s: &mut Seq, base: &str, dark: bool) {
         t.activate(var_u32("s1"));
     });
     s.then(600, move |t| {
+        if !dark {
+            let r = last_toolbar_title("TARGETS:");
+            check(
+                "t7_toolbar_targets_at_least_36px",
+                r.as_deref() == Some("TARGETS:[]"),
+                json!(r),
+            );
+        }
         let _ = t.toggle_bookmark();
         t.activate(var_u32("s3"));
     });
@@ -996,8 +1134,23 @@ fn shots(s: &mut Seq, base: &str, dark: bool) {
         emulate_all(t, dark);
         ui_add(t, bl_id(t), "cdn.example.org/pixel");
     });
-    s.then(900, move |t| shot(t, &format!("{th}-08-blocklist-entries")));
-    s.then(300, move |t| ui_add(t, bl_id(t), "not a host!!"));
+    s.then(900, move |t| {
+        shot(t, &format!("{th}-08-blocklist-entries"));
+        if !dark {
+            js_in_tab(t, bl_id(t), TARGETS);
+        }
+    });
+    s.then(300, move |t| {
+        if !dark {
+            let r = find(t, bl_id(t))["title"].clone();
+            check(
+                "t7_blocklist_targets_at_least_36px",
+                r == "TARGETS:[]",
+                json!(r),
+            );
+        }
+        ui_add(t, bl_id(t), "not a host!!")
+    });
     s.then(800, move |t| {
         shot(t, &format!("{th}-09-blocklist-error"));
         let all: Vec<String> =

@@ -187,7 +187,12 @@ impl BrowserSideHandler for BridgeHandler {
         // Checked again here (the client already filters) so that no future code path can
         // route a page's query into this handler. The sender decides the allowed ops.
         let Some(sender) = bridge_sender(browser.as_ref(), frame.as_ref()) else {
-            reply(&callback, Err("forbidden".into()));
+            let why = if crate::client::replaced_blocklist_page(browser.as_ref(), frame.as_ref()) {
+                crate::blocklist_ops::REPLACED
+            } else {
+                "forbidden"
+            };
+            reply(&callback, Err(why.into()));
             return true;
         };
         match bridge::parse(request) {

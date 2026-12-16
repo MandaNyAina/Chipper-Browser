@@ -204,7 +204,7 @@ pub(super) fn shot(t: &TabManager, name: &str) {
 }
 
 /// A click as a user makes it: the view gets the keyboard focus, then the mouse events.
-fn click(t: &TabManager, id: u32, x: i32, y: i32) {
+pub(super) fn click(t: &TabManager, id: u32, x: i32, y: i32) {
     if let Some(v) = t.view(id) {
         v.request_focus();
     }

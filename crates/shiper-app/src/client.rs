@@ -61,6 +61,17 @@ pub fn bridge_sender(browser: Option<&Browser>, frame: Option<&Frame>) -> Option
     }
 }
 
+/// The main frame of a tab whose blocklist page was replaced by another Blocklist tab
+/// (`blocklist_auth::was_replaced`), still on that page.
+pub fn replaced_blocklist_page(browser: Option<&Browser>, frame: Option<&Frame>) -> bool {
+    let (Some(b), Some(f)) = (browser, frame) else {
+        return false;
+    };
+    f.is_main() == 1
+        && crate::blocklist_auth::is_blocklist_url(&CefString::from(&f.url()).to_string())
+        && auth(|a| a.was_replaced(b.identifier()))
+}
+
 wrap_client! {
     struct ShellClient { kind: Kind, router: Router }
 
@@ -110,7 +121,11 @@ wrap_client! {
                 Kind::Toolbar => Sender::Toolbar,
                 Kind::Tab => Sender::BlocklistPage,
             };
-            if bridge_sender(browser.as_ref(), frame.as_ref()) != Some(expected) {
+            // A blocklist page another tab took over is let through only so that the
+            // dispatcher can tell it so (it refuses every op from it).
+            if bridge_sender(browser.as_ref(), frame.as_ref()) != Some(expected)
+                && !(self.kind == Kind::Tab && replaced_blocklist_page(browser.as_ref(), frame.as_ref()))
+            {
                 crate::selftest_hook!(on_bridge_dropped(
                     browser.as_ref().map(|b| b.identifier()).unwrap_or(-1)
                 ));
@@ -138,6 +153,9 @@ wrap_display_handler! {
             let main = frame.map(|f| f.is_main() == 1).unwrap_or(false);
             if self.kind == Kind::Tab && main {
                 let (id, url) = (bid(&browser), text(url));
+                // Clears any blocklist allowance of this browser (it was for a navigation
+                // that has now happened or never will) and, off the page, its files.
+                auth(|a| a.on_address_change(id, &url));
                 tabs_task(move |t| t.on_address(id, url));
             }
         }
@@ -172,6 +190,14 @@ wrap_load_handler! {
     struct ShellLoad { kind: Kind }
 
     impl LoadHandler {
+        fn on_load_start(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition_type: TransitionType) {
+            if self.kind == Kind::Tab && frame.as_ref().is_some_and(|f| f.is_main() == 1) {
+                let id = bid(&browser);
+                let url = frame.map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
+                auth(|a| a.on_navigation_event(id, &url));
+            }
+        }
+
         fn on_loading_state_change(&self, browser: Option<&mut Browser>, is_loading: i32, can_go_back: i32, can_go_forward: i32) {
             if self.kind == Kind::Tab {
                 let id = bid(&browser);
@@ -185,6 +211,10 @@ wrap_load_handler! {
                 return;
             }
             let id = bid(&browser);
+            if self.kind == Kind::Tab {
+                let url = CefString::from(&frame.url()).to_string();
+                auth(|a| a.on_navigation_event(id, &url));
+            }
             crate::selftest_hook!(on_main_frame_load_end(
                 self.kind,
                 id,
