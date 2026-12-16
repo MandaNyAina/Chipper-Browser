@@ -1,4 +1,4 @@
-use shiper_core::blocklist::{is_blocked_url, normalize_pattern, Blocklist, Entry};
+use shiper_core::blocklist::{is_blocked_url, normalize_pattern, Blocklist, BlocklistError, Entry};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -445,4 +445,55 @@ fn utf8_bom_is_ignored_and_dropped_on_rewrite() {
     assert!(b.is_blocked("https://a.com"));
     b.add("c.com").unwrap();
     assert_eq!(fs::read_to_string(&f).unwrap(), "a.com\nb.com\nc.com\n");
+}
+
+#[test]
+fn non_utf8_file_still_blocks_and_locks_edits() {
+    let (_d, f) = setup();
+    let bytes = b"evil.com\n# caf\xe9 comment\nbad\xffhost.com\nads.example/x\n";
+    fs::write(&f, bytes).unwrap();
+    let mut b = Blocklist::open(f.clone());
+    assert!(b.load().is_ok());
+    assert!(b.is_lossy());
+    assert_eq!(b.patterns(), pats(&["evil.com", "ads.example/x"]));
+    assert!(b.is_blocked("https://www.evil.com/"));
+    assert!(b.is_blocked("https://ads.example/x/1"));
+    assert!(matches!(b.add("x.com"), Err(BlocklistError::NotUtf8)));
+    assert!(b.remove("evil.com").is_err());
+    assert!(b.set_enabled("evil.com", false).is_err());
+    assert_eq!(
+        fs::read(&f).unwrap(),
+        bytes.to_vec(),
+        "file never rewritten"
+    );
+    // Fixed by hand: reload clears the lock.
+    fs::write(&f, "evil.com\n").unwrap();
+    b.load().unwrap();
+    assert!(!b.is_lossy());
+    b.add("x.com").unwrap();
+    assert_eq!(fs::read_to_string(&f).unwrap(), "evil.com\nx.com\n");
+}
+
+#[test]
+fn io_error_on_reload_keeps_previous_patterns_and_locks() {
+    let (_d, f) = setup();
+    fs::write(&f, "evil.com\n").unwrap();
+    let mut b = opened(&f);
+    fs::remove_file(&f).unwrap();
+    fs::create_dir(&f).unwrap(); // now unreadable as a file
+    assert!(b.load().is_err());
+    assert!(b.load_failed());
+    assert_eq!(b.patterns(), pats(&["evil.com"]));
+    assert!(matches!(b.add("x.com"), Err(BlocklistError::Unreadable)));
+}
+
+#[test]
+fn first_load_io_error_is_empty_and_locked() {
+    let (_d, f) = setup();
+    fs::create_dir(&f).unwrap();
+    let mut b = Blocklist::open(f.clone());
+    assert!(b.load().is_err());
+    assert!(b.patterns().is_empty());
+    assert!(b.load_failed());
+    assert!(!b.is_lossy());
 }

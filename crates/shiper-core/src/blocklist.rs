@@ -17,6 +17,10 @@ pub enum BlocklistError {
     /// The file could not be read at load time; edits are refused so it is not overwritten.
     #[error("blocklist file could not be read; refusing to overwrite it")]
     Unreadable,
+    /// The file is not valid UTF-8: it was decoded lossily (its patterns still block) and
+    /// edits are refused so the bytes that could not be decoded are not destroyed.
+    #[error("blocklist file is not valid UTF-8; fix it by hand before editing in the app")]
+    NotUtf8,
     /// `load` has not been called yet; edits are refused so the file is not overwritten.
     #[error("blocklist not loaded; call load() before editing")]
     NotLoaded,
@@ -229,6 +233,7 @@ pub struct Blocklist {
     crlf: bool,
     loaded: bool,
     load_failed: bool,
+    lossy: bool,
     entries: Vec<Entry>,
     active: Vec<String>,
 }
@@ -244,27 +249,35 @@ impl Blocklist {
             crlf: false,
             loaded: false,
             load_failed: false,
+            lossy: false,
             entries: Vec::new(),
             active: Vec::new(),
         }
     }
 
-    /// Reads the file (a leading UTF-8 BOM is ignored). A missing file is an empty list; any other failure is returned and
-    /// locks edits so the unreadable file is never overwritten.
+    /// Reads the file (a leading UTF-8 BOM is ignored). A missing file is an empty list.
+    ///
+    /// Fail-closed rules:
+    /// - bytes that are not valid UTF-8 are decoded lossily (U+FFFD), so every readable
+    ///   pattern still blocks; [`is_lossy`](Self::is_lossy) becomes true and edits are
+    ///   refused with [`BlocklistError::NotUtf8`] (the file is never rewritten);
+    /// - any other read error is returned, locks edits ([`BlocklistError::Unreadable`]) and
+    ///   keeps the patterns of the last successful load (none on a first load).
     pub fn load(&mut self) -> io::Result<()> {
-        let text = match std::fs::read_to_string(&self.path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        let bytes = match std::fs::read(&self.path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(e) => {
                 self.load_failed = true;
-                self.lines.clear();
-                self.refresh();
                 return Err(e);
             }
         };
         self.load_failed = false;
         self.loaded = true;
-        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let decoded = String::from_utf8_lossy(&bytes);
+        self.lossy = matches!(decoded, std::borrow::Cow::Owned(_));
+        let text: &str = &decoded;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         self.crlf = text.contains("\r\n");
         self.lines = if text.is_empty() {
             Vec::new()
@@ -276,6 +289,16 @@ impl Blocklist {
         };
         self.refresh();
         Ok(())
+    }
+
+    /// True when the last load had to replace invalid UTF-8 (edits are refused).
+    pub fn is_lossy(&self) -> bool {
+        self.lossy
+    }
+
+    /// True when the last load failed with an I/O error (edits are refused).
+    pub fn load_failed(&self) -> bool {
+        self.load_failed
     }
 
     /// Active (enabled) patterns, the ones used for matching.
@@ -358,6 +381,8 @@ impl Blocklist {
     fn check_writable(&self) -> Result<(), BlocklistError> {
         if self.load_failed {
             Err(BlocklistError::Unreadable)
+        } else if self.lossy {
+            Err(BlocklistError::NotUtf8)
         } else if !self.loaded {
             Err(BlocklistError::NotLoaded)
         } else {
