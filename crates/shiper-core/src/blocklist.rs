@@ -17,6 +17,9 @@ pub enum BlocklistError {
     /// The file could not be read at load time; edits are refused so it is not overwritten.
     #[error("blocklist file could not be read; refusing to overwrite it")]
     Unreadable,
+    /// `load` has not been called yet; edits are refused so the file is not overwritten.
+    #[error("blocklist not loaded; call load() before editing")]
+    NotLoaded,
     /// Writing the file failed.
     #[error("blocklist I/O error: {0}")]
     Io(#[from] io::Error),
@@ -61,7 +64,11 @@ fn valid_host(h: &str) -> bool {
         return h.ends_with(']');
     }
     !h.is_empty()
-        && h.split('.').all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'))
+        && h.split('.').all(|l| {
+            !l.is_empty()
+                && l.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        })
 }
 
 /// Turns a pasted URL or bare pattern into the stored form `host` or `host/path`.
@@ -80,8 +87,13 @@ pub fn normalize_pattern(input: &str) -> Option<String> {
 
     if let Some(idx) = v.find("://") {
         let scheme = &v[..idx];
-        let looks_like_scheme = scheme.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-            && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+        let looks_like_scheme = scheme
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
         if looks_like_scheme {
             if !is_web_scheme(&scheme.to_ascii_lowercase()) {
                 return None;
@@ -160,7 +172,9 @@ pub fn is_blocked_url(url: &str, patterns: &[String]) -> bool {
             return false;
         }
         let host_ok = host == pat_host
-            || host.strip_suffix(pat_host.as_str()).is_some_and(|pre| pre.ends_with('.'));
+            || host
+                .strip_suffix(pat_host.as_str())
+                .is_some_and(|pre| pre.ends_with('.'));
         if !host_ok {
             return false;
         }
@@ -180,20 +194,28 @@ fn parse_line(line: &str) -> Option<Entry> {
     if l.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("#off")) {
         let rest = &l[4..];
         if rest.starts_with(char::is_whitespace) {
-            return normalize_pattern(rest.trim()).map(|pattern| Entry { pattern, enabled: false });
+            return normalize_pattern(rest.trim()).map(|pattern| Entry {
+                pattern,
+                enabled: false,
+            });
         }
     }
     if l.starts_with('#') {
         return None;
     }
-    normalize_pattern(l).map(|pattern| Entry { pattern, enabled: true })
+    normalize_pattern(l).map(|pattern| Entry {
+        pattern,
+        enabled: true,
+    })
 }
 
 fn parse_entries(lines: &[String]) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::new();
     for e in lines.iter().filter_map(|l| parse_line(l)) {
-        if !out.iter().any(|x| x.pattern == e.pattern) {
-            out.push(e);
+        match out.iter_mut().find(|x| x.pattern == e.pattern) {
+            // Fail closed: one active line is enough to keep the pattern enabled.
+            Some(x) => x.enabled |= e.enabled,
+            None => out.push(e),
         }
     }
     out
@@ -205,18 +227,29 @@ pub struct Blocklist {
     path: PathBuf,
     lines: Vec<String>,
     crlf: bool,
+    loaded: bool,
     load_failed: bool,
     entries: Vec<Entry>,
     active: Vec<String>,
 }
 
 impl Blocklist {
-    /// Creates an empty, not yet loaded blocklist for `path`.
+    /// Creates an empty, not yet loaded blocklist for `path`. Edits (`add`, `remove`,
+    /// `set_enabled`) are refused with [`BlocklistError::NotLoaded`] until [`load`](Self::load)
+    /// has succeeded, so an existing file is never overwritten by mistake.
     pub fn open(path: PathBuf) -> Self {
-        Self { path, lines: Vec::new(), crlf: false, load_failed: false, entries: Vec::new(), active: Vec::new() }
+        Self {
+            path,
+            lines: Vec::new(),
+            crlf: false,
+            loaded: false,
+            load_failed: false,
+            entries: Vec::new(),
+            active: Vec::new(),
+        }
     }
 
-    /// Reads the file. A missing file is an empty list; any other failure is returned and
+    /// Reads the file (a leading UTF-8 BOM is ignored). A missing file is an empty list; any other failure is returned and
     /// locks edits so the unreadable file is never overwritten.
     pub fn load(&mut self) -> io::Result<()> {
         let text = match std::fs::read_to_string(&self.path) {
@@ -230,12 +263,16 @@ impl Blocklist {
             }
         };
         self.load_failed = false;
+        self.loaded = true;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         self.crlf = text.contains("\r\n");
         self.lines = if text.is_empty() {
             Vec::new()
         } else {
-            let body = text.strip_suffix('\n').unwrap_or(&text);
-            body.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_string()).collect()
+            let body = text.strip_suffix('\n').unwrap_or(text);
+            body.split('\n')
+                .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())
+                .collect()
         };
         self.refresh();
         Ok(())
@@ -246,14 +283,15 @@ impl Blocklist {
         self.active.clone()
     }
 
-    /// All entries, enabled or not, in file order (first occurrence wins on duplicates).
+    /// All entries, enabled or not, in file order (a duplicated pattern is enabled if any of its lines is).
     pub fn entries(&self) -> Vec<Entry> {
         self.entries.clone()
     }
 
     /// Adds a pattern (normalized). Duplicates are ignored; a disabled duplicate is re-enabled.
     pub fn add(&mut self, input: &str) -> Result<(), BlocklistError> {
-        let v = normalize_pattern(input).ok_or_else(|| BlocklistError::Invalid(input.to_string()))?;
+        let v =
+            normalize_pattern(input).ok_or_else(|| BlocklistError::Invalid(input.to_string()))?;
         self.check_writable()?;
         match self.entries.iter().find(|e| e.pattern == v) {
             Some(e) if e.enabled => Ok(()),
@@ -269,9 +307,15 @@ impl Blocklist {
     /// Removes every line holding this pattern (input is normalized first). Unknown: no-op.
     pub fn remove(&mut self, pattern: &str) -> io::Result<()> {
         self.check_writable().map_err(into_io)?;
-        let Some(v) = normalize_pattern(pattern) else { return Ok(()) };
-        let lines: Vec<String> =
-            self.lines.iter().filter(|l| parse_line(l).is_none_or(|e| e.pattern != v)).cloned().collect();
+        let Some(v) = normalize_pattern(pattern) else {
+            return Ok(());
+        };
+        let lines: Vec<String> = self
+            .lines
+            .iter()
+            .filter(|l| parse_line(l).is_none_or(|e| e.pattern != v))
+            .cloned()
+            .collect();
         if lines.len() == self.lines.len() {
             return Ok(());
         }
@@ -281,7 +325,9 @@ impl Blocklist {
     /// Enables or disables a pattern, rewriting only its line. Unknown pattern: no-op.
     pub fn set_enabled(&mut self, pattern: &str, enabled: bool) -> io::Result<()> {
         self.check_writable().map_err(into_io)?;
-        let Some(v) = normalize_pattern(pattern) else { return Ok(()) };
+        let Some(v) = normalize_pattern(pattern) else {
+            return Ok(());
+        };
         let mut changed = false;
         let lines: Vec<String> = self
             .lines
@@ -289,7 +335,11 @@ impl Blocklist {
             .map(|l| match parse_line(l) {
                 Some(e) if e.pattern == v && e.enabled != enabled => {
                     changed = true;
-                    if enabled { v.clone() } else { format!("#off {v}") }
+                    if enabled {
+                        v.clone()
+                    } else {
+                        format!("#off {v}")
+                    }
                 }
                 _ => l.clone(),
             })
@@ -308,6 +358,8 @@ impl Blocklist {
     fn check_writable(&self) -> Result<(), BlocklistError> {
         if self.load_failed {
             Err(BlocklistError::Unreadable)
+        } else if !self.loaded {
+            Err(BlocklistError::NotLoaded)
         } else {
             Ok(())
         }
@@ -315,7 +367,12 @@ impl Blocklist {
 
     fn refresh(&mut self) {
         self.entries = parse_entries(&self.lines);
-        self.active = self.entries.iter().filter(|e| e.enabled).map(|e| e.pattern.clone()).collect();
+        self.active = self
+            .entries
+            .iter()
+            .filter(|e| e.enabled)
+            .map(|e| e.pattern.clone())
+            .collect();
     }
 
     /// Writes `lines` atomically; only on success do they replace the in-memory state.

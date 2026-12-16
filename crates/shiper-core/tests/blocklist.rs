@@ -1,6 +1,6 @@
 use shiper_core::blocklist::{is_blocked_url, normalize_pattern, Blocklist, Entry};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn n(s: &str) -> Option<String> {
     normalize_pattern(s)
@@ -12,15 +12,18 @@ fn pats(p: &[&str]) -> Vec<String> {
     p.iter().map(|x| x.to_string()).collect()
 }
 fn e(p: &str, enabled: bool) -> Entry {
-    Entry { pattern: p.to_string(), enabled }
+    Entry {
+        pattern: p.to_string(),
+        enabled,
+    }
 }
 fn setup() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("blocklist.txt");
     (dir, file)
 }
-fn opened(file: &PathBuf) -> Blocklist {
-    let mut b = Blocklist::open(file.clone());
+fn opened(file: &Path) -> Blocklist {
+    let mut b = Blocklist::open(file.to_path_buf());
     b.load().unwrap();
     b
 }
@@ -38,7 +41,10 @@ fn normalize_basics() {
     assert_eq!(n("bücher.de"), s("xn--bcher-kva.de"));
     assert_eq!(n("evil.com."), s("evil.com"));
     assert_eq!(n("  evil.com/  "), s("evil.com"));
-    assert_eq!(n("HTTPS://WWW.Ads.X.net:8443/Banner/?q#h"), s("ads.x.net/Banner"));
+    assert_eq!(
+        n("HTTPS://WWW.Ads.X.net:8443/Banner/?q#h"),
+        s("ads.x.net/Banner")
+    );
     assert_eq!(n("https://user:pw@Evil.com:81/x"), s("evil.com/x"));
     assert_eq!(n("wss://evil.com/s"), s("evil.com/s"));
     assert_eq!(n("//evil.com"), s("evil.com"));
@@ -47,9 +53,26 @@ fn normalize_basics() {
 #[test]
 fn normalize_rejects() {
     for bad in [
-        "ftp://x.com", "", "   ", "a.com/x\ny.com", "javascript:alert(1)", "file:///x", "a b.com",
-        "a*b.com", "a..com", "http://", "https://", "*.", ".", "/", "?a=1", "a.com/x\ty", "a.com\u{0}",
-        "a.com/x\u{7f}", "evil.com:99999", "data:text/html,x",
+        "ftp://x.com",
+        "",
+        "   ",
+        "a.com/x\ny.com",
+        "javascript:alert(1)",
+        "file:///x",
+        "a b.com",
+        "a*b.com",
+        "a..com",
+        "http://",
+        "https://",
+        "*.",
+        ".",
+        "/",
+        "?a=1",
+        "a.com/x\ty",
+        "a.com\u{0}",
+        "a.com/x\u{7f}",
+        "evil.com:99999",
+        "data:text/html,x",
     ] {
         assert_eq!(n(bad), None, "{bad:?}");
     }
@@ -72,8 +95,17 @@ fn normalize_www_rules() {
 #[test]
 fn normalize_is_idempotent() {
     for x in [
-        "www.www.x.com", "https://WWW.Ads.X.net:8443/Banner/?q#h", "*.evil.com.", "bücher.de", "::1", "www.com",
-        "a.com/b//", "http://[::1]:80/P", "www.www.com", "x.com/a://b", "Évil.com/Ü",
+        "www.www.x.com",
+        "https://WWW.Ads.X.net:8443/Banner/?q#h",
+        "*.evil.com.",
+        "bücher.de",
+        "::1",
+        "www.com",
+        "a.com/b//",
+        "http://[::1]:80/P",
+        "www.www.com",
+        "x.com/a://b",
+        "Évil.com/Ü",
     ] {
         let a = n(x).unwrap_or_else(|| panic!("{x:?} rejected"));
         assert_eq!(n(&a), Some(a.clone()), "{x:?}");
@@ -86,8 +118,13 @@ fn normalize_is_idempotent() {
 fn blocks_host_and_subdomains() {
     let p = pats(&["evil.com"]);
     for u in [
-        "https://sub.evil.com/a", "https://evil.com", "https://EVIL.com", "https://www.evil.com",
-        "http://evil.com/x", "https://evil.com./x", "https://evil.com:8443/x",
+        "https://sub.evil.com/a",
+        "https://evil.com",
+        "https://EVIL.com",
+        "https://www.evil.com",
+        "http://evil.com/x",
+        "https://evil.com./x",
+        "https://evil.com:8443/x",
     ] {
         assert!(is_blocked_url(u, &p), "{u}");
     }
@@ -117,12 +154,21 @@ fn ws_and_wss_are_blocked_like_http() {
 fn path_patterns_match_on_segment_boundary() {
     let p = pats(&["x.net/banner"]);
     for u in [
-        "https://x.net/banner", "https://x.net/banner/", "https://x.net/banner/a", "https://x.net/banner?x=1",
-        "https://www.x.net/banner/1.png", "https://sub.x.net/banner#f",
+        "https://x.net/banner",
+        "https://x.net/banner/",
+        "https://x.net/banner/a",
+        "https://x.net/banner?x=1",
+        "https://www.x.net/banner/1.png",
+        "https://sub.x.net/banner#f",
     ] {
         assert!(is_blocked_url(u, &p), "{u}");
     }
-    for u in ["https://x.net/bannerx", "https://x.net/other", "https://y.net/banner", "https://x.net/Banner"] {
+    for u in [
+        "https://x.net/bannerx",
+        "https://x.net/other",
+        "https://y.net/banner",
+        "https://x.net/Banner",
+    ] {
         assert!(!is_blocked_url(u, &p), "{u}");
     }
 }
@@ -131,13 +177,26 @@ fn path_patterns_match_on_segment_boundary() {
 fn never_blocks_other_schemes_or_garbage() {
     let p = pats(&["evil.com", "blank", "blocklist", "text/html,x"]);
     for u in [
-        "about:blank", "data:text/html,x", "data:text/html,evil.com", "file:///evil.com/a", "shiper://blocklist",
-        "pas une url", "", "ftp://evil.com", "http://", "https://[", "\u{0}", "http://%zz",
+        "about:blank",
+        "data:text/html,x",
+        "data:text/html,evil.com",
+        "file:///evil.com/a",
+        "shiper://blocklist",
+        "pas une url",
+        "",
+        "ftp://evil.com",
+        "http://",
+        "https://[",
+        "\u{0}",
+        "http://%zz",
     ] {
         assert!(!is_blocked_url(u, &p), "{u:?}");
     }
     // garbage patterns do not panic either
-    assert!(!is_blocked_url("https://a.com", &pats(&["", "  ", "/", "é", "[::"])));
+    assert!(!is_blocked_url(
+        "https://a.com",
+        &pats(&["", "  ", "/", "é", "[::"])
+    ));
 }
 
 #[test]
@@ -175,7 +234,16 @@ fn add_persists_normalizes_and_dedupes() {
 fn add_rejects_garbage_and_writes_nothing() {
     let (_d, f) = setup();
     let mut b = opened(&f);
-    for bad in ["ftp://x.com", "a b", "", "https://", "/", "a.com\nb.com", "a.com\r\nb.com", "a\u{0}.com"] {
+    for bad in [
+        "ftp://x.com",
+        "a b",
+        "",
+        "https://",
+        "/",
+        "a.com\nb.com",
+        "a.com\r\nb.com",
+        "a\u{0}.com",
+    ] {
         assert!(b.add(bad).is_err(), "{bad:?}");
     }
     assert!(b.entries().is_empty());
@@ -210,10 +278,16 @@ fn set_enabled_touches_only_the_line() {
     fs::write(&f, "# my list\n\nevil.com\n# note\nads.net\n").unwrap();
     let mut b = opened(&f);
     b.set_enabled("evil.com", false).unwrap();
-    assert_eq!(fs::read_to_string(&f).unwrap(), "# my list\n\n#off evil.com\n# note\nads.net\n");
+    assert_eq!(
+        fs::read_to_string(&f).unwrap(),
+        "# my list\n\n#off evil.com\n# note\nads.net\n"
+    );
     assert_eq!(b.patterns(), vec!["ads.net"]);
     b.set_enabled("evil.com", true).unwrap();
-    assert_eq!(fs::read_to_string(&f).unwrap(), "# my list\n\nevil.com\n# note\nads.net\n");
+    assert_eq!(
+        fs::read_to_string(&f).unwrap(),
+        "# my list\n\nevil.com\n# note\nads.net\n"
+    );
     assert_eq!(opened(&f).patterns(), vec!["evil.com", "ads.net"]);
 }
 
@@ -223,9 +297,15 @@ fn add_and_remove_preserve_comments_and_blanks() {
     fs::write(&f, "# my list\nevil.com\n\n# trailing note\n").unwrap();
     let mut b = opened(&f);
     b.add("new.org").unwrap();
-    assert_eq!(fs::read_to_string(&f).unwrap(), "# my list\nevil.com\n\n# trailing note\nnew.org\n");
+    assert_eq!(
+        fs::read_to_string(&f).unwrap(),
+        "# my list\nevil.com\n\n# trailing note\nnew.org\n"
+    );
     b.remove("evil.com").unwrap();
-    assert_eq!(fs::read_to_string(&f).unwrap(), "# my list\n\n# trailing note\nnew.org\n");
+    assert_eq!(
+        fs::read_to_string(&f).unwrap(),
+        "# my list\n\n# trailing note\nnew.org\n"
+    );
 }
 
 #[test]
@@ -259,9 +339,15 @@ fn crlf_files_are_read_and_style_is_kept() {
     let mut b = opened(&f);
     assert_eq!(b.patterns(), vec!["a.com", "b.com"]);
     b.add("c.com").unwrap();
-    assert_eq!(fs::read_to_string(&f).unwrap(), "a.com\r\n  # note\r\n\r\nb.com\r\nc.com\r\n");
+    assert_eq!(
+        fs::read_to_string(&f).unwrap(),
+        "a.com\r\n  # note\r\n\r\nb.com\r\nc.com\r\n"
+    );
     b.set_enabled("a.com", false).unwrap();
-    assert_eq!(fs::read_to_string(&f).unwrap(), "#off a.com\r\n  # note\r\n\r\nb.com\r\nc.com\r\n");
+    assert_eq!(
+        fs::read_to_string(&f).unwrap(),
+        "#off a.com\r\n  # note\r\n\r\nb.com\r\nc.com\r\n"
+    );
 }
 
 #[test]
@@ -290,7 +376,10 @@ fn writes_are_atomic_and_create_parent() {
     b.load().unwrap();
     b.add("x.com").unwrap();
     assert_eq!(fs::read_to_string(&nested).unwrap(), "x.com\n");
-    let names: Vec<_> = fs::read_dir(nested.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let names: Vec<_> = fs::read_dir(nested.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
     assert_eq!(names.len(), 1);
 }
 
@@ -314,4 +403,46 @@ fn unreadable_file_locks_edits() {
     assert!(b.remove("x.com").is_err());
     assert!(b.set_enabled("x.com", false).is_err());
     assert!(f.is_dir());
+}
+
+#[test]
+fn any_enabled_line_makes_the_pattern_enabled() {
+    let (_d, f) = setup();
+    fs::write(&f, "#off a.com\na.com\n").unwrap();
+    let mut b = opened(&f);
+    assert_eq!(b.entries(), vec![e("a.com", true)]);
+    assert!(b.is_blocked("https://a.com"));
+    b.set_enabled("a.com", false).unwrap();
+    assert_eq!(fs::read_to_string(&f).unwrap(), "#off a.com\n#off a.com\n");
+    assert!(!b.is_blocked("https://a.com"));
+    b.remove("a.com").unwrap();
+    assert_eq!(fs::read_to_string(&f).unwrap(), "");
+}
+
+#[test]
+fn edits_are_refused_until_load_is_called() {
+    let (_d, f) = setup();
+    fs::write(&f, "# keep\nold.com\n").unwrap();
+    let mut b = Blocklist::open(f.clone());
+    assert!(b.add("new.com").is_err());
+    assert!(b.remove("old.com").is_err());
+    assert!(b.set_enabled("old.com", false).is_err());
+    assert_eq!(fs::read_to_string(&f).unwrap(), "# keep\nold.com\n");
+    b.load().unwrap();
+    b.add("new.com").unwrap();
+    assert_eq!(
+        fs::read_to_string(&f).unwrap(),
+        "# keep\nold.com\nnew.com\n"
+    );
+}
+
+#[test]
+fn utf8_bom_is_ignored_and_dropped_on_rewrite() {
+    let (_d, f) = setup();
+    fs::write(&f, "\u{feff}a.com\nb.com\n").unwrap();
+    let mut b = opened(&f);
+    assert_eq!(b.patterns(), vec!["a.com", "b.com"]);
+    assert!(b.is_blocked("https://a.com"));
+    b.add("c.com").unwrap();
+    assert_eq!(fs::read_to_string(&f).unwrap(), "a.com\nb.com\nc.com\n");
 }

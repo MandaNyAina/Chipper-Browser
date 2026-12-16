@@ -8,7 +8,10 @@ fn writes_and_overwrites_without_leftovers() {
     write_atomic(&f, b"one").unwrap();
     write_atomic(&f, b"two").unwrap();
     assert_eq!(fs::read(&f).unwrap(), b"two");
-    let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let names: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
     assert_eq!(names.len(), 1);
 }
 
@@ -26,7 +29,10 @@ fn cleans_temp_file_when_rename_fails() {
     let target = dir.path().join("target");
     fs::create_dir(&target).unwrap(); // renaming a file over a directory fails
     assert!(write_atomic(&target, b"data").is_err());
-    let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let names: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
     assert_eq!(names, vec![std::ffi::OsString::from("target")]);
 }
 
