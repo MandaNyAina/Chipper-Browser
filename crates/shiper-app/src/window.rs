@@ -182,6 +182,26 @@ wrap_window_delegate! {
             can_close()
         }
 
+        // cef-rs' trait defaults return 0 where CEF's C++ defaults return true: without
+        // these the window has no traffic-light buttons, cannot be resized, minimized or
+        // zoomed by the user, and Views does not make it fullscreen-capable (the green
+        // button and the system "Enter Full Screen" then do nothing).
+        fn with_standard_window_buttons(&self, _window: Option<&mut Window>) -> i32 {
+            1
+        }
+
+        fn can_resize(&self, _window: Option<&mut Window>) -> i32 {
+            1
+        }
+
+        fn can_maximize(&self, _window: Option<&mut Window>) -> i32 {
+            1
+        }
+
+        fn can_minimize(&self, _window: Option<&mut Window>) -> i32 {
+            1
+        }
+
         fn initial_bounds(&self, _window: Option<&mut Window>) -> Rect {
             centered_bounds()
         }
