@@ -145,3 +145,35 @@ fn property_hostile_inputs_never_leak() {
         }
     }
 }
+
+#[test]
+fn exact_script_strips_trailing_dots_and_lowercases_host() {
+    let s = build_pac(&v(&["Evil.com", "b.example"]));
+    assert_eq!(
+        s,
+        "function FindProxyForURL(url, host) { host = host.toLowerCase().replace(/[.]+$/, ''); \
+         var B = [\"evil.com\",\"b.example\"]; for (var i = 0; i < B.length; i++) { \
+         if (host == B[i] || dnsDomainIs(host, '.' + B[i])) return 'PROXY 127.0.0.1:9'; } \
+         return 'DIRECT'; }"
+    );
+}
+
+#[test]
+fn host_normalization_runs_before_matching() {
+    // The JS normalizes `host` (lowercase, then every trailing dot: "a.com.", "a.com..",
+    // "A.COM.") before the comparison loop.
+    let s = build_pac(&v(&["a.com"]));
+    let norm = s
+        .find("host = host.toLowerCase().replace(/[.]+$/, '');")
+        .unwrap();
+    let cmp = s.find("host == B[i]").unwrap();
+    assert!(norm < cmp);
+}
+
+#[test]
+fn exact_empty_script() {
+    assert_eq!(
+        build_pac(&[]),
+        "function FindProxyForURL(url, host) { return 'DIRECT'; }"
+    );
+}

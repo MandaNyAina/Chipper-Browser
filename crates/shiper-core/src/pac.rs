@@ -12,6 +12,9 @@
 ///   pass punycode) are skipped rather than emitted broken. This also means no quote, backslash,
 ///   `<` or line break from an input can ever reach the script, so `</script>` and string
 ///   injection are impossible by construction;
+/// - the request host is lowercased and stripped of trailing dots before matching, so the
+///   fully-qualified `evil.com.` (and `EVIL.COM..`) cannot evade an `evil.com` entry (the
+///   regex is written `[.]` so the script stays free of backslashes);
 /// - with no usable host the script always returns `DIRECT`.
 pub fn build_pac(patterns: &[String]) -> String {
     let mut hosts: Vec<String> = Vec::new();
@@ -30,7 +33,7 @@ pub fn build_pac(patterns: &[String]) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "function FindProxyForURL(url, host) {{ host = host.toLowerCase(); var B = [{list}]; \
+        "function FindProxyForURL(url, host) {{ host = host.toLowerCase().replace(/[.]+$/, ''); var B = [{list}]; \
          for (var i = 0; i < B.length; i++) {{ if (host == B[i] || dnsDomainIs(host, '.' + B[i])) \
          return 'PROXY 127.0.0.1:9'; }} return 'DIRECT'; }}"
     )
