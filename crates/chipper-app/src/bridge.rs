@@ -345,6 +345,7 @@ pub fn blocklist_state_json(
     entries: &[BlocklistEntry],
     locked: Option<&str>,
     warning: Option<&str>,
+    ad_lists: &serde_json::Value,
 ) -> String {
     let disabled = entries.iter().filter(|e| !e.enabled).count();
     serde_json::json!({
@@ -353,6 +354,7 @@ pub fn blocklist_state_json(
         "disabled": disabled,
         "locked": locked,
         "warning": warning,
+        "adLists": ad_lists,
     })
     .to_string()
 }
@@ -1055,12 +1057,22 @@ mod tests {
             },
         ];
         assert_eq!(
-            blocklist_state_json(&entries, None, None),
-            r#"{"blocked":2,"disabled":1,"entries":[{"enabled":true,"httpOnly":false,"pattern":"ads.example"},{"enabled":false,"httpOnly":true,"pattern":"t.example/p"},{"enabled":true,"httpOnly":false,"pattern":"x.example"}],"locked":null,"warning":null}"#
+            blocklist_state_json(
+                &entries,
+                None,
+                None,
+                &serde_json::json!({"starter":false,"lists":[]})
+            ),
+            r#"{"adLists":{"lists":[],"starter":false},"blocked":2,"disabled":1,"entries":[{"enabled":true,"httpOnly":false,"pattern":"ads.example"},{"enabled":false,"httpOnly":true,"pattern":"t.example/p"},{"enabled":true,"httpOnly":false,"pattern":"x.example"}],"locked":null,"warning":null}"#
         );
         assert_eq!(
-            blocklist_state_json(&[], Some("locked </script>"), Some("ws \"note\"")),
-            r#"{"blocked":0,"disabled":0,"entries":[],"locked":"locked </script>","warning":"ws \"note\""}"#
+            blocklist_state_json(
+                &[],
+                Some("locked </script>"),
+                Some("ws \"note\""),
+                &serde_json::Value::Null
+            ),
+            r#"{"adLists":null,"blocked":0,"disabled":0,"entries":[],"locked":"locked </script>","warning":"ws \"note\""}"#
         );
     }
 

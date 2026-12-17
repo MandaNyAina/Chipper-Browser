@@ -66,6 +66,7 @@ pub fn start(base: &str) {
     let mut s = Seq(0);
     popups(&mut s, &base);
     tab_strip(&mut s, &base);
+    filter_lists(&mut s, &base);
     s.then(800, |_| {
         report();
         window::request_quit();
@@ -81,7 +82,7 @@ fn log_start() {
 fn popups(s: &mut Seq, base: &str) {
     s.then(0, |t| activate_app(t));
     // The fixture lists are loaded (cache) or downloaded from the local server (fetch).
-    s.then(3500, |_| {
+    s.then(5500, |_| {
         let engine = crate::adblock_runtime::current();
         let opener = "http://stream.test.example/";
         let hit = |u: &str| engine.as_ref().is_some_and(|e| e.check_popup(u, opener));
@@ -542,5 +543,117 @@ fn strip_shots(s: &mut Seq, base: &str, dark: bool) {
             emulate_all(t, dark);
         });
         s.then(600, move |t| shot(t, &format!("{th}-strip-{n}-tabs")));
+    }
+}
+
+// ------------------------------------------------------------------ 3. filter lists
+
+/// The blocklist page's rendered ad lists, into the tab's title as `ADL:<json>`.
+const ADL: &str = "document.title='ADL:'+JSON.stringify([...document.querySelectorAll('#ad-lists .ad-list')].map(r=>({id:r.dataset.id,name:r.querySelector('.ad-list-name').textContent,state:r.querySelector('.ad-list-state').textContent,detail:r.querySelector('.ad-list-detail').textContent})))";
+
+fn filter_lists(s: &mut Seq, base: &str) {
+    // The app fetched the fixture lists from the local server (LISTS_MODE=fetch): the five
+    // that exist are active, the one the server answers 404 for is failed.
+    s.then(500, |_| {
+        let st = crate::adblock_runtime::list_status();
+        let by = |id: &str| st.iter().find(|x| x.id == id).cloned();
+        let state = |id: &str| by(id).map(|x| x.state).unwrap_or("missing");
+        check(
+            "lists_fixture_lists_active_and_the_failed_one_reported",
+            st.len() == 6
+                && [
+                    "easylist",
+                    "easyprivacy",
+                    "adguard-base",
+                    "adguard-popups",
+                    "adguard-tracking",
+                ]
+                .iter()
+                .all(|id| state(id) == "active")
+                && state("adguard-french") == "failed"
+                && by("adguard-french")
+                    .and_then(|x| x.error)
+                    .is_some_and(|e| e.contains("404")),
+            json!(
+                st.iter()
+                    .map(|x| json!([x.id, x.state, x.bytes, x.error]))
+                    .collect::<Vec<_>>()
+            ),
+        );
+    });
+    // A rule of each fixture list blocks, although one list failed.
+    let b = base.to_string();
+    s.then(300, move |t| {
+        set_var("lists_n0", json!(rec(|r| r.resources.len()).unwrap_or(0)));
+        let l = t.new_tab(&format!("{b}/lists.html"));
+        set_var("lists_tab", json!(l));
+    });
+    s.then(2500, |t| {
+        let page = find(t, var_u32("lists_tab"));
+        let res: Value = page["title"]
+            .as_str()
+            .and_then(|x| x.strip_prefix("L:"))
+            .and_then(|x| serde_json::from_str(x).ok())
+            .unwrap_or(Value::Null);
+        check(
+            "lists_rules_of_every_active_list_block_and_a_control_loads",
+            res["easyprivacy"] == "blocked"
+                && res["adguardBase"] == "blocked"
+                && res["adguardTracking"] == "blocked"
+                && res["easylist"] == "blocked"
+                && res["control"] == "loaded",
+            res,
+        );
+        t.close(var_u32("lists_tab"));
+    });
+    // The Blocklist page shows which lists are active.
+    s.then(500, |t| {
+        t.open_blocklist();
+    });
+    s.then(1800, |t| {
+        let id = t
+            .snapshot()
+            .iter()
+            .find(|x| x.url.starts_with("chipper://blocklist"))
+            .map(|x| x.id)
+            .unwrap_or(0);
+        set_var("bl", json!(id));
+        super::js_in_tab(t, id, ADL);
+    });
+    s.then(500, |t| {
+        let rows: Value = find(t, var_u32("bl"))["title"]
+            .as_str()
+            .and_then(|x| x.strip_prefix("ADL:"))
+            .and_then(|x| serde_json::from_str(x).ok())
+            .unwrap_or(Value::Null);
+        let tag = |id: &str| {
+            rows.as_array()
+                .and_then(|a| a.iter().find(|r| r["id"] == id))
+                .map(|r| r["state"].as_str().unwrap_or("").to_string())
+        };
+        check(
+            "lists_blocklist_page_shows_which_lists_are_active",
+            rows.as_array().map(|a| a.len()) == Some(6)
+                && tag("easylist").as_deref() == Some("Active")
+                && tag("adguard-base").as_deref() == Some("Active")
+                && tag("adguard-popups").as_deref() == Some("Active")
+                && tag("adguard-tracking").as_deref() == Some("Active")
+                && tag("easyprivacy").as_deref() == Some("Active")
+                && tag("adguard-french").as_deref() == Some("Failed"),
+            rows,
+        );
+    });
+    for dark in [false, true] {
+        let th = if dark { "dark" } else { "light" };
+        s.then(300, move |t| {
+            theme(t, dark);
+        });
+        s.then(700, move |t| {
+            emulate_all(t, dark);
+        });
+        s.then(500, move |t| {
+            super::js_in_tab(t, var_u32("bl"), "window.scrollTo(0, 100000)");
+            shot(t, &format!("{th}-blocklist-lists"));
+        });
     }
 }

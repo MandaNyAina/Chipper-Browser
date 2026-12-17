@@ -171,7 +171,21 @@ Un onglet ouvert par une page (popup, `target=_blank`, clic du milieu) et que vo
 ## Listes de publicités
 
 - Une liste de départ est **embarquée** dans le binaire (`crates/chipper-app/resources/seed-filters.txt`) : les publicités les plus courantes sont bloquées dès la première requête, même hors ligne.
-- Au démarrage, si les listes en cache (`adblock/lists.txt`) manquent ou ont plus de **7 jours**, EasyList et EasyPrivacy (`https://easylist.to/easylist/easylist.txt` et `easyprivacy.txt`) sont téléchargées par un fil d'arrière-plan, puis le moteur est remplacé à chaud. Le cache est lu au démarrage, la liste de départ ne sert que sans cache. Si le moteur plante sur une requête, il est écarté puis reconstruit aussitôt, en arrière-plan, depuis le cache (sinon la liste de départ), sans attendre le prochain rafraîchissement. Le téléchargement est d'environ 3,7 Mo.
+- Au démarrage, si les listes en cache manquent ou ont plus de **7 jours**, six listes sont téléchargées par un fil d'arrière-plan, puis le moteur est remplacé à chaud :
+
+  | liste | adresse |
+  |---|---|
+  | EasyList | `https://easylist.to/easylist/easylist.txt` |
+  | EasyPrivacy | `https://easylist.to/easylist/easyprivacy.txt` |
+  | AdGuard Base (filtre 2) | `https://filters.adtidy.org/extension/ublock/filters/2.txt` |
+  | AdGuard French (filtre 16) | `https://filters.adtidy.org/extension/ublock/filters/16.txt` |
+  | AdGuard Popups (filtre 19) | `https://filters.adtidy.org/extension/ublock/filters/19.txt` |
+  | AdGuard Tracking Protection (filtre 3) | `https://filters.adtidy.org/extension/ublock/filters/3.txt` |
+
+  Les quatre listes AdGuard sont la variante **compatible uBlock** (`/extension/ublock/`) ; leurs adresses et numéros viennent des métadonnées publiées par AdGuard (`https://filters.adtidy.org/extension/ublock/filters.json`, relevées le 17/12/2026). L'extension AdGuard elle-même ne peut pas être chargée : CEF 158 n'a plus d'API d'extensions en style Alloy. La liste AdGuard Base contient déjà EasyList ; EasyList reste séparée pour qu'un téléchargement raté de la liste AdGuard laisse au moins ces règles.
+- **Chaque liste est téléchargée, validée et mise en cache séparément** (`adblock/lists/<id>.txt`). Une liste qui échoue (réseau, réponse qui n'est pas une liste, trop peu de règles) est laissée de côté, **les autres s'appliquent quand même**, et la liste en échec est retentée plus tard (1, 5 puis 30 minutes) ; si elle avait une copie en cache, cette copie reste utilisée. La page `chipper://blocklist` affiche sous votre liste la **liste des filtres publics** et leur état (Active, Failed, Waiting, Not downloaded), leur taille et la date de la dernière copie.
+- **Licence : les listes ne sont jamais embarquées ni redistribuées.** Les listes AdGuard sont sous GPL-3.0 (le dépôt `AdguardFilters` ; EasyList : CC BY-SA 3.0 / GPL-3.0) : elles sont téléchargées sur la machine de l'utilisateur au moment de l'exécution, depuis les serveurs de leurs auteurs, et seule la petite liste de départ écrite à la main (`seed-filters.txt`) fait partie du binaire. Le projet ne doit donc pas les copier dans le dépôt ni dans le `.app` ; le volume est d'environ 30 Mo par semaine pour les six listes (AdGuard Tracking Protection fait 19 Mo à elle seule, et le moteur compilé occupe environ 40 Mo de cache et de mémoire).
+- Le moteur « popup » (`$popup` / `$document`, voir « Permissions et popups ») est construit à partir de ces mêmes listes. Les règles d'AdGuard Popups qui sont des règles cosmétiques ou des scripts (`##`, `#%#`, `##+js(...)`) ne sont **pas** appliquées : le moteur ne filtre que les requêtes réseau.
 - `CHIPPER_NO_ADLIST_FETCH=1` désactive le téléchargement (la liste en cache ou celle de départ reste utilisée), par exemple :
 
 ```sh
@@ -221,10 +235,10 @@ Ce que le navigateur ne fait pas, ou fait autrement :
 - **Pas de téléchargements** : les téléchargements sont annulés silencieusement, sans boîte de dialogue ni message.
 - **`window.open` ne relie pas la popup à la page d'origine** : l'onglet ouvert n'a pas de `window.opener` et `window.open()` retourne `null`. Les connexions par popup (OAuth, 3-D Secure…) qui rendent la main à la page d'origine ne fonctionnent donc pas.
 - **Toute popup s'ouvre en arrière-plan**, même celle d'un lien `target=_blank` sur lequel vous venez de cliquer : l'onglet apparaît dans la barre, c'est à vous d'y passer.
-- **Téléchargement des listes** : environ 3,7 Mo toutes les 7 jours, sur `easylist.to` (désactivable, voir plus haut).
+- **Téléchargement des listes** : environ 30 Mo toutes les 7 jours (six listes, voir plus haut), sur `easylist.to` et `filters.adtidy.org` (désactivable, voir plus haut). Le moteur compilé de toutes les listes prend plusieurs centaines de Mo de mémoire pendant sa construction.
 - **Menu des favoris natif** : tant qu'il est ouvert, la page et la barre d'outils sont en pause (la boucle de menu d'AppKit bloque les tâches de CEF), et il peut dépasser le bord droit de la fenêtre.
 - **Non testé à la main** : un vrai appui sur F11 (sur un clavier Mac, F11 est souvent « Afficher le bureau » et n'arrive peut-être jamais à l'app : utilisez `Ctrl+Cmd+F` ou le bouton), le bouton vert de la fenêtre, le trackpad et Mission Control, plusieurs écrans et densités (DPI), VoiceOver, les méthodes de saisie (IME), le survol réel à la souris. Le banc d'essai (debug) pilote CEF et le DOM, pas un humain.
 
 ## Licence et polices
 
-L'interface n'utilise qu'une police, **Nunito** (variable, graisses 200 à 1000), embarquée dans l'application et servie localement : aucune requête externe. Elle est sous SIL Open Font License 1.1 (texte, source et empreinte SHA-256 dans `crates/chipper-app/ui/fonts/LICENSES.md`). Les graisses sont une échelle de jetons CSS (`--w-regular` 400 pour tout le texte, `--w-medium` 500 pour l'onglet actif et les petites pastilles, `--w-semibold` 600 pour les boutons et les titres de section, `--w-bold` 700 pour les titres de page). La notice native « Press Esc to exit full screen » est dessinée par un libellé natif et garde la police système. Les listes EasyList et EasyPrivacy sont téléchargées depuis easylist.to selon leurs propres licences.
+L'interface n'utilise qu'une police, **Nunito** (variable, graisses 200 à 1000), embarquée dans l'application et servie localement : aucune requête externe. Elle est sous SIL Open Font License 1.1 (texte, source et empreinte SHA-256 dans `crates/chipper-app/ui/fonts/LICENSES.md`). Les graisses sont une échelle de jetons CSS (`--w-regular` 400 pour tout le texte, `--w-medium` 500 pour l'onglet actif et les petites pastilles, `--w-semibold` 600 pour les boutons et les titres de section, `--w-bold` 700 pour les titres de page). La notice native « Press Esc to exit full screen » est dessinée par un libellé natif et garde la police système. Les listes de filtres (EasyList, EasyPrivacy, AdGuard) sont téléchargées depuis easylist.to et filters.adtidy.org selon leurs propres licences, jamais redistribuées avec l'application.

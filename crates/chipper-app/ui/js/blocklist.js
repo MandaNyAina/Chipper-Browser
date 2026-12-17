@@ -22,9 +22,18 @@ const els = {
   noteText: $("#pattern-note-text"),
   list: $("#list"),
   empty: $("#empty"),
+  adLists: $("#ad-lists"),
+  adStarter: $("#ad-starter"),
 };
 
-let state = { entries: [], blocked: 0, disabled: 0, locked: null, warning: null };
+let state = {
+  entries: [],
+  blocked: 0,
+  disabled: 0,
+  locked: null,
+  warning: null,
+  adLists: { starter: false, lists: [] },
+};
 let busy = false;
 
 function send(msg) {
@@ -138,7 +147,49 @@ function renderRow(e) {
   return li;
 }
 
+const LIST_STATES = {
+  active: "Active",
+  failed: "Failed",
+  pending: "Waiting",
+  off: "Not downloaded",
+};
+
+function megabytes(n) {
+  return n >= 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB";
+}
+
+/** The ad filter lists and which are active (all text set with textContent). */
+function renderAdLists() {
+  const info = state.adLists && typeof state.adLists === "object" ? state.adLists : {};
+  const lists = Array.isArray(info.lists) ? info.lists : [];
+  els.adLists.replaceChildren(
+    ...lists.map((l) => {
+      const li = document.createElement("li");
+      li.className = "ad-list " + String(l.state);
+      li.dataset.id = String(l.id);
+      const name = document.createElement("span");
+      name.className = "ad-list-name";
+      name.textContent = l.name;
+      const detail = document.createElement("span");
+      detail.className = "ad-list-detail";
+      const parts = [];
+      if (l.bytes) parts.push(megabytes(l.bytes));
+      if (l.updated) parts.push("updated " + new Date(l.updated * 1000).toLocaleDateString());
+      if (l.error) parts.push("last download failed");
+      detail.textContent = parts.join(" \u00b7 ");
+      if (l.error) detail.title = String(l.error);
+      const tag = document.createElement("span");
+      tag.className = "tag ad-list-state";
+      tag.textContent = LIST_STATES[l.state] || String(l.state);
+      li.append(name, detail, tag);
+      return li;
+    }),
+  );
+  els.adStarter.hidden = !info.starter;
+}
+
 function render() {
+  renderAdLists();
   const entries = Array.isArray(state.entries) ? state.entries : [];
   els.count.textContent = (state.blocked | 0) + " blocked / " + (state.disabled | 0) + " disabled";
   els.list.replaceChildren(...entries.map(renderRow));
@@ -253,6 +304,15 @@ els.input.addEventListener("keydown", (e) => {
 });
 
 // ------------------------------------------------------------------ start
+
+// The lists are downloaded in the background: look again whenever the page is shown.
+window.addEventListener("focus", () => {
+  if (busy) return;
+  send({ op: "blocklist.list" }).then(
+    (next) => next && typeof next === "object" && apply(next),
+    () => {},
+  );
+});
 
 render();
 send({ op: "blocklist.list" }).then(apply, (e) =>

@@ -61,7 +61,12 @@ pub fn state(svc: &BlocklistService, warning: Option<&str>) -> String {
             })
             .collect()
     });
-    bridge::blocklist_state_json(&entries, svc.warning(), warning)
+    bridge::blocklist_state_json(
+        &entries,
+        svc.warning(),
+        warning,
+        &crate::adblock_runtime::lists_json(),
+    )
 }
 
 /// Runs one blocklist op. `Ok` = the reply JSON, `Err` = a message for the page.
@@ -118,8 +123,13 @@ mod tests {
         Op::BlocklistAdd { pattern: p.into() }
     }
 
+    /// A reply as JSON, without `adLists` (the process-wide ad-list status, which other
+    /// tests of the process may change).
     fn v(s: &str) -> Value {
-        serde_json::from_str(s).unwrap()
+        let mut v: Value = serde_json::from_str(s).unwrap();
+        assert!(v["adLists"]["lists"].is_array(), "adLists is always sent");
+        v.as_object_mut().unwrap().remove("adLists");
+        v
     }
 
     #[test]
@@ -138,8 +148,8 @@ mod tests {
         );
         let (_d, _p, empty) = loaded("");
         assert_eq!(
-            run(&empty, &Op::BlocklistList).unwrap(),
-            r#"{"blocked":0,"disabled":0,"entries":[],"locked":null,"warning":null}"#
+            v(&run(&empty, &Op::BlocklistList).unwrap()),
+            json!({"blocked":0,"disabled":0,"entries":[],"locked":null,"warning":null})
         );
     }
 

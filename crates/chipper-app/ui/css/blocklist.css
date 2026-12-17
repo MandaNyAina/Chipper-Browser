@@ -363,6 +363,74 @@ h1 {
   opacity: 0.5;
 }
 
+/* ------------------------------------------------------------------ ad filter lists */
+
+.lists {
+  margin-top: var(--s-7);
+}
+
+.section-h {
+  margin: 0 0 var(--s-2);
+  font-size: 20px;
+  font-weight: var(--w-semibold);
+  line-height: 1.25;
+}
+
+.lists-lead,
+.lists-note {
+  max-width: 62ch;
+  margin: 0 0 var(--s-4);
+  color: var(--p-muted);
+  font-size: 15px;
+}
+
+.lists-note {
+  margin: var(--s-3) 0 0;
+}
+
+.ad-lists {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-radius: var(--r-md);
+  background: var(--p-surface);
+}
+
+.ad-list {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-height: var(--target);
+  padding: var(--s-2) var(--s-4);
+}
+
+.ad-list + .ad-list {
+  box-shadow: inset 0 1px 0 var(--p-line);
+}
+
+.ad-list-name {
+  flex: none;
+  font-weight: var(--w-semibold);
+}
+
+.ad-list-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--p-muted);
+  font-size: var(--t-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ad-list.active .ad-list-state {
+  color: var(--p-accent);
+}
+
+.ad-list.failed .ad-list-state {
+  color: var(--p-danger);
+}
+
 /* ------------------------------------------------------------------ empty state */
 
 .empty {

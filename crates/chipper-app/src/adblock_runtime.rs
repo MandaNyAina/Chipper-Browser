@@ -7,9 +7,15 @@
 //!    rebuilt from `lists.txt`;
 //! 2. the seed list compiled into the binary (`resources/seed-filters.txt`, original
 //!    hand-written rules; EasyList/EasyPrivacy text is never embedded: license);
-//! 3. network refresh of EasyList + EasyPrivacy in a background thread when the cache is
-//!    missing or older than 7 days (`chipper_core::adblock::cache_is_stale`), with retries
-//!    (`retry_delay`). Disabled by `CHIPPER_NO_ADLIST_FETCH=1`.
+//! 3. network refresh of the [`LISTS`] (EasyList, EasyPrivacy and four AdGuard lists, all
+//!    downloaded at runtime, never embedded: licences) in a background thread when the
+//!    cache is missing or older than 7 days (`chipper_core::adblock::cache_is_stale`), with
+//!    retries (`retry_delay`). Disabled by `CHIPPER_NO_ADLIST_FETCH=1`.
+//!
+//! Each list is fetched, validated and cached on its own (`adblock/lists/<id>.txt`): a list
+//! that fails to download or validate is skipped (its previous copy is kept if there is
+//! one) and the others still apply; it is retried with the usual back-off. The state of
+//! every list (active, failed, waiting) is kept for the Blocklist page ([`lists_json`]).
 //!
 //! The engine lives behind [`SharedEngine`] (an `RwLock<Option<Arc<AdEngine>>>`): readers
 //! on CEF IO threads clone the `Arc` and never wait for a rebuild; a new engine replaces
@@ -22,22 +28,73 @@
 
 use chipper_core::adblock::{AdEngine, cache_is_stale, retry_delay};
 use chipper_core::fsutil::write_atomic;
+use serde::Serialize;
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime};
 
+/// One filter list the refresh downloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListSpec {
+    /// Short stable id, also the cache file name (`adblock/lists/<id>.txt`).
+    pub id: &'static str,
+    /// Name shown on the Blocklist page.
+    pub name: &'static str,
+    pub url: &'static str,
+}
+
 /// Lists fetched by the refresh, in this order.
-pub const LIST_URLS: [&str; 2] = [
-    "https://easylist.to/easylist/easylist.txt",
-    "https://easylist.to/easylist/easyprivacy.txt",
+///
+/// The four AdGuard lists are the uBlock-compatible variant (`/extension/ublock/`), whose
+/// URLs and ids (2, 16, 19, 3) come from AdGuard's own published metadata,
+/// `https://filters.adtidy.org/extension/ublock/filters.json` (checked 2026-12-17: "AdGuard
+/// Base filter" 2, "AdGuard French filter" 16, "AdGuard Popups filter" 19, "AdGuard
+/// Tracking Protection filter" 3). They are GPL-3.0 / CC BY-SA: fetched at runtime, never
+/// bundled or redistributed. AdGuard's Base list already contains EasyList; EasyList stays
+/// separate so that a failed Base download still leaves the EasyList rules.
+pub const LISTS: [ListSpec; 6] = [
+    ListSpec {
+        id: "easylist",
+        name: "EasyList",
+        url: "https://easylist.to/easylist/easylist.txt",
+    },
+    ListSpec {
+        id: "easyprivacy",
+        name: "EasyPrivacy",
+        url: "https://easylist.to/easylist/easyprivacy.txt",
+    },
+    ListSpec {
+        id: "adguard-base",
+        name: "AdGuard Base",
+        url: "https://filters.adtidy.org/extension/ublock/filters/2.txt",
+    },
+    ListSpec {
+        id: "adguard-french",
+        name: "AdGuard French",
+        url: "https://filters.adtidy.org/extension/ublock/filters/16.txt",
+    },
+    ListSpec {
+        id: "adguard-popups",
+        name: "AdGuard Popups",
+        url: "https://filters.adtidy.org/extension/ublock/filters/19.txt",
+    },
+    ListSpec {
+        id: "adguard-tracking",
+        name: "AdGuard Tracking Protection",
+        url: "https://filters.adtidy.org/extension/ublock/filters/3.txt",
+    },
 ];
+/// Debug builds only: base URL (`http://127.0.0.1:<port>/dir`) the bench serves fixture
+/// lists from, as `<base>/<id>.txt`, instead of the real [`LISTS`].
+pub const FIXTURE_BASE_ENV: &str = "CHIPPER_ADLIST_FIXTURE_BASE";
 /// Original seed rules (offline first-run fallback).
 pub const SEED: &str = include_str!("../resources/seed-filters.txt");
-/// Largest cache file read from disk.
-pub const MAX_CACHE_BYTES: u64 = 64 * 1024 * 1024;
-/// Largest list accepted from the network (each).
+/// Largest cache file read from disk (the serialized engine of every list is about 40 MB).
+pub const MAX_CACHE_BYTES: u64 = 128 * 1024 * 1024;
+/// Largest list accepted from the network (each; AdGuard Tracking Protection is 19 MB).
 pub const MAX_LIST_BYTES: u64 = 32 * 1024 * 1024;
 /// Whole-request timeout of one download.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -102,10 +159,11 @@ pub enum ListError {
 }
 
 /// Sanity check of a downloaded list: it must start with an `[Adblock ...]` header
-/// (after an optional BOM / leading whitespace) and contain at least
-/// [`MIN_RULE_LINES`] non-empty, non-comment lines.
+/// (after an optional BOM / leading whitespace; AdGuard writes it as `![Adblock Plus 2.0]`)
+/// and contain at least [`MIN_RULE_LINES`] non-empty, non-comment lines.
 pub fn validate_list(text: &str) -> Result<(), ListError> {
     let body = text.trim_start_matches('\u{feff}').trim_start();
+    let body = body.strip_prefix('!').unwrap_or(body);
     if !body.starts_with("[Adblock") {
         return Err(ListError::NotAFilterList);
     }
@@ -251,6 +309,100 @@ pub fn rebuild_in_background() {
     }
 }
 
+// ------------------------------------------------------------------ list status
+
+/// What the Blocklist page shows for one list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListStatus {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub url: &'static str,
+    /// `active` (its rules are in the engine), `failed` (the last download failed and
+    /// there is no copy), `pending` (not downloaded yet), `off` (downloads are disabled
+    /// and there is no copy).
+    pub state: &'static str,
+    /// Size of the cached list, 0 if there is none.
+    pub bytes: u64,
+    /// When the cached copy was downloaded (seconds since the epoch).
+    pub updated: Option<u64>,
+    /// Why the last download failed (the cached copy, if any, is still used).
+    pub error: Option<String>,
+}
+
+static STATUS: Mutex<Vec<ListStatus>> = Mutex::new(Vec::new());
+/// The engine in use was built from the embedded starter list only.
+static STARTER: AtomicBool = AtomicBool::new(false);
+
+fn status_lock() -> std::sync::MutexGuard<'static, Vec<ListStatus>> {
+    STATUS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The state of every list, in [`LISTS`] order.
+pub fn list_status() -> Vec<ListStatus> {
+    status_lock().clone()
+}
+
+/// The `adLists` part of the Blocklist page's state:
+/// `{"starter": bool, "lists": [ListStatus...]}`.
+pub fn lists_json() -> serde_json::Value {
+    serde_json::json!({
+        "starter": STARTER.load(Ordering::Relaxed),
+        "lists": list_status(),
+    })
+}
+
+fn secs(t: SystemTime) -> Option<u64> {
+    t.duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
+}
+
+/// Status of `spec` from what is cached on disk. `fetch`: downloads are enabled.
+fn status_from_disk(paths: &CachePaths, spec: &ListSpec, fetch: bool) -> ListStatus {
+    let meta = std::fs::metadata(paths.list_file(spec.id)).ok();
+    let (state, bytes, updated) = match meta {
+        Some(m) => ("active", m.len(), m.modified().ok().and_then(secs)),
+        None if fetch => ("pending", 0, None),
+        None => ("off", 0, None),
+    };
+    ListStatus {
+        id: spec.id,
+        name: spec.name,
+        url: spec.url,
+        state,
+        bytes,
+        updated,
+        error: None,
+    }
+}
+
+/// Initial statuses at startup. A cache written before the per-list files existed (only
+/// the joined `lists.txt`, EasyList + EasyPrivacy) counts as those two being active.
+pub fn initial_status(paths: &CachePaths, fetch: bool) -> Vec<ListStatus> {
+    let any_per_list = LISTS.iter().any(|l| paths.list_file(l.id).is_file());
+    let legacy = !any_per_list && paths.lists.is_file();
+    let legacy_time = std::fs::metadata(&paths.lists)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(secs);
+    LISTS
+        .iter()
+        .map(|spec| {
+            let mut st = status_from_disk(paths, spec, fetch);
+            if legacy && matches!(spec.id, "easylist" | "easyprivacy") {
+                st.state = "active";
+                st.updated = legacy_time;
+            }
+            st
+        })
+        .collect()
+}
+
+fn set_status(list: Vec<ListStatus>) {
+    *status_lock() = list;
+}
+
 // ------------------------------------------------------------------ runtime
 
 /// Paths of the on-disk cache.
@@ -258,7 +410,11 @@ pub fn rebuild_in_background() {
 pub struct CachePaths {
     pub dir: PathBuf,
     pub engine: PathBuf,
+    /// All downloaded lists joined: the engine is rebuilt from it, its mtime is the time of
+    /// the last refresh.
     pub lists: PathBuf,
+    /// One file per list (`<id>.txt`): a list that fails to download keeps its last copy.
+    pub lists_dir: PathBuf,
 }
 
 impl CachePaths {
@@ -267,8 +423,14 @@ impl CachePaths {
         Self {
             engine: dir.join("engine.bin"),
             lists: dir.join("lists.txt"),
+            lists_dir: dir.join("lists"),
             dir,
         }
+    }
+
+    /// The cache file of list `id`.
+    pub fn list_file(&self, id: &str) -> PathBuf {
+        self.lists_dir.join(format!("{id}.txt"))
     }
 
     /// Age of the cached lists (`lists.txt` mtime), if it exists and has one.
@@ -297,6 +459,7 @@ pub fn start(data_dir: &Path) -> SharedEngine {
     let paths = CachePaths::new(data_dir);
     let _ = PATHS.set(paths.clone());
     let fetch = !fetch_disabled(std::env::var(NO_FETCH_ENV).ok().as_deref());
+    set_status(initial_status(&paths, fetch));
     let handle = engine.clone();
     let spawned = std::thread::Builder::new()
         .name("adblock-lists".into())
@@ -339,15 +502,24 @@ fn run(paths: &CachePaths, engine: &SharedEngine, fetch: bool) {
         info(format!("{NO_FETCH_ENV} set: no list download"));
         return;
     }
+    // A list without a cached copy (a new one, or one that failed) is due even when the
+    // cache is young.
+    due = due || needs_refresh(paths);
+    let specs = lists_to_fetch();
     let mut attempt: u32 = 0;
     loop {
         if due {
-            match refresh(paths, engine) {
-                Ok(()) => attempt = 0,
-                Err(e) => {
+            let agent = http_agent(fixture_base().is_some());
+            let fetcher = |spec: &ListSpec| download(&agent, spec.url);
+            let (outcome, statuses) =
+                refresh_with(paths, engine, &specs, &fetcher, SystemTime::now());
+            record(outcome, statuses);
+            match outcome {
+                Outcome::Complete => attempt = 0,
+                Outcome::Partial | Outcome::Failed => {
                     let delay = retry_delay(attempt);
                     eprintln!(
-                        "{TAG} list refresh failed ({e}); retrying in {} s",
+                        "{TAG} some lists could not be refreshed; retrying in {} s",
                         delay.as_secs()
                     );
                     attempt = attempt.saturating_add(1);
@@ -357,7 +529,51 @@ fn run(paths: &CachePaths, engine: &SharedEngine, fetch: bool) {
             }
         }
         std::thread::sleep(CHECK_INTERVAL);
-        due = is_stale(paths.age());
+        due = is_stale(paths.age()) || needs_refresh(paths);
+    }
+}
+
+/// Whether some list has no cached copy, or one older than 7 days.
+fn needs_refresh(paths: &CachePaths) -> bool {
+    lists_to_fetch().iter().any(|spec| {
+        let age = std::fs::metadata(paths.list_file(spec.id))
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|m| {
+                SystemTime::now()
+                    .duration_since(m)
+                    .ok()
+                    .or(Some(Duration::ZERO))
+            });
+        age.is_none_or(|a| is_stale(Some(a)))
+    })
+}
+
+/// The base URL of the bench's fixture lists (debug builds only; see [`FIXTURE_BASE_ENV`]).
+fn fixture_base() -> Option<String> {
+    if cfg!(debug_assertions) {
+        std::env::var(FIXTURE_BASE_ENV)
+            .ok()
+            .filter(|b| !b.is_empty())
+    } else {
+        None
+    }
+}
+
+/// The lists to fetch: [`LISTS`], or the bench's fixture URLs in a debug build with
+/// [`FIXTURE_BASE_ENV`] set.
+fn lists_to_fetch() -> Vec<ListSpec> {
+    match fixture_base() {
+        None => LISTS.to_vec(),
+        Some(base) => LISTS
+            .iter()
+            .map(|l| ListSpec {
+                url: Box::leak(
+                    format!("{}/{}.txt", base.trim_end_matches('/'), l.id).into_boxed_str(),
+                ),
+                ..*l
+            })
+            .collect(),
     }
 }
 
@@ -381,6 +597,7 @@ fn load_cache(paths: &CachePaths, engine: &SharedEngine) -> bool {
         }) {
             Ok(e) => {
                 engine.swap(e);
+                STARTER.store(false, Ordering::Relaxed);
                 info("engine loaded from cache");
                 return true;
             }
@@ -404,43 +621,151 @@ fn load_cache(paths: &CachePaths, engine: &SharedEngine) -> bool {
         eprintln!("{TAG} cannot write {}: {e}", paths.engine.display());
     }
     engine.swap(built);
+    STARTER.store(false, Ordering::Relaxed);
     info("engine rebuilt from cached lists");
     true
 }
 
 fn load_seed(engine: &SharedEngine) {
     engine.swap(AdEngine::from_rules(SEED));
+    STARTER.store(true, Ordering::Relaxed);
     info("engine loaded from the seed list");
 }
 
-/// Downloads every list, validates them, builds the engine, writes the cache, swaps.
-fn refresh(paths: &CachePaths, engine: &SharedEngine) -> Result<(), String> {
-    let agent = http_agent();
-    let mut lists = Vec::with_capacity(LIST_URLS.len());
-    for url in LIST_URLS {
-        let text = download(&agent, url)?;
-        validate_list(&text).map_err(|e| format!("{url}: {e:?}"))?;
-        lists.push(text);
+/// How a refresh ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// Every list is current.
+    Complete,
+    /// The engine was rebuilt, but at least one list failed (it keeps its previous copy if
+    /// it had one, else it is left out).
+    Partial,
+    /// No list at all: the engine in use is unchanged.
+    Failed,
+}
+
+/// Gets the lists, validates them, builds the engine, writes the cache, swaps.
+///
+/// Every list is handled on its own: a copy younger than 7 days is reused without a
+/// download; otherwise `fetch` is called and the text must pass [`validate_list`]. A list
+/// that fails keeps its previous cached copy if there is one, else it is left out, and the
+/// other lists apply anyway. Only when no list has any text is the engine left alone.
+pub fn refresh_with(
+    paths: &CachePaths,
+    engine: &SharedEngine,
+    specs: &[ListSpec],
+    fetch: &dyn Fn(&ListSpec) -> Result<String, String>,
+    now: SystemTime,
+) -> (Outcome, Vec<ListStatus>) {
+    let mut texts: Vec<String> = Vec::new();
+    let mut statuses = Vec::with_capacity(specs.len());
+    let mut failures = 0usize;
+    for spec in specs {
+        let file = paths.list_file(spec.id);
+        let cached = read_capped(&file)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok());
+        let fresh = std::fs::metadata(&file)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .is_some_and(|m| !cache_is_stale(m, now));
+        let mut status = ListStatus {
+            id: spec.id,
+            name: spec.name,
+            url: spec.url,
+            state: "pending",
+            bytes: 0,
+            updated: None,
+            error: None,
+        };
+        let text = match (fresh, cached) {
+            (true, Some(t)) => Some(t),
+            (_, previous) => {
+                let got = fetch(spec).and_then(|t| {
+                    validate_list(&t).map_err(|e| format!("{e:?}"))?;
+                    Ok(t)
+                });
+                match got {
+                    Ok(t) => {
+                        if let Err(e) = write_atomic(&file, t.as_bytes()) {
+                            eprintln!("{TAG} cannot write {}: {e}", file.display());
+                        }
+                        Some(t)
+                    }
+                    Err(e) => {
+                        failures += 1;
+                        eprintln!("{TAG} {}: {e}", spec.name);
+                        status.error = Some(e);
+                        previous
+                    }
+                }
+            }
+        };
+        match text {
+            Some(t) => {
+                status.state = "active";
+                status.bytes = t.len() as u64;
+                status.updated = std::fs::metadata(&file)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(secs);
+                texts.push(t);
+            }
+            None => status.state = "failed",
+        }
+        statuses.push(status);
     }
-    let joined = lists.join("\n");
+    if texts.is_empty() {
+        return (Outcome::Failed, statuses);
+    }
+    let joined = texts.join("\n");
+    drop(texts);
     let built = AdEngine::from_rules(&joined);
     // lists.txt first: its mtime is the download time; engine.bin is only a faster copy.
-    write_atomic(&paths.lists, joined.as_bytes())
-        .map_err(|e| format!("cannot write {}: {e}", paths.lists.display()))?;
+    if let Err(e) = write_atomic(&paths.lists, joined.as_bytes()) {
+        eprintln!("{TAG} cannot write {}: {e}", paths.lists.display());
+    }
     if let Err(e) = write_atomic(&paths.engine, &built.serialize()) {
         eprintln!("{TAG} cannot write {}: {e}", paths.engine.display());
     }
     engine.swap(built);
+    STARTER.store(false, Ordering::Relaxed);
     info(format!(
-        "engine refreshed from the network ({} bytes of lists)",
+        "engine refreshed from the network ({} bytes of lists, {failures} failed)",
         joined.len()
     ));
-    Ok(())
+    let outcome = if failures == 0 {
+        Outcome::Complete
+    } else {
+        Outcome::Partial
+    };
+    (outcome, statuses)
 }
 
-fn http_agent() -> ureq::Agent {
+/// Publishes the statuses of a refresh. When nothing could be fetched at all
+/// ([`Outcome::Failed`]) the engine did not change, so only the errors are recorded and
+/// the lists the cache already provides stay `active`.
+fn record(outcome: Outcome, statuses: Vec<ListStatus>) {
+    if outcome != Outcome::Failed {
+        set_status(statuses);
+        return;
+    }
+    let mut cur = status_lock();
+    for st in statuses {
+        if let Some(c) = cur.iter_mut().find(|c| c.id == st.id) {
+            if c.state != "active" {
+                c.state = "failed";
+            }
+            c.error = st.error;
+        }
+    }
+}
+
+fn http_agent(allow_http: bool) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
-        .https_only(true) // redirects to http:// are refused too
+        // Redirects to http:// are refused too. Only the bench's local fixture server
+        // (debug builds, see FIXTURE_BASE_ENV) is plain http.
+        .https_only(!allow_http)
         .max_redirects(3)
         .timeout_global(Some(FETCH_TIMEOUT))
         .proxy(None) // do not pick up proxy settings from the environment
@@ -547,6 +872,247 @@ mod tests {
             validate_list(&list("! [Adblock", 500)),
             Err(ListError::NotAFilterList)
         );
+    }
+
+    #[test]
+    fn validate_list_accepts_adguard_headers() {
+        // AdGuard writes the header as a comment: `![Adblock Plus 2.0]`.
+        assert_eq!(validate_list(&list("![Adblock Plus 2.0]", 100)), Ok(()));
+    }
+
+    #[test]
+    fn the_lists_are_the_requested_ones_with_unique_ids() {
+        let ids: Vec<_> = LISTS.iter().map(|l| l.id).collect();
+        assert_eq!(
+            ids,
+            [
+                "easylist",
+                "easyprivacy",
+                "adguard-base",
+                "adguard-french",
+                "adguard-popups",
+                "adguard-tracking"
+            ]
+        );
+        for l in LISTS {
+            assert!(l.url.starts_with("https://"), "{}", l.url);
+            assert!(l.id.chars().all(|c| c.is_ascii_lowercase() || c == '-'));
+        }
+        for n in [
+            "/filters/2.txt",
+            "/filters/16.txt",
+            "/filters/19.txt",
+            "/filters/3.txt",
+        ] {
+            assert!(
+                LISTS
+                    .iter()
+                    .any(|l| l.url == format!("https://filters.adtidy.org/extension/ublock{n}")),
+                "{n}"
+            );
+        }
+    }
+
+    /// A fixture list in the AdGuard style (`![Adblock Plus 2.0]` header) with `host` blocked.
+    fn fixture(host: &str) -> String {
+        let mut s = format!("![Adblock Plus 2.0]\n! Title: fixture\n||{host}^\n");
+        for i in 0..MIN_RULE_LINES {
+            s.push_str(&format!("||filler{i}.invalid^\n"));
+        }
+        s
+    }
+
+    fn specs() -> Vec<ListSpec> {
+        LISTS[..3].to_vec()
+    }
+
+    #[test]
+    fn a_failed_list_does_not_disable_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = CachePaths::new(dir.path());
+        let engine = SharedEngine::default();
+        let src = "https://site.example/";
+        let fetch = |s: &ListSpec| match s.id {
+            "easylist" => Ok(fixture("one.example")),
+            "easyprivacy" => Err("HTTP 500".to_string()),
+            _ => Ok(fixture("three.example")),
+        };
+        let (out, st) = refresh_with(&paths, &engine, &specs(), &fetch, SystemTime::now());
+        assert_eq!(out, Outcome::Partial);
+        let e = engine.current().unwrap();
+        assert!(e.check("https://one.example/a.js", src, "script"));
+        assert!(e.check("https://three.example/a.js", src, "script"));
+        assert!(!paths.list_file("easyprivacy").exists());
+        assert!(paths.list_file("easylist").is_file());
+        // The engine and the joined cache hold both good lists.
+        let joined = std::fs::read_to_string(&paths.lists).unwrap();
+        assert!(joined.contains("||one.example^") && joined.contains("||three.example^"));
+        let by = |id: &str| st.iter().find(|s| s.id == id).unwrap().clone();
+        assert_eq!(by("easylist").state, "active");
+        assert_eq!(by("easyprivacy").state, "failed");
+        assert_eq!(by("easyprivacy").error.as_deref(), Some("HTTP 500"));
+        assert_eq!(by("adguard-base").state, "active");
+    }
+
+    #[test]
+    fn a_list_that_fails_validation_is_left_out_and_a_cached_copy_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = CachePaths::new(dir.path());
+        let engine = SharedEngine::default();
+        let src = "https://site.example/";
+        let old = SystemTime::now() - Duration::from_secs(10 * 24 * 3600);
+        // A copy older than 7 days of EasyPrivacy, which now returns garbage.
+        write_atomic(
+            &paths.list_file("easyprivacy"),
+            fixture("kept.example").as_bytes(),
+        )
+        .unwrap();
+        let f = std::fs::File::options()
+            .write(true)
+            .open(paths.list_file("easyprivacy"))
+            .unwrap();
+        f.set_modified(old).unwrap();
+        let fetch = |s: &ListSpec| match s.id {
+            "easylist" => Ok("<html>captive portal</html>".to_string()),
+            "easyprivacy" => Ok("<html>captive portal</html>".to_string()),
+            _ => Ok(fixture("three.example")),
+        };
+        let (out, _) = refresh_with(&paths, &engine, &specs(), &fetch, SystemTime::now());
+        assert_eq!(out, Outcome::Partial);
+        let e = engine.current().unwrap();
+        assert!(
+            e.check("https://kept.example/a.js", src, "script"),
+            "stale copy kept"
+        );
+        assert!(e.check("https://three.example/a.js", src, "script"));
+        assert!(
+            !paths.list_file("easylist").exists(),
+            "garbage is never cached"
+        );
+    }
+
+    #[test]
+    fn every_list_failing_leaves_the_engine_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = CachePaths::new(dir.path());
+        let engine = SharedEngine::default();
+        engine.swap(AdEngine::from_rules("||before.example^"));
+        let fetch = |_: &ListSpec| Err("offline".to_string());
+        let (out, _) = refresh_with(&paths, &engine, &specs(), &fetch, SystemTime::now());
+        assert_eq!(out, Outcome::Failed);
+        let e = engine.current().unwrap();
+        assert!(e.check(
+            "https://before.example/a.js",
+            "https://s.example/",
+            "script"
+        ));
+        assert!(!paths.lists.exists());
+    }
+
+    #[test]
+    fn fresh_copies_are_not_downloaded_again_only_the_missing_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = CachePaths::new(dir.path());
+        let engine = SharedEngine::default();
+        let calls = std::cell::RefCell::new(Vec::new());
+        let fail_two = |s: &ListSpec| {
+            calls.borrow_mut().push(s.id);
+            if s.id == "adguard-base" {
+                Err("down".to_string())
+            } else {
+                Ok(fixture(&format!("{}.example", s.id)))
+            }
+        };
+        assert_eq!(
+            refresh_with(&paths, &engine, &specs(), &fail_two, SystemTime::now()).0,
+            Outcome::Partial
+        );
+        assert_eq!(calls.borrow().len(), 3);
+        calls.borrow_mut().clear();
+        // The retry only asks for the list that failed.
+        let ok = |s: &ListSpec| {
+            calls.borrow_mut().push(s.id);
+            Ok(fixture("late.example"))
+        };
+        assert_eq!(
+            refresh_with(&paths, &engine, &specs(), &ok, SystemTime::now()).0,
+            Outcome::Complete
+        );
+        assert_eq!(*calls.borrow(), ["adguard-base"]);
+        let e = engine.current().unwrap();
+        let src = "https://s.example/";
+        assert!(e.check("https://late.example/a.js", src, "script"));
+        assert!(e.check("https://easylist.example/a.js", src, "script"));
+    }
+
+    #[test]
+    fn popup_rules_of_a_downloaded_list_reach_the_popup_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = CachePaths::new(dir.path());
+        let engine = SharedEngine::default();
+        let fetch = |_: &ListSpec| {
+            let mut t = fixture("x.example");
+            t.push_str("||popad.example^$popup\n||docad.example^$document\n");
+            Ok(t)
+        };
+        refresh_with(&paths, &engine, &specs(), &fetch, SystemTime::now());
+        let e = engine.current().unwrap();
+        assert!(e.check_popup("https://popad.example/a", "https://s.example/"));
+        assert!(e.check_popup("https://docad.example/a", "https://s.example/"));
+        // And after a restart from engine.bin.
+        let again = SharedEngine::default();
+        assert!(load_cache(&paths, &again));
+        assert!(
+            again
+                .current()
+                .unwrap()
+                .check_popup("https://popad.example/a", "https://s.example/")
+        );
+    }
+
+    #[test]
+    fn initial_status_reflects_the_cache_and_a_legacy_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = CachePaths::new(dir.path());
+        let st = initial_status(&paths, true);
+        assert_eq!(st.len(), 6);
+        assert!(st.iter().all(|s| s.state == "pending"));
+        let st = initial_status(&paths, false);
+        assert!(st.iter().all(|s| s.state == "off"));
+        // A cache from before the per-list files: only the joined lists.txt.
+        write_atomic(&paths.lists, b"||a.example^\n").unwrap();
+        let st = initial_status(&paths, true);
+        let state = |id: &str| st.iter().find(|s| s.id == id).unwrap().state;
+        assert_eq!(state("easylist"), "active");
+        assert_eq!(state("easyprivacy"), "active");
+        assert_eq!(state("adguard-base"), "pending");
+        write_atomic(&paths.list_file("adguard-french"), b"x").unwrap();
+        let st = initial_status(&paths, true);
+        let state = |id: &str| st.iter().find(|s| s.id == id).unwrap().state;
+        assert_eq!(state("adguard-french"), "active");
+        assert_eq!(
+            state("easylist"),
+            "pending",
+            "per-list files win over the legacy cache"
+        );
+    }
+
+    #[test]
+    fn needs_refresh_when_a_list_is_missing_or_old() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = CachePaths::new(dir.path());
+        assert!(needs_refresh(&paths));
+        for l in lists_to_fetch() {
+            write_atomic(&paths.list_file(l.id), b"x").unwrap();
+        }
+        assert!(!needs_refresh(&paths));
+        let f = std::fs::File::options()
+            .write(true)
+            .open(paths.list_file("adguard-popups"))
+            .unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(8 * 24 * 3600))
+            .unwrap();
+        assert!(needs_refresh(&paths));
     }
 
     #[test]
