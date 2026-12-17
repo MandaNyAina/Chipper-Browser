@@ -475,9 +475,15 @@ pub fn start(base: &str) {
             );
         });
     }
-    s.then(500, |_| {
-        report();
-        window::request_quit();
+    let base_tb = base.to_string();
+    s.then(500, move |_| {
+        if std::env::var("SHIPER_SELFTEST_ONLY").as_deref() == Ok("final") {
+            report();
+            window::request_quit();
+        } else {
+            // The unified title bar part runs last and ends the run.
+            super::titlebar::start(&base_tb);
+        }
     });
 }
 

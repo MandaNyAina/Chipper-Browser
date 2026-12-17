@@ -18,6 +18,7 @@ mod final_fix;
 mod task5;
 mod task6;
 mod task7;
+mod titlebar;
 
 pub use final_fix::on_fs_notice;
 pub use task6::{
@@ -25,6 +26,7 @@ pub use task6::{
     on_window_fullscreen_transition,
 };
 pub use task7::{on_blocklist_registered, on_bookmarks_menu, on_bridge_dropped, on_op_refused};
+pub use titlebar::on_title_bar_unified;
 
 static BASE: OnceLock<Option<String>> = OnceLock::new();
 
@@ -264,6 +266,10 @@ pub fn start() {
     }
     if std::env::var("SHIPER_SELFTEST_ONLY").as_deref() == Ok("final") {
         later(3000, move || final_fix::start(&base));
+        return;
+    }
+    if std::env::var("SHIPER_SELFTEST_ONLY").as_deref() == Ok("titlebar") {
+        later(3000, move || titlebar::start(&base));
         return;
     }
     if std::env::var("SHIPER_SELFTEST_ONLY").as_deref() == Ok("task7") {

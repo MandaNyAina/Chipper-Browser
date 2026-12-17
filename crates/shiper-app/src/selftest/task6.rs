@@ -16,7 +16,7 @@ use cef::*;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{ClassType, msg_send};
-use objc2_app_kit::{NSView, NSWindow, NSWindowStyleMask};
+use objc2_app_kit::{NSWindow, NSWindowStyleMask};
 use serde_json::{Value, json};
 use std::sync::Mutex;
 
@@ -103,18 +103,7 @@ pub fn on_window_fullscreen_transition(completed: bool, is_fullscreen: bool, bou
 
 /// The NSWindow behind the CEF window (`window_handle()` is its content NSView on macOS).
 pub(super) fn ns_window(w: &Window) -> Option<Retained<NSWindow>> {
-    let h = w.window_handle() as *mut AnyObject;
-    // SAFETY: CEF hands out a live Cocoa object (or null); its class is checked first.
-    let obj = unsafe { h.as_ref()? };
-    let is_window: bool = unsafe { msg_send![obj, isKindOfClass: NSWindow::class()] };
-    if is_window {
-        return unsafe { Retained::retain(h as *mut NSWindow) };
-    }
-    let is_view: bool = unsafe { msg_send![obj, isKindOfClass: NSView::class()] };
-    if !is_view {
-        return None;
-    }
-    unsafe { &*(h as *const NSView) }.window()
+    crate::mac::ns_window(w)
 }
 
 fn behavior(w: &Window) -> Option<usize> {

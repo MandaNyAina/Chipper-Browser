@@ -338,9 +338,9 @@ fn blocklist_tabs(t: &TabManager) -> Vec<u32> {
         .collect()
 }
 
-/// Light or dark: the app's NSAppearance (title bar, native menu) plus, for the pages,
+/// Light or dark: the app's NSAppearance (traffic lights, native menu) plus, for the pages,
 /// the DevTools `prefers-color-scheme` emulation on the toolbar and every tab.
-fn theme(t: &TabManager, dark: bool) {
+pub(super) fn theme(t: &TabManager, dark: bool) {
     if let Some(mtm) = objc2::MainThreadMarker::new()
         && let Some(cls) = objc2::runtime::AnyClass::get(c"NSAppearance")
     {
@@ -363,7 +363,7 @@ fn emulate_msg(dark: bool) -> String {
     )
 }
 
-fn emulate_all(t: &TabManager, dark: bool) {
+pub(super) fn emulate_all(t: &TabManager, dark: bool) {
     let msg = emulate_msg(dark);
     if let Some(host) = t.toolbar().browser().and_then(|b| b.host()) {
         host.send_dev_tools_message(Some(msg.as_bytes()));
@@ -1033,7 +1033,7 @@ pub fn start(base: &str) {
     });
 }
 
-fn titled(base: &str, title: &str) -> String {
+pub(super) fn titled(base: &str, title: &str) -> String {
     format!("{base}/t.html?t={}", title.replace(' ', "%20"))
 }
 
