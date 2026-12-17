@@ -1,4 +1,4 @@
-# Shiper Browser — Design
+# Chipper Browser — Design
 
 ## Intent
 Navigateur de bureau basé sur Chromium qui bloque les pubs d'office, avec une liste d'URL de pub éditable bloquée au niveau réseau, et un plein écran vidéo contenu dans la fenêtre.
@@ -25,7 +25,7 @@ Navigateur de bureau basé sur Chromium qui bloque les pubs d'office, avec une l
 - **Stack** : Electron, TypeScript. Interface : onglets en `WebContentsView`, barre d'adresse en HTML/CSS simple.
 - **Blocage** : `ElectronBlocker` de `@ghostery/adblocker-electron` sur la session par défaut. Listes pré-chargées et mises en cache. Un second filtre lit `blocklist.txt` (un pattern par ligne) et annule la requête dans `webRequest.onBeforeRequest`.
 - **Popups / nouveaux onglets** : `setWindowOpenHandler` refuse l'ouverture si l'URL est dans la liste. Sinon elle s'ouvre dans un onglet. Navigation vers une URL listée annulée dans `will-navigate` / `will-redirect`. Si un onglet atterrit quand même sur un domaine listé, il se ferme.
-- **Gestion de la liste** : page interne `shiper://blocklist` (ajouter, retirer, activer). Fichier stocké dans le dossier utilisateur.
+- **Gestion de la liste** : page interne `chipper://blocklist` (ajouter, retirer, activer). Fichier stocké dans le dossier utilisateur.
 - **Plein écran vidéo** : sur `enter-html-full-screen`, on agrandit la vue à la zone de la fenêtre sans appeler le plein écran de l'OS. Échap ou bouton pour sortir. Raccourci `F11` (et bouton) pour le vrai plein écran écran.
 - **Bases de navigation** (mes choix, à corriger) : onglets, retour/avance/recharger, barre d'adresse avec recherche, favoris simples. Pas d'historique ni de mots de passe en V1.
 

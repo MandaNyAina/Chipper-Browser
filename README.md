@@ -1,16 +1,16 @@
-# Shiper Browser
+# Chipper Browser
 
 Un navigateur macOS minimal, écrit en Rust sur Chromium (CEF, mode Alloy). Il fait peu de choses, mais les fait sans compromis :
 
-- une **liste de blocage personnelle** (un fichier texte, éditable aussi depuis la page `shiper://blocklist`) ;
+- une **liste de blocage personnelle** (un fichier texte, éditable aussi depuis la page `chipper://blocklist`) ;
 - un **bloqueur de publicités** (EasyList + EasyPrivacy) actif dès le premier chargement ;
 - des **onglets**, des **favoris**, un plein écran qui se comporte comme on l'attend ;
 - **aucun historique, aucun gestionnaire de mots de passe**, aucune synchronisation, aucune télémétrie : en dehors des pages que vous visitez, la seule requête sortante du navigateur est le rafraîchissement des listes de publicités.
 
 Le dépôt contient deux crates :
 
-- `crates/shiper-core` : la logique pure et testée (liste de blocage, moteur de publicités, adresses, permissions, popups, favoris, plein écran, PAC) ;
-- `crates/shiper-app` : l'application CEF (fenêtre, onglets, interface, schéma `shiper://`, outil de paquet `bundle`).
+- `crates/chipper-core` : la logique pure et testée (liste de blocage, moteur de publicités, adresses, permissions, popups, favoris, plein écran, PAC) ;
+- `crates/chipper-app` : l'application CEF (fenêtre, onglets, interface, schéma `chipper://`, outil de paquet `bundle`).
 
 Cette branche remplace l'ancienne version Electron (toujours disponible sur la branche `feat/shiper-browser`).
 
@@ -32,21 +32,21 @@ Le `Makefile` exporte déjà `CEF_PATH` (valeur par défaut `~/.local/share/cef`
 ## Construire, lancer, tester
 
 ```sh
-make bundle   # build release + « Shiper Browser.app » + signature ad hoc
+make bundle   # build release + « Chipper Browser.app » + signature ad hoc
 make run      # make bundle, puis open de l'app
-make dist     # make bundle, puis dist/Shiper-Browser.zip (ditto -c -k --keepParent)
+make dist     # make bundle, puis dist/Chipper-Browser.zip (ditto -c -k --keepParent)
 make test     # cargo test --workspace
 make lint     # cargo fmt --check + cargo clippy --workspace --all-targets -- -D warnings
 make icon     # régénère l'icône (python3 + sips + iconutil) ; le résultat est versionné
 ```
 
-Le paquet est produit dans `target/bundle-release/Shiper Browser.app`. `make bundle` enchaîne :
+Le paquet est produit dans `target/bundle-release/Chipper Browser.app`. `make bundle` enchaîne :
 
-1. `cargo build --release -p shiper-app --bins` (binaires `shiper` et `shiper_helper`) ;
-2. `cargo run --release -p shiper-app --bin bundle -- --release` (outil `bundle` : arborescence `.app`, 5 applications d'aide, `Info.plist` nom « Shiper Browser », identifiant `com.shiper.browser`, icône, nib du menu) ;
+1. `cargo build --release -p chipper-app --bins` (binaires `chipper` et `chipper_helper`) ;
+2. `cargo run --release -p chipper-app --bin bundle -- --release` (outil `bundle` : arborescence `.app`, 5 applications d'aide, `Info.plist` nom « Chipper Browser », identifiant `com.chipper.browser`, icône, nib du menu) ;
 3. `codesign --force --deep -s -` (signature ad hoc ; sans elle `codesign --verify --deep --strict` échoue).
 
-Taille mesurée sur ce dépôt : le `.app` fait environ 354 Mo sur disque (`du -sh`, 362 012 Kio) et `dist/Shiper-Browser.zip` environ 159 Mo (159 382 419 octets, soit 152 Mio).
+Taille mesurée sur ce dépôt : le `.app` fait environ 354 Mo sur disque (`du -sh`, 362 012 Kio) et `dist/Chipper-Browser.zip` environ 159 Mo (159 382 419 octets, soit 152 Mio).
 
 Pour lancer le binaire de développement sans paquet (build debug), CEF doit trouver ses bibliothèques :
 
@@ -54,11 +54,11 @@ Pour lancer le binaire de développement sans paquet (build debug), CEF doit tro
 export DYLD_FALLBACK_LIBRARY_PATH="$CEF_PATH:$CEF_PATH/Chromium Embedded Framework.framework/Libraries"
 ```
 
-`cargo test --workspace` n'en a pas besoin (vérifié). Le build debug embarque en plus un banc d'essai de bout en bout (`SHIPER_SELFTEST`), absent du paquet release.
+`cargo test --workspace` n'en a pas besoin (vérifié). Le build debug embarque en plus un banc d'essai de bout en bout (`CHIPPER_SELFTEST`), absent du paquet release.
 
 ## Où sont les données
 
-Tout est dans `~/Library/Application Support/Shiper Browser/` :
+Tout est dans `~/Library/Application Support/Chipper Browser/` :
 
 | Chemin | Contenu |
 |---|---|
@@ -69,6 +69,8 @@ Tout est dans `~/Library/Application Support/Shiper Browser/` :
 | `Profile/`, `Default/`, `Local State`, … | le profil Chromium (cookies, cache, stockage des sites) |
 
 Supprimer `adblock/` force un nouveau téléchargement ; supprimer le dossier entier remet le navigateur à zéro.
+
+**Migration depuis « Shiper Browser »** : le produit s'appelait avant « Shiper Browser » et son dossier `~/Library/Application Support/Shiper Browser/`. Au démarrage, si cet ancien dossier existe et que `Chipper Browser/` n'existe pas, il est **renommé** en `Chipper Browser/` (une seule fois ; liste de blocage, favoris et caches sont conservés). Si les deux existent, rien n'est déplacé ni supprimé : le nouveau dossier est utilisé, l'ancien reste intact et un message est écrit sur stderr. Fermez l'ancienne application avant de lancer la nouvelle. Les variables d'environnement ont suivi le nouveau nom : `SHIPER_NO_ADLIST_FETCH` devient `CHIPPER_NO_ADLIST_FETCH` (et `SHIPER_SELFTEST*` devient `CHIPPER_SELFTEST*`).
 
 Le dossier de données et le dossier `Profile/` sont créés en mode `0700` (et resserrés à chaque démarrage si une ancienne version les avait laissés en `0755`) ; `blocklist.txt`, `bookmarks.json` et les fichiers de `adblock/` sont écrits en `0600`. Un fichier laissé en `0644` par une version antérieure garde ce mode jusqu'à sa prochaine réécriture, mais le dossier `0700` empêche déjà les autres utilisateurs d'y accéder.
 
@@ -86,11 +88,11 @@ tracker.example.org/pixel
 ```
 
 - Une ligne qui commence par `#` est un commentaire.
-- Une ligne `#off <motif>` est un motif **désactivé** : il reste dans le fichier mais ne bloque plus (c'est ce que fait l'interrupteur de la page `shiper://blocklist`).
+- Une ligne `#off <motif>` est un motif **désactivé** : il reste dans le fichier mais ne bloque plus (c'est ce que fait l'interrupteur de la page `chipper://blocklist`).
 - Un motif est un nom d'hôte (`ads.example.com`) ou un hôte avec chemin (`example.com/ads`). Un motif d'hôte couvre l'hôte **et tous ses sous-domaines** ; `notevil.com` ne correspond pas à `evil.com`. Un motif avec chemin correspond au chemin exact ou à une suite à la frontière d'un segment.
 - Si une même ligne existe à la fois active et en `#off` (le même motif après normalisation), c'est la ligne **active** qui l'emporte : le motif bloque.
 - Vous pouvez coller une URL complète : elle est normalisée (schéma `http`, `https`, `ws`, `wss` seulement ; identifiants, port, requête, fragment, `www.` initiaux, `*.` initial et point final retirés ; hôte en minuscules et en punycode). Tout autre schéma est refusé.
-- L'effet est immédiat : le fichier est lu au démarrage, puis la page `shiper://blocklist` (bouton bouclier de la barre d'outils, ou saisie de `shiper://blocklist` dans l'adresse) modifie la liste et la réécrit de façon atomique, ligne par ligne. Les onglets qui affichent une adresse désormais listée sont fermés.
+- L'effet est immédiat : le fichier est lu au démarrage, puis la page `chipper://blocklist` (bouton bouclier de la barre d'outils, ou saisie de `chipper://blocklist` dans l'adresse) modifie la liste et la réécrit de façon atomique, ligne par ligne. Les onglets qui affichent une adresse désormais listée sont fermés.
 - La liste est **prioritaire** sur le moteur de publicités. Une navigation vers une adresse listée est refusée avec un message dans la barre d'adresse ; une popup qui cible une adresse listée ne s'ouvre pas.
 - Fail-closed : si `blocklist.txt` est illisible ou n'est pas de l'UTF-8 valide, les motifs lus restent appliqués, mais les modifications sont verrouillées (la page affiche pourquoi) pour ne pas écraser le fichier.
 
@@ -143,12 +145,12 @@ Un onglet ouvert par une page (popup, `target=_blank`, clic du milieu) et que vo
 
 ## Listes de publicités
 
-- Une liste de départ est **embarquée** dans le binaire (`crates/shiper-app/resources/seed-filters.txt`) : les publicités les plus courantes sont bloquées dès la première requête, même hors ligne.
+- Une liste de départ est **embarquée** dans le binaire (`crates/chipper-app/resources/seed-filters.txt`) : les publicités les plus courantes sont bloquées dès la première requête, même hors ligne.
 - Au démarrage, si les listes en cache (`adblock/lists.txt`) manquent ou ont plus de **7 jours**, EasyList et EasyPrivacy (`https://easylist.to/easylist/easylist.txt` et `easyprivacy.txt`) sont téléchargées par un fil d'arrière-plan, puis le moteur est remplacé à chaud. Le cache est lu au démarrage, la liste de départ ne sert que sans cache. Si le moteur plante sur une requête, il est écarté puis reconstruit aussitôt, en arrière-plan, depuis le cache (sinon la liste de départ), sans attendre le prochain rafraîchissement. Le téléchargement est d'environ 3,7 Mo.
-- `SHIPER_NO_ADLIST_FETCH=1` désactive le téléchargement (la liste en cache ou celle de départ reste utilisée), par exemple :
+- `CHIPPER_NO_ADLIST_FETCH=1` désactive le téléchargement (la liste en cache ou celle de départ reste utilisée), par exemple :
 
 ```sh
-SHIPER_NO_ADLIST_FETCH=1 open -n "target/bundle-release/Shiper Browser.app"
+CHIPPER_NO_ADLIST_FETCH=1 open -n "target/bundle-release/Chipper Browser.app"
 ```
 
 Le moteur ne bloque jamais le document principal d'une page, seulement ses sous-ressources (comme une extension de blocage). La liste personnelle, elle, bloque aussi les pages.
@@ -161,11 +163,11 @@ L'étoile de la barre d'adresse ajoute ou retire la page courante (pages http(s)
 
 L'application n'est signée qu'ad hoc : elle n'est pas notariée par Apple. Après une copie reçue par le réseau (le zip), macOS la met en quarantaine et refuse de l'ouvrir. Au choix :
 
-- Réglages Système → Confidentialité et sécurité, descendre jusqu'au message sur « Shiper Browser », puis « Ouvrir quand même » ;
+- Réglages Système → Confidentialité et sécurité, descendre jusqu'au message sur « Chipper Browser », puis « Ouvrir quand même » ;
 - ou retirer la quarantaine :
 
 ```sh
-xattr -dr com.apple.quarantine "Shiper Browser.app"
+xattr -dr com.apple.quarantine "Chipper Browser.app"
 ```
 
 Une app construite sur place par `make bundle` n'est pas en quarantaine.
@@ -179,15 +181,15 @@ Ce que le navigateur ne fait pas, ou fait autrement :
 - **Interface en anglais** (barre d'outils, page de blocage, notifications) ; seul ce README est en français.
 - **Cookies non chiffrés par le trousseau** : l'application n'étant pas signée, elle démarre avec `--use-mock-keychain` pour éviter l'invite « Chromium Safe Storage ». Les cookies et les données du profil ne sont donc pas protégés par une clé du trousseau macOS.
 - **Fermer un onglet est forcé** : `close_browser(1)` ne déclenche pas `beforeunload`. Une page ne peut donc pas vous demander « Quitter le site ? » avant la fermeture de son onglet.
-- **Pas de mise à jour de composants ni de réseau d'arrière-plan** : `--disable-component-update` et `--disable-background-networking` sont actifs. Conséquence : la liste de révocation CRLSet, les journaux Certificate Transparency et le magasin de racines restent **figés** à la version livrée avec CEF. Il faut donc **mettre à jour régulièrement la version épinglée de CEF** (`cef = "=158.1.1"` dans `crates/shiper-app/Cargo.toml`). Mini-liste pour monter de version :
+- **Pas de mise à jour de composants ni de réseau d'arrière-plan** : `--disable-component-update` et `--disable-background-networking` sont actifs. Conséquence : la liste de révocation CRLSet, les journaux Certificate Transparency et le magasin de racines restent **figés** à la version livrée avec CEF. Il faut donc **mettre à jour régulièrement la version épinglée de CEF** (`cef = "=158.1.1"` dans `crates/chipper-app/Cargo.toml`). Mini-liste pour monter de version :
   1. changer la version épinglée (et le `CEF_PATH` / archive CEF correspondant), `cargo build` ;
-  2. revérifier dans `crates/shiper-app/src/app.rs` les 5 noms de `DISABLED_FEATURES` (`NetworkErrorLogging`, `Reporting`, `NetworkTimeServiceQuerying`, `AimServerEligibilityEnabled`, `AimEnabled`) : un nom qui change ou disparaît réactive silencieusement du trafic ;
+  2. revérifier dans `crates/chipper-app/src/app.rs` les 5 noms de `DISABLED_FEATURES` (`NetworkErrorLogging`, `Reporting`, `NetworkTimeServiceQuerying`, `AimServerEligibilityEnabled`, `AimEnabled`) : un nom qui change ou disparaît réactive silencieusement du trafic ;
   3. faire un contrôle « net-log au repos » : lancer l'app sur un profil neuf avec `--log-net-log=<fichier>` sans rien ouvrir et vérifier qu'il n'y a **aucune** requête (les nouvelles fonctions de Chromium en ajoutent à chaque version) ;
   4. relancer `make lint`, `make test` et, en debug, le banc d'essai de bout en bout.
 - **Widevine (DRM) ne s'installe pas** (mise à jour de composants coupée, application non signée) : les vidéos protégées (Netflix, Disney+, une partie de Prime Video…) ne se lisent pas.
 - **Les appels WebRTC en UDP direct ne marchent pas** : `webrtc-ip-handling-policy=disable_non_proxied_udp` interdit STUN/TURN en UDP direct, qui contournerait le PAC et la liste de blocage. La plupart des appels audio/vidéo pair à pair sans relais TCP/TLS échouent.
 - **La vidéo H.264/AAC (mp4) ne se lit pas.** Le CEF précompilé est construit avec `proprietary_codecs=false` : VP8, VP9, AV1 et Opus fonctionnent, H.264 et AAC non. YouTube s'en sort le plus souvent (VP9/AV1), mais des vidéos mp4 ou HLS (X, Instagram, Vimeo…) peuvent échouer. La solution est de compiler CEF depuis les sources avec `proprietary_codecs=true ffmpeg_branding=Chrome`, ce qui a des **implications de licence de brevets** (H.264/AAC) à régler avant toute distribution.
-- **WebSockets et liste de blocage** : `ws://` et `wss://` sont bloqués par un script PAC qui ne voit que des hôtes. Donc : un motif `hôte/chemin` ne bloque que le HTTP(S), pas les WebSockets ; `localhost`, `*.localhost`, `127.0.0.1` et `[::1]` contournent toujours le PAC (Chromium), leurs WebSockets ne sont pas bloquées ; les motifs IPv6 sont aussi limités au HTTP(S). La page `shiper://blocklist` marque ces motifs « HTTP only ».
+- **WebSockets et liste de blocage** : `ws://` et `wss://` sont bloqués par un script PAC qui ne voit que des hôtes. Donc : un motif `hôte/chemin` ne bloque que le HTTP(S), pas les WebSockets ; `localhost`, `*.localhost`, `127.0.0.1` et `[::1]` contournent toujours le PAC (Chromium), leurs WebSockets ne sont pas bloquées ; les motifs IPv6 sont aussi limités au HTTP(S). La page `chipper://blocklist` marque ces motifs « HTTP only ».
 - **Les connexions déjà ouvertes** (un WebSocket établi) ne sont pas coupées quand on ajoute un motif : seules les nouvelles connexions sont refusées.
 - **Le proxy système est ignoré** : le PAC de blocage est posé dans le contexte de requêtes, et Chromium n'utilise alors plus les réglages de proxy de macOS.
 - **Service workers et shared workers** s'exécutent dans le contexte de requêtes de l'onglet qui les a créés (ils sont soumis à la même liste). Si ce contexte propre à l'onglet ne peut pas être créé, l'onglet **n'est pas ouvert** (message « Could not open the tab safely. » et ligne dans la sortie d'erreur) plutôt que de retomber sur le contexte global, où ces workers échapperaient aux vérifications.
@@ -200,4 +202,4 @@ Ce que le navigateur ne fait pas, ou fait autrement :
 
 ## Licence et polices
 
-L'interface embarque Instrument Sans et DM Mono (SIL Open Font License 1.1, voir `crates/shiper-app/ui/fonts/LICENSES.md`). Les listes EasyList et EasyPrivacy sont téléchargées depuis easylist.to selon leurs propres licences.
+L'interface embarque Instrument Sans et DM Mono (SIL Open Font License 1.1, voir `crates/chipper-app/ui/fonts/LICENSES.md`). Les listes EasyList et EasyPrivacy sont téléchargées depuis easylist.to selon leurs propres licences.

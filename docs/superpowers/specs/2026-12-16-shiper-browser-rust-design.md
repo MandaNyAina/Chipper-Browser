@@ -1,4 +1,4 @@
-# Shiper Browser (Rust / CEF) — Design
+# Chipper Browser (Rust / CEF) — Design
 
 Remplace, pour la branche `rust-rewrite`, `2026-12-16-shiper-browser-design.md` (version Electron, conservée sur `feat/shiper-browser`). Les exigences fonctionnelles sont les mêmes ; la pile et l'interface changent.
 
@@ -8,7 +8,7 @@ Navigateur de bureau Chromium, écrit en Rust, qui bloque les pubs d'office, app
 ## Goals
 - Moteur : vrai Chromium via CEF (crate `cef` de tauri-apps/cef-rs, version 158.x). Pas WebKit.
 - Pubs : crate Rust `adblock` (le moteur de Brave), listes EasyList/EasyPrivacy embarquées à la compilation + rafraîchies tous les 7 jours.
-- Liste perso : `blocklist.txt` (un motif par ligne, `#` commentaire, `#off ` = désactivé), éditable depuis `shiper://blocklist`, appliquée avant toute requête (http, https, ws, wss, sous-domaines).
+- Liste perso : `blocklist.txt` (un motif par ligne, `#` commentaire, `#off ` = désactivé), éditable depuis `chipper://blocklist`, appliquée avant toute requête (http, https, ws, wss, sous-domaines).
 - Popups / nouveaux onglets vers une URL listée : refusés avant ouverture ; un onglet qui y atterrit se ferme.
 - Plein écran vidéo = plein écran de la fenêtre ; `F11` ou un bouton = vrai plein écran écran ; sortir de la vidéo ne fait pas quitter F11.
 - Permissions refusées par défaut (autorisées : plein écran, écriture presse-papiers filtrée, pointer lock).
@@ -27,12 +27,12 @@ Navigateur de bureau Chromium, écrit en Rust, qui bloque les pubs d'office, app
 3. Interface native Rust (egui/iced/Slint) autour de CEF : plus « Rust pur », mais le plein écran/focus entre deux toolkits est fragile et le skill de design n'y sert pas. Écarté.
 
 ## Design
-- **Workspace Cargo** : `crates/shiper-core` (bibliothèque pure, sans CEF, testée) et `crates/shiper-app` (binaire CEF + processus auxiliaire). Pas de logique métier dans `shiper-app` : elle appelle `shiper-core`.
-- **shiper-core** : `blocklist` (normalisation canonique d'hôte via les crates `url`/`idna`, `#off`, commentaires préservés, écriture atomique), `popups` (décider ouvrir/refuser, fermer l'onglet), `address` (saisie → URL ; http/https/about:blank/shiper seulement), `permissions`, `fullscreen` (machine à états pure : entrée/sortie vidéo, F11, onglet fermé/crashé), `bookmarks` (JSON atomique, `.bak` si corrompu), `adblock` (enveloppe du moteur : charger cache sinon bundle sinon réseau, politique d'âge 7 jours, décision `should_block(url, source, type)`), `fsutil` (écriture atomique).
-- **shiper-app** : fenêtre CEF Views ; une vue navigateur « barre d'outils » (80 px) chargeant `shiper://ui/index.html`, et une vue navigateur par onglet dessous ; handlers CEF : requêtes (liste perso puis `adblock`), popups, permissions, affichage (plein écran), cycle de vie (fermer onglet), schéma `shiper://` (fichiers d'interface embarqués), pont de messages UI↔Rust (MessageRouter), restreint à la vue barre d'outils et à `shiper://blocklist`.
+- **Workspace Cargo** : `crates/chipper-core` (bibliothèque pure, sans CEF, testée) et `crates/chipper-app` (binaire CEF + processus auxiliaire). Pas de logique métier dans `chipper-app` : elle appelle `chipper-core`.
+- **chipper-core** : `blocklist` (normalisation canonique d'hôte via les crates `url`/`idna`, `#off`, commentaires préservés, écriture atomique), `popups` (décider ouvrir/refuser, fermer l'onglet), `address` (saisie → URL ; http/https/about:blank/chipper seulement), `permissions`, `fullscreen` (machine à états pure : entrée/sortie vidéo, F11, onglet fermé/crashé), `bookmarks` (JSON atomique, `.bak` si corrompu), `adblock` (enveloppe du moteur : charger cache sinon bundle sinon réseau, politique d'âge 7 jours, décision `should_block(url, source, type)`), `fsutil` (écriture atomique).
+- **chipper-app** : fenêtre CEF Views ; une vue navigateur « barre d'outils » (80 px) chargeant `chipper://ui/index.html`, et une vue navigateur par onglet dessous ; handlers CEF : requêtes (liste perso puis `adblock`), popups, permissions, affichage (plein écran), cycle de vie (fermer onglet), schéma `chipper://` (fichiers d'interface embarqués), pont de messages UI↔Rust (MessageRouter), restreint à la vue barre d'outils et à `chipper://blocklist`.
 - **Interface** : tokens du skill de design — clair `mint-pink-accounts` (fond #f8f8f8, surface #eeeeee, encre #0a0a0a, accent #1f6b3a), sombre `blue-black-cornflower` (fond #0a0d14, accent #5ab9fc) suivant le thème du système ; Instrument Sans + DM Mono embarquées en local ; rayon « soft » ; icônes SVG inline ; HTML/CSS/JS sans framework ni outil de build ; pas de texte sous les images ; survol : bouton monte d'un cran, press au clic ; mouvement réduit respecté ; focus visible ; cibles ≥ 36 px dans la barre.
-- **Données** : `~/Library/Application Support/Shiper Browser/` (blocklist.txt, bookmarks.json, cache moteur).
-- **Paquet** : `bundle-cef-app` de cef-rs → `Shiper Browser.app` (non signé).
+- **Données** : `~/Library/Application Support/Chipper Browser/` (blocklist.txt, bookmarks.json, cache moteur).
+- **Paquet** : `bundle-cef-app` de cef-rs → `Chipper Browser.app` (non signé).
 
 ## Risks (levés par un spike au premier jour, voir plan tâche 0)
 1. **WebSocket** : les gestionnaires de requêtes CEF peuvent ne pas voir `ws:`/`wss:`. Repli : DevTools `Network.setBlockedURLs` ou surcharge de `WebSocket` côté rendu.

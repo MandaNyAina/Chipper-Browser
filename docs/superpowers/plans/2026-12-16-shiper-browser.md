@@ -1,4 +1,4 @@
-# Shiper Browser Implementation Plan
+# Chipper Browser Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -113,7 +113,7 @@
 
 - [ ] **Step 1: Tests de `Bookmarks`** : `add` puis `list` renvoie l'entrée ; un doublon d'URL n'est ajouté qu'une fois ; `remove` supprime ; un fichier absent donne une liste vide.
 - [ ] **Step 2: Lancer vitest**, attendu : FAIL, puis implémenter, puis PASS.
-- [ ] **Step 3: Page `shiper://blocklist`** : affichage, ajout et suppression de patterns via l'IPC du preload vers `Blocklist`. Bouton étoile pour les favoris.
+- [ ] **Step 3: Page `chipper://blocklist`** : affichage, ajout et suppression de patterns via l'IPC du preload vers `Blocklist`. Bouton étoile pour les favoris.
 - [ ] **Step 4: Vérifier à la main** : un pattern ajouté dans la page bloque aussitôt le site, sans redémarrage.
 
 ### Task 7: Lancement et packaging
