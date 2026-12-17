@@ -116,6 +116,14 @@ Il n'y a **pas** de `Cmd+T`, `Cmd+L`, `Cmd+R`, `Cmd+[` ni d'autre raccourci d'on
 
 Dans la barre d'adresse : une adresse avec schéma `http(s)://` est ouverte telle quelle ; `localhost` ou une IPv4 reçoit `http://` ; un texte sans espace contenant un point reçoit `https://` ; tout le reste est une recherche DuckDuckGo. Les schémas `javascript:`, `file:`, `data:`, `chrome:`, `devtools:`… ne sont jamais chargés (ils deviennent une recherche).
 
+## Fenêtre
+
+La fenêtre n'a pas de barre de titre à part (comme Chrome, Arc ou Safari) : la rangée d'onglets est tout en haut et les trois boutons de la fenêtre (rouge, jaune, vert) flottent à gauche de cette rangée, qui leur laisse la place (les onglets ne passent jamais dessous). Le titre de la fenêtre reste défini (Mission Control, accessibilité) mais n'est pas dessiné.
+
+- **Déplacer la fenêtre** : glissez la zone vide de la rangée d'onglets (à droite des onglets et du bouton +, et à gauche des onglets, sous les boutons). Les onglets, le bouton +, les boutons et la barre d'adresse ne déplacent pas la fenêtre. Un double-clic sur la zone vide agrandit ou réduit la fenêtre selon le réglage système.
+- **Plein écran d'une page** : les trois boutons sont masqués avec la barre d'outils (rien ne flotte sur la vidéo) et reviennent à la sortie.
+- **Plein écran macOS** : macOS gère les boutons ; la rangée d'onglets ne leur réserve plus de place.
+
 ## Plein écran
 
 - **Plein écran d'une page** (bouton plein écran d'un lecteur vidéo, `element.requestFullscreen()`, y compris depuis une `<iframe allow="fullscreen">` d'un autre domaine) : seul le contenu de la fenêtre change. La barre d'outils est masquée et la page remplit la fenêtre ; **la fenêtre ne passe pas en plein écran macOS**. `Échap` ou le retour de la page rétablit la barre d'outils.
