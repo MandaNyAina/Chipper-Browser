@@ -7,7 +7,7 @@ use cef::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-pub const SCHEME: &str = "shiper";
+pub const SCHEME: &str = "chipper";
 
 /// Must be called from `App::on_register_custom_schemes` in the browser process AND in
 /// every helper process, with identical options.
