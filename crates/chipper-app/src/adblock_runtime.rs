@@ -190,6 +190,29 @@ pub fn fetch_disabled(value: Option<&str>) -> bool {
 #[derive(Clone, Default)]
 pub struct SharedEngine {
     slot: Arc<RwLock<Option<Arc<AdEngine>>>>,
+    built: Arc<Mutex<Built>>,
+}
+
+/// What the engine in use was built from, so a refresh whose lists did not change leaves it
+/// alone (a list that keeps failing must not cost a rebuild, ~290 MB of memory and ~80 MB of
+/// disk writes, every retry).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum Built {
+    /// No engine, or the starter list: always rebuild.
+    #[default]
+    Unknown,
+    /// Loaded from the cache files (`engine.bin`, written together with `lists.txt`).
+    FromCache,
+    /// Built from list texts with this hash.
+    Hash(u64),
+}
+
+/// A hash of the joined list texts (not cryptographic; it only detects a change).
+fn text_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
 }
 
 impl SharedEngine {
@@ -201,6 +224,16 @@ impl SharedEngine {
     /// Replaces the engine (atomic for readers).
     pub fn swap(&self, engine: AdEngine) {
         *self.slot.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(engine));
+        // Provenance unknown unless the caller says otherwise (`set_built`).
+        self.set_built(Built::Unknown);
+    }
+
+    fn set_built(&self, b: Built) {
+        *self.built.lock().unwrap_or_else(|e| e.into_inner()) = b;
+    }
+
+    fn built(&self) -> Built {
+        *self.built.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Drops `engine` if it is still the current one (it panicked: a poisoned engine
@@ -597,6 +630,7 @@ fn load_cache(paths: &CachePaths, engine: &SharedEngine) -> bool {
         }) {
             Ok(e) => {
                 engine.swap(e);
+                engine.set_built(Built::FromCache);
                 STARTER.store(false, Ordering::Relaxed);
                 info("engine loaded from cache");
                 return true;
@@ -621,6 +655,7 @@ fn load_cache(paths: &CachePaths, engine: &SharedEngine) -> bool {
         eprintln!("{TAG} cannot write {}: {e}", paths.engine.display());
     }
     engine.swap(built);
+    engine.set_built(Built::Hash(text_hash(&text)));
     STARTER.store(false, Ordering::Relaxed);
     info("engine rebuilt from cached lists");
     true
@@ -720,6 +755,34 @@ pub fn refresh_with(
     }
     let joined = texts.join("\n");
     drop(texts);
+    let hash = text_hash(&joined);
+    let outcome = if failures == 0 {
+        Outcome::Complete
+    } else {
+        Outcome::Partial
+    };
+    // The texts are the ones the engine in use was built from (a failed list keeps its
+    // cached copy, a list that did not change is the same text): nothing to rebuild,
+    // rewrite or swap.
+    let same = match engine.built() {
+        Built::Hash(h) => h == hash,
+        // Loaded from the cache files: compare with the lists.txt written with them.
+        Built::FromCache => {
+            let known = read_capped(&paths.lists)
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok())
+                .map(|t| text_hash(&t));
+            engine.set_built(known.map_or(Built::Unknown, Built::Hash));
+            known == Some(hash)
+        }
+        Built::Unknown => false,
+    };
+    if same && engine.current().is_some() {
+        info(format!(
+            "lists unchanged ({failures} failed): engine and cache left as they are"
+        ));
+        return (outcome, statuses);
+    }
     let built = AdEngine::from_rules(&joined);
     // lists.txt first: its mtime is the download time; engine.bin is only a faster copy.
     if let Err(e) = write_atomic(&paths.lists, joined.as_bytes()) {
@@ -729,16 +792,12 @@ pub fn refresh_with(
         eprintln!("{TAG} cannot write {}: {e}", paths.engine.display());
     }
     engine.swap(built);
+    engine.set_built(Built::Hash(hash));
     STARTER.store(false, Ordering::Relaxed);
     info(format!(
         "engine refreshed from the network ({} bytes of lists, {failures} failed)",
         joined.len()
     ));
-    let outcome = if failures == 0 {
-        Outcome::Complete
-    } else {
-        Outcome::Partial
-    };
     (outcome, statuses)
 }
 
@@ -1245,5 +1304,106 @@ mod tests {
         assert!(old.check("https://a.example/x.js", src, "script"));
         assert!(!new.check("https://a.example/x.js", src, "script"));
         assert!(new.check("https://b.example/x.js", src, "script"));
+    }
+
+    /// A list that keeps failing (here the third, 404) must not cost a rebuild, a write of
+    /// `lists.txt` / `engine.bin` or an engine swap on every retry.
+    #[test]
+    fn unchanged_lists_cause_no_rebuild_and_no_disk_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = CachePaths::new(dir.path());
+        let engine = SharedEngine::default();
+        let fetch = |s: &ListSpec| {
+            if s.id == "adguard-base" {
+                Err("HTTP 404".to_string())
+            } else {
+                Ok(fixture(&format!("{}.example", s.id)))
+            }
+        };
+        let t0 = SystemTime::now();
+        let (out, _) = refresh_with(&paths, &engine, &specs(), &fetch, t0);
+        assert_eq!(out, Outcome::Partial);
+        let first = engine.current().unwrap();
+        let (lists_a, bin_a) = (
+            std::fs::read(&paths.lists).unwrap(),
+            std::fs::read(&paths.engine).unwrap(),
+        );
+        let (lists_t, bin_t) = (
+            std::fs::metadata(&paths.lists).unwrap().modified().unwrap(),
+            std::fs::metadata(&paths.engine)
+                .unwrap()
+                .modified()
+                .unwrap(),
+        );
+        // Retry, as the 30-minute loop does, many times; the lists are stale (so they are
+        // fetched again) but their text is the same, and the failing one still fails.
+        std::thread::sleep(Duration::from_millis(20));
+        for i in 1..=4u64 {
+            let later = t0 + Duration::from_secs(8 * 86_400 + i);
+            let (out, _) = refresh_with(&paths, &engine, &specs(), &fetch, later);
+            assert_eq!(out, Outcome::Partial);
+            assert!(
+                Arc::ptr_eq(&first, &engine.current().unwrap()),
+                "retry {i}: the engine was swapped"
+            );
+        }
+        assert_eq!(std::fs::read(&paths.lists).unwrap(), lists_a);
+        assert_eq!(std::fs::read(&paths.engine).unwrap(), bin_a);
+        assert_eq!(
+            std::fs::metadata(&paths.lists).unwrap().modified().unwrap(),
+            lists_t
+        );
+        assert_eq!(
+            std::fs::metadata(&paths.engine)
+                .unwrap()
+                .modified()
+                .unwrap(),
+            bin_t
+        );
+    }
+
+    #[test]
+    fn a_list_whose_text_changed_still_rebuilds() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = CachePaths::new(dir.path());
+        let engine = SharedEngine::default();
+        let src = "https://site.example/";
+        let t0 = SystemTime::now();
+        let v1 = |s: &ListSpec| Ok(fixture(&format!("{}.example", s.id)));
+        refresh_with(&paths, &engine, &specs(), &v1, t0);
+        let first = engine.current().unwrap();
+        // The first list gets a new rule.
+        let v2 = |s: &ListSpec| {
+            if s.id == "easylist" {
+                Ok(fixture("new-rule.example"))
+            } else {
+                Ok(fixture(&format!("{}.example", s.id)))
+            }
+        };
+        let later = t0 + Duration::from_secs(8 * 86_400);
+        refresh_with(&paths, &engine, &specs(), &v2, later);
+        let now = engine.current().unwrap();
+        assert!(!Arc::ptr_eq(&first, &now));
+        assert!(now.check("https://new-rule.example/a.js", src, "script"));
+    }
+
+    /// After a restart the engine comes from `engine.bin`; the first refresh whose lists
+    /// match the cached `lists.txt` leaves it alone too.
+    #[test]
+    fn an_engine_loaded_from_the_cache_is_not_rebuilt_for_the_same_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = CachePaths::new(dir.path());
+        let first_run = SharedEngine::default();
+        let fetch = |s: &ListSpec| Ok(fixture(&format!("{}.example", s.id)));
+        let t0 = SystemTime::now();
+        refresh_with(&paths, &first_run, &specs(), &fetch, t0);
+        let bin = std::fs::read(&paths.engine).unwrap();
+        let restarted = SharedEngine::default();
+        assert!(load_cache(&paths, &restarted));
+        let loaded = restarted.current().unwrap();
+        let later = t0 + Duration::from_secs(8 * 86_400);
+        refresh_with(&paths, &restarted, &specs(), &fetch, later);
+        assert!(Arc::ptr_eq(&loaded, &restarted.current().unwrap()));
+        assert_eq!(std::fs::read(&paths.engine).unwrap(), bin);
     }
 }
