@@ -99,6 +99,13 @@ impl TabUnderGuard {
             input,
             now,
         );
+        if verdict == Verdict::Allow {
+            // A navigation goes ahead: the next document starts with a clean slate, so a
+            // hop on the next site is not judged by a popup refused on the previous page.
+            if let Some(t) = self.tabs.get_mut(&source) {
+                t.refused_at = None;
+            }
+        }
         verdict
     }
 
@@ -256,6 +263,33 @@ mod tests {
         assert_eq!(
             g.decide(1, true, true, true, false, 5, at(t0, 3200)),
             Verdict::Block { notify: true }
+        );
+    }
+
+    #[test]
+    fn an_allowed_navigation_clears_the_window() {
+        let mut g = TabUnderGuard::new();
+        let t0 = Instant::now();
+        g.note_refused_popup(1, 5, t0);
+        // A same-site navigation goes ahead (new page)...
+        assert_eq!(
+            g.decide(1, true, false, false, false, 5, at(t0, 2000)),
+            Verdict::Allow
+        );
+        // ...so a cross-site hop of the next page is not judged by the old refusal.
+        assert_eq!(
+            g.decide(1, true, false, true, false, 5, at(t0, 3000)),
+            Verdict::Allow
+        );
+        // A typed navigation clears it too.
+        g.note_refused_popup(1, 5, at(t0, 4000));
+        assert_eq!(
+            g.decide(1, false, false, true, false, 5, at(t0, 4500)),
+            Verdict::Allow
+        );
+        assert_eq!(
+            g.decide(1, true, false, true, false, 5, at(t0, 5000)),
+            Verdict::Allow
         );
     }
 
