@@ -83,8 +83,20 @@ fn is_ipv4(h: &str) -> bool {
 }
 
 fn search(q: &str) -> String {
-    let mut out = String::from(SEARCH);
-    for b in q.bytes() {
+    search_url(q)
+}
+
+/// The default engine's search URL for `q`, percent-encoded like `encodeURIComponent`.
+/// Used by the address bar and by the home page's Search mode.
+pub fn search_url(q: &str) -> String {
+    format!("{SEARCH}{}", encode_component(q))
+}
+
+/// Percent-encodes `s` like JavaScript's `encodeURIComponent` (UTF-8 bytes; only
+/// `A-Za-z0-9 - _ . ! ~ * ' ( )` stay as they are).
+pub fn encode_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
             out.push(b as char);
         } else {

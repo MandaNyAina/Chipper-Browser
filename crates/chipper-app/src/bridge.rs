@@ -5,8 +5,9 @@
 //! malformed is an `Err`, never a panic. Outgoing events are built with serde_json
 //! and wrapped in a call to the global handler defined by `ui/js/app.js`.
 //!
-//! Two pages may send messages ([`Sender`]): the toolbar (`chipper://ui/`) and the
-//! blocklist page (`chipper://blocklist`, only in the tab the toolbar opened for it).
+//! Three pages may send messages ([`Sender`]): the toolbar (`chipper://ui/`), the
+//! blocklist page (`chipper://blocklist`, only in the tab the toolbar opened for it) and
+//! the home page (`chipper://home`, only in a tab the browser process loaded it in).
 //! Each has its own op set ([`op_allowed`]); the dispatcher refuses the others.
 
 use serde::Serialize;
@@ -30,6 +31,8 @@ pub enum Sender {
     Toolbar,
     /// The blocklist page (`chipper://blocklist`) in the tab registered for it.
     BlocklistPage,
+    /// The home page (`chipper://home`) in a tab the browser process loaded it in.
+    HomePage,
 }
 
 /// An operation requested by the toolbar UI.
@@ -84,6 +87,14 @@ pub enum Op {
         pattern: String,
         enabled: bool,
     },
+    /// The home page's submit: load the search / prompt URL (computed by
+    /// `chipper_core::home::submission_url`, never given by the page) in the sender's tab.
+    /// `text` is validated (not empty, at most 4000 characters, no control characters
+    /// but `\n` / `\t`).
+    HomeGo {
+        mode: chipper_core::home::Mode,
+        text: String,
+    },
 }
 
 /// Why a message was rejected.
@@ -97,6 +108,8 @@ pub enum BridgeError {
     OutOfRange(&'static str),
     TooLong(&'static str),
     ControlChars(&'static str),
+    /// A required text that is empty (or only whitespace).
+    Empty(&'static str),
     UnknownOp,
 }
 
@@ -111,6 +124,7 @@ impl fmt::Display for BridgeError {
             Self::OutOfRange(k) => write!(f, "field `{k}` is out of range"),
             Self::TooLong(k) => write!(f, "field `{k}` is too long"),
             Self::ControlChars(k) => write!(f, "field `{k}` contains control characters"),
+            Self::Empty(k) => write!(f, "field `{k}` is empty"),
             Self::UnknownOp => write!(f, "unknown op"),
         }
     }
@@ -171,14 +185,48 @@ pub fn parse(msg: &str) -> Result<Op, BridgeError> {
                 Some(_) => return Err(BridgeError::WrongType("enabled")),
             },
         },
+        "home.go" => home_go(obj)?,
         _ => return Err(BridgeError::UnknownOp),
     })
 }
 
+/// `home.go {mode: "search"|"ask", text}`; every other field is ignored, so a URL sent by
+/// the page is never read.
+fn home_go(obj: &Map<String, Value>) -> Result<Op, BridgeError> {
+    use chipper_core::home::{HomeError, Mode, validate_text};
+    let mode = match obj.get("mode") {
+        None => return Err(BridgeError::MissingField("mode")),
+        Some(Value::String(s)) => Mode::parse(s).ok_or(BridgeError::OutOfRange("mode"))?,
+        Some(_) => return Err(BridgeError::WrongType("mode")),
+    };
+    let text = match obj.get("text") {
+        None => return Err(BridgeError::MissingField("text")),
+        Some(Value::String(s)) => s,
+        Some(_) => return Err(BridgeError::WrongType("text")),
+    };
+    // Cheap bound before counting characters (4 bytes per character at most).
+    if text.len() > chipper_core::home::MAX_TEXT_CHARS * 4 {
+        return Err(BridgeError::TooLong("text"));
+    }
+    validate_text(text).map_err(|e| match e {
+        HomeError::Empty => BridgeError::Empty("text"),
+        HomeError::TooLong => BridgeError::TooLong("text"),
+        HomeError::ControlChars => BridgeError::ControlChars("text"),
+    })?;
+    Ok(Op::HomeGo {
+        mode,
+        text: text.clone(),
+    })
+}
+
 /// Whether `sender` may run `op`: the toolbar runs tab, bookmark, fullscreen and
-/// `blocklist.open` ops; the blocklist page runs only the list edits. Enforced by the
+/// `blocklist.open` ops; the blocklist page runs only the list edits; the home page runs
+/// only `home.go`, which nobody else may run. Enforced by the
 /// dispatcher after `parse`, before anything is done.
 pub fn op_allowed(sender: Sender, op: &Op) -> bool {
+    if matches!(op, Op::HomeGo { .. }) {
+        return sender == Sender::HomePage;
+    }
     let list_edit = matches!(
         op,
         Op::BlocklistList
@@ -189,6 +237,8 @@ pub fn op_allowed(sender: Sender, op: &Op) -> bool {
     match sender {
         Sender::Toolbar => !list_edit,
         Sender::BlocklistPage => list_edit,
+        // The home page runs `home.go` only (decided above).
+        Sender::HomePage => false,
     }
 }
 
@@ -833,44 +883,156 @@ mod tests {
                 pattern: "p".into(),
                 enabled: true,
             },
+            Op::HomeGo {
+                mode: chipper_core::home::Mode::Search,
+                text: "t".into(),
+            },
+            Op::HomeGo {
+                mode: chipper_core::home::Mode::Ask,
+                text: "t".into(),
+            },
         ]
     }
 
     #[test]
     fn op_matrix_by_sender() {
-        let table: Vec<(Op, bool, bool)> = all_ops()
+        let table: Vec<(Op, bool, bool, bool)> = all_ops()
             .into_iter()
             .map(|op| {
                 let t = op_allowed(Sender::Toolbar, &op);
                 let b = op_allowed(Sender::BlocklistPage, &op);
-                (op, t, b)
+                let h = op_allowed(Sender::HomePage, &op);
+                (op, t, b, h)
             })
             .collect();
         let expected = [
-            // (toolbar, blocklist page)
-            (true, false), // tab.new
-            (true, false), // tab.close
-            (true, false), // tab.activate
-            (true, false), // tab.navigate
-            (true, false), // tab.back
-            (true, false), // tab.forward
-            (true, false), // tab.reload
-            (true, false), // tab.stop
-            (true, false), // bookmark.toggle
-            (true, false), // bookmark.list
-            (true, false), // bookmark.remove
-            (true, false), // bookmark.menu
-            (true, false), // os.fullscreen.toggle
-            (true, false), // blocklist.open
-            (false, true), // blocklist.list
-            (false, true), // blocklist.add
-            (false, true), // blocklist.remove
-            (false, true), // blocklist.set_enabled
+            // (toolbar, blocklist page, home page)
+            (true, false, false), // tab.new
+            (true, false, false), // tab.close
+            (true, false, false), // tab.activate
+            (true, false, false), // tab.navigate
+            (true, false, false), // tab.back
+            (true, false, false), // tab.forward
+            (true, false, false), // tab.reload
+            (true, false, false), // tab.stop
+            (true, false, false), // bookmark.toggle
+            (true, false, false), // bookmark.list
+            (true, false, false), // bookmark.remove
+            (true, false, false), // bookmark.menu
+            (true, false, false), // os.fullscreen.toggle
+            (true, false, false), // blocklist.open
+            (false, true, false), // blocklist.list
+            (false, true, false), // blocklist.add
+            (false, true, false), // blocklist.remove
+            (false, true, false), // blocklist.set_enabled
+            (false, false, true), // home.go search
+            (false, false, true), // home.go ask
         ];
         assert_eq!(table.len(), expected.len());
-        for ((op, t, b), (et, eb)) in table.iter().zip(expected) {
-            assert_eq!((*t, *b), (et, eb), "{op:?}");
+        for ((op, t, b, h), (et, eb, eh)) in table.iter().zip(expected) {
+            assert_eq!((*t, *b, *h), (et, eb, eh), "{op:?}");
         }
+    }
+
+    #[test]
+    fn home_go_parses() {
+        use chipper_core::home::Mode;
+        assert_eq!(
+            ok(r#"{"op":"home.go","mode":"search","text":"rust lang"}"#),
+            Op::HomeGo {
+                mode: Mode::Search,
+                text: "rust lang".into()
+            }
+        );
+        // Newlines and tabs are fine (Ask), text is trimmed by the core, not here.
+        assert_eq!(
+            ok(r#"{"op":"home.go","mode":"ask","text":"l1\nl2"}"#),
+            Op::HomeGo {
+                mode: Mode::Ask,
+                text: "l1\nl2".into()
+            }
+        );
+        // Extra fields are ignored: a `url` from the page is never read.
+        assert_eq!(
+            ok(r#"{"op":"home.go","mode":"ask","text":"x","url":"https://evil.example/","id":3}"#),
+            Op::HomeGo {
+                mode: Mode::Ask,
+                text: "x".into()
+            }
+        );
+    }
+
+    #[test]
+    fn home_go_rejects_bad_input() {
+        let e = |m: &str| parse(m).unwrap_err();
+        // mode
+        assert_eq!(
+            e(r#"{"op":"home.go","text":"x"}"#),
+            BridgeError::MissingField("mode")
+        );
+        assert_eq!(
+            e(r#"{"op":"home.go","mode":1,"text":"x"}"#),
+            BridgeError::WrongType("mode")
+        );
+        assert_eq!(
+            e(r#"{"op":"home.go","mode":null,"text":"x"}"#),
+            BridgeError::WrongType("mode")
+        );
+        for m in ["url", "Search", "ASK", "", "ask ", "go"] {
+            assert_eq!(
+                e(&format!(r#"{{"op":"home.go","mode":"{m}","text":"x"}}"#)),
+                BridgeError::OutOfRange("mode"),
+                "{m:?}"
+            );
+        }
+        // text
+        assert_eq!(
+            e(r#"{"op":"home.go","mode":"ask"}"#),
+            BridgeError::MissingField("text")
+        );
+        assert_eq!(
+            e(r#"{"op":"home.go","mode":"ask","text":null}"#),
+            BridgeError::WrongType("text")
+        );
+        assert_eq!(
+            e(r#"{"op":"home.go","mode":"ask","text":5}"#),
+            BridgeError::WrongType("text")
+        );
+        assert_eq!(
+            e(r#"{"op":"home.go","mode":"ask","text":["x"]}"#),
+            BridgeError::WrongType("text")
+        );
+        assert_eq!(
+            e(r#"{"op":"home.go","mode":"ask","text":""}"#),
+            BridgeError::Empty("text")
+        );
+        assert_eq!(
+            e(r#"{"op":"home.go","mode":"ask","text":"  \n "}"#),
+            BridgeError::Empty("text")
+        );
+        for bad in [r"a\u0000b", r"a\u0007b", r"a\rb", r"a\u001bb", r"a\u007fb"] {
+            assert_eq!(
+                e(&format!(
+                    r#"{{"op":"home.go","mode":"ask","text":"{bad}"}}"#
+                )),
+                BridgeError::ControlChars("text"),
+                "{bad}"
+            );
+        }
+        let long = "x".repeat(4001);
+        assert_eq!(
+            e(&format!(
+                r#"{{"op":"home.go","mode":"search","text":"{long}"}}"#
+            )),
+            BridgeError::TooLong("text")
+        );
+        let ok4000 = "é".repeat(4000);
+        assert!(
+            parse(&format!(
+                r#"{{"op":"home.go","mode":"search","text":"{ok4000}"}}"#
+            ))
+            .is_ok()
+        );
     }
 
     #[test]
