@@ -188,10 +188,34 @@ fn popup_rules_do_not_leak_into_the_subresource_engine() {
 
 #[test]
 fn plain_resource_rules_do_not_make_popups_blocked() {
-    let e = AdEngine::from_rules("||ads.example^\n||trk.example^$script\n/banner$image\n");
-    assert!(e.check("https://ads.example/x.js", OPENER, "script"));
-    assert!(!e.check_popup("https://ads.example/x", OPENER));
+    let e = AdEngine::from_rules("||trk.example^$script\n/banner$image\n||x.example/ads/\n");
+    assert!(e.check("https://trk.example/x.js", OPENER, "script"));
     assert!(!e.check_popup("https://trk.example/x", OPENER));
+    // Typed rules, path rules and non-host rules never apply to a popup.
+    assert!(!e.check_popup("https://cdn.example/banner.png", OPENER));
+    assert!(!e.check_popup("https://x.example/ads/1", OPENER));
+}
+
+#[test]
+fn plain_host_rules_apply_to_popups_too() {
+    let e = AdEngine::from_rules(
+        "||mybestcpm.com^\n||tp.example^$third-party\n||re3r.com^$important\n||both.example^$script\n@@||ok.mybestcpm.com^\n",
+    );
+    // The same rule still blocks sub-resources.
+    assert!(e.check("https://rtb1.mybestcpm.com/a.js", OPENER, "script"));
+    // And now blocks a popup to the host and its subdomains.
+    assert!(e.check_popup("https://rtb1.mybestcpm.com/x?y=1", OPENER));
+    assert!(e.check_popup("https://mybestcpm.com/", OPENER));
+    assert!(e.check_popup("https://re3r.com/z", OPENER));
+    // Context options are honoured.
+    assert!(e.check_popup("https://tp.example/a", OPENER));
+    assert!(!e.check_popup("https://tp.example/a", "https://tp.example/page"));
+    // An exception for a plain host rule allows the popup, a typed rule does not apply.
+    assert!(!e.check_popup("https://ok.mybestcpm.com/x", OPENER));
+    assert!(!e.check_popup("https://both.example/", OPENER));
+    // Unrelated hosts are untouched; non-web URLs are never popups to block.
+    assert!(!e.check_popup("https://news.example/", OPENER));
+    assert!(!e.check_popup("about:blank", OPENER));
 }
 
 #[test]
@@ -229,7 +253,8 @@ fn popup_rules_rewrite_and_filter() {
         "[Adblock Plus 2.0]\n! comment\n||omg10.com^$popup\n||a.example^$popup,third-party\n\
 ||b.example^$document,domain=x.example\n||c.example^$all\n@@||d.example^$popup\n\
 ||e.example^$script\n||f.example^$popup,script\n||g.example^$popup,csp=default-src 'none'\n\
-example.com##.banner\n||h.example^\n||i.example^$popup,redirect=noop.js\n";
+example.com##.banner\n||h.example^\n||i.example^$popup,redirect=noop.js\n\
+||j.example^$third-party\n@@||k.example^\n||l.example/path^\n||m.example^$image\n";
     let out = popup_rules(list);
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(
@@ -240,6 +265,9 @@ example.com##.banner\n||h.example^\n||i.example^$popup,redirect=noop.js\n";
             "||b.example^$document,domain=x.example",
             "||c.example^$document",
             "@@||d.example^$document",
+            "||h.example^$document",
+            "||j.example^$document,third-party",
+            "@@||k.example^$document",
         ]
     );
 }

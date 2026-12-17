@@ -189,7 +189,8 @@ const KEPT_OPTIONS: [&str; 11] = [
 /// Rewrites the popup / document rules of a filter list for the popup engine; every other
 /// line is dropped.
 ///
-/// A network rule is kept when its options contain `popup`, `document` (`doc`) or `all`.
+/// A network rule is kept when its options contain `popup`, `document` (`doc`) or `all`, or
+/// when it is a plain host rule (`||host^`, optionally with context options only).
 /// Those type options are replaced by a single `document` (the crate's only top-level
 /// type), and the other options are kept when they only restrict the context:
 /// `third-party` / `first-party` (and their `~` and `1p` / `3p` forms), `important`,
@@ -224,7 +225,12 @@ fn rewrite_popup_rule(line: &str) -> Option<String> {
     {
         return None;
     }
-    let (pattern, options) = line.rsplit_once('$')?;
+    let (pattern, options) = match line.rsplit_once('$') {
+        Some(split) => split,
+        // No options at all: only a plain host rule (`||host^`) is kept (R3).
+        None if is_plain_host_rule(line) => return Some(format!("{line}$document")),
+        None => return None,
+    };
     // `$` inside a pattern (regex end anchor, `/x$/`) is not an options separator.
     if pattern.is_empty() && !line.starts_with("@@") {
         return None;
@@ -250,6 +256,10 @@ fn rewrite_popup_rule(line: &str) -> Option<String> {
             return None;
         }
     }
+    // A host rule with only context options (`||host^$third-party`) is a plain host rule too.
+    if !popup && is_plain_host_rule(pattern) {
+        popup = true;
+    }
     if !popup {
         return None;
     }
@@ -259,6 +269,21 @@ fn rewrite_popup_rule(line: &str) -> Option<String> {
         rule.push_str(opt);
     }
     Some(rule)
+}
+
+/// `||host^` or `@@||host^`: a rule that blocks a whole host and names no resource type.
+/// uBlock and AdGuard apply these to documents too, so they also apply to script-opened
+/// popups (hosts such as mybestcpm, re3r, 1osb only have this kind of rule).
+fn is_plain_host_rule(pattern: &str) -> bool {
+    let p = pattern.strip_prefix("@@").unwrap_or(pattern);
+    let Some(host) = p.strip_prefix("||").and_then(|h| h.strip_suffix('^')) else {
+        return false;
+    };
+    !host.is_empty()
+        && host.contains('.')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
 }
 
 /// The regex of a `/regex/` network rule (`@@` and `$options` allowed), if `line` is one.
