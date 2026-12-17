@@ -118,7 +118,7 @@ Dans la barre d'adresse : une adresse avec schéma `http(s)://` est ouverte tell
 
 ## Fenêtre
 
-La fenêtre n'a pas de barre de titre à part (comme Chrome, Arc ou Safari) : la rangée d'onglets est tout en haut et les trois boutons de la fenêtre (rouge, jaune, vert) flottent à gauche de cette rangée, qui leur laisse la place (les onglets ne passent jamais dessous). Le titre de la fenêtre reste défini (Mission Control, accessibilité) mais n'est pas dessiné.
+La fenêtre n'a pas de barre de titre à part (comme Chrome, Arc ou Safari) : la rangée d'onglets est tout en haut et les trois boutons de la fenêtre (rouge, jaune, vert) flottent à gauche de cette rangée, centrés sur sa ligne médiane (comme les onglets, dont l'actif est une pastille flottante), et elle leur laisse la place (les onglets ne passent jamais dessous). Le titre de la fenêtre reste défini (Mission Control, accessibilité) mais n'est pas dessiné.
 
 - **Déplacer la fenêtre** : glissez la zone vide de la rangée d'onglets (à droite des onglets et du bouton +, et à gauche des onglets, sous les boutons). Les onglets, le bouton +, les boutons et la barre d'adresse ne déplacent pas la fenêtre. Un double-clic sur la zone vide agrandit ou réduit la fenêtre selon le réglage système.
 - **Plein écran d'une page** : les trois boutons sont masqués avec la barre d'outils (rien ne flotte sur la vidéo) et reviennent à la sortie.

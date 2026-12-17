@@ -38,6 +38,45 @@ const cx=Math.round(r.left+r.width/2),cy=Math.round(r.top+r.height/2);\
 if(cx<0||cy<0||cx>=innerWidth||cy>=innerHeight)return;\
 pts.push([cx,cy,el.id||el.className]);});document.title='CTRL:'+JSON.stringify(pts)})()";
 
+/// Centre lines of the tab row's parts as the page sees them (CSS px from the top).
+const GEOM: &str = "(()=>{const c=(el)=>{if(!el)return null;const r=el.getBoundingClientRect();\
+return {top:r.top,bottom:r.bottom,mid:r.top+r.height/2,h:r.height}};\
+const strip=c(document.querySelector('.strip'));\
+document.title='GEOM:'+JSON.stringify({strip,active:c(document.querySelector('.tab.active')),\
+tab:c(document.querySelector('.tab')),plus:c(document.getElementById('new-tab')),\
+close:c(document.querySelector('.tab.active .tab-close')),\
+fl:getComputedStyle(document.querySelector('.tab.active'),'::after').opacity})})()";
+
+/// Native lights vs the page's tab row: every light, the active tab pill and the "+" share
+/// the strip's centre line within 1 px, and the pill floats with an equal margin above
+/// and below.
+fn geometry_check(t: &TabManager, name: &str) {
+    let g = parsed("GEOM:");
+    let centres = mac::ns_window(t.window())
+        .map(|w| mac::lights_centres_from_top(&w))
+        .unwrap_or_default();
+    let mid = g["strip"]["mid"].as_f64().unwrap_or(f64::NAN);
+    let near = |v: f64| (v - mid).abs() <= 1.0;
+    let m = |k: &str| g[k]["mid"].as_f64().unwrap_or(f64::NAN);
+    let (top, bottom) = (
+        g["active"]["top"].as_f64().unwrap_or(f64::NAN)
+            - g["strip"]["top"].as_f64().unwrap_or(f64::NAN),
+        g["strip"]["bottom"].as_f64().unwrap_or(f64::NAN)
+            - g["active"]["bottom"].as_f64().unwrap_or(f64::NAN),
+    );
+    check(
+        name,
+        centres.len() == 3
+            && centres.iter().all(|c| near(*c))
+            && near(m("active"))
+            && near(m("plus"))
+            && (top - bottom).abs() <= 1.0
+            && top >= 4.0,
+        json!({"strip_mid": mid, "lights": centres, "active_mid": m("active"),
+               "plus_mid": m("plus"), "margin_top": top, "margin_bottom": bottom, "geom": g}),
+    );
+}
+
 fn parsed(prefix: &str) -> Value {
     last_toolbar_title(prefix)
         .and_then(|s| serde_json::from_str(&s[prefix.len()..]).ok())
@@ -72,6 +111,17 @@ fn request_mouse(tag: &str, args: &str) {
             std::path::Path::new(&dir).join(format!("drag-req-{tag}")),
             args,
         );
+    }
+}
+
+/// Moves the pointer (for the page only) to (`x`, `y`) in the toolbar page, so `:hover`
+/// applies there. DevTools `Input.dispatchMouseEvent`.
+fn hover_toolbar(t: &TabManager, x: i32, y: i32) {
+    let msg = format!(
+        r#"{{"id":9702,"method":"Input.dispatchMouseEvent","params":{{"type":"mouseMoved","x":{x},"y":{y}}}}}"#
+    );
+    if let Some(host) = t.toolbar().browser().and_then(|b| b.host()) {
+        host.send_dev_tools_message(Some(msg.as_bytes()));
     }
 }
 
@@ -343,6 +393,42 @@ pub fn start(base: &str) {
         );
     });
 
+    // ---------------------------------------------------------- lights vs tab row
+    s.then(300, |_| js_in_toolbar(GEOM));
+    s.then(400, |t| {
+        geometry_check(t, "tb_i_lights_tabs_plus_share_the_row_centre_line")
+    });
+    s.then(100, |t| {
+        t.window().set_size(Some(&Size {
+            width: 1100,
+            height: 720,
+        }));
+    });
+    s.then(900, |_| js_in_toolbar(GEOM));
+    s.then(400, |t| {
+        geometry_check(t, "tb_i_centre_line_holds_after_a_window_resize");
+        t.window().set_size(Some(&Size {
+            width: 900,
+            height: 650,
+        }));
+    });
+    s.then(900, |_| js_in_toolbar(GEOM));
+    s.then(400, |t| {
+        geometry_check(t, "tb_i_centre_line_holds_after_a_second_resize_to_900");
+        theme(t, true);
+    });
+    s.then(900, |_| js_in_toolbar(GEOM));
+    s.then(400, |t| {
+        geometry_check(t, "tb_i_centre_line_holds_after_switching_to_dark");
+        theme(t, false);
+    });
+    s.then(500, |t| t.toggle_os_fullscreen());
+    s.then(OS_WAIT, |t| t.toggle_os_fullscreen());
+    s.then(OS_WAIT, |_| js_in_toolbar(GEOM));
+    s.then(600, |t| {
+        geometry_check(t, "tb_i_centre_line_holds_after_fullscreen_exit")
+    });
+
     // ---------------------------------------------------------- screenshots
     for dark in [false, true] {
         shots(&mut s, &base, dark);
@@ -387,6 +473,10 @@ fn shots(s: &mut Seq, base: &str, dark: bool) {
     });
     s.then(1800, move |t| emulate_all(t, dark));
     s.then(500, move |t| shot(t, &format!("tb-{th}-3-tabs")));
+    // Hover over the second (inactive) tab: a DevTools mouse move into the toolbar page.
+    s.then(300, |t| hover_toolbar(t, 190, 22));
+    s.then(500, move |t| shot(t, &format!("tb-{th}-3-tabs-hover")));
+    s.then(200, |t| hover_toolbar(t, 700, 70));
     let b = base.to_string();
     s.then(100, move |t| {
         for i in 0..23 {
