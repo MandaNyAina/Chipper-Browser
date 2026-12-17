@@ -428,11 +428,13 @@ impl TabManager {
 
     /// Closes a tab. Closing the last tab opens a home tab.
     pub fn close(&mut self, id: TabId) {
+        // Read before `remove`: removing the active tab already moves the list's active tab
+        // to its neighbour, so afterwards `active_id() == Some(id)` is never true.
+        let was_active = self.list.active_id() == Some(id);
         let Some(entry) = self.list.remove(id) else {
             return;
         };
         self.loaded.remove(&id);
-        let was_active = self.list.active_id() == Some(id);
         let opener = self.untouched_popups.remove(&id).and_then(|p| p.opener);
         if self.pending_blocklist == Some(id) {
             self.pending_blocklist = None;

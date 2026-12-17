@@ -11,7 +11,7 @@ const NOTICE_MS = 5000;
 const BLOCKLIST_URLS = ["chipper://blocklist", "chipper://blocklist/"];
 const HOME_URLS = ["chipper://home", "chipper://home/"];
 
-const state = { tabs: [], lastActive: null, shown: null };
+const state = { tabs: [], lastActive: null };
 const $ = (sel) => document.querySelector(sel);
 
 // ------------------------------------------------------------------ bridge
@@ -144,47 +144,57 @@ $("#notice").addEventListener("click", hideNotice);
 
 // ------------------------------------------------------------------ tabs
 
-function renderTab(t) {
+/** What a tab's favicon slot shows: one node kind per state, swapped only when it changes. */
+function favKind(t) {
+  if (t.loading) return "spinner";
+  if (isHome(t.url)) return "home";
+  return isBlocklist(t.url) ? "shield" : "globe";
+}
+
+function favNode(kind) {
+  if (kind === "spinner") {
+    const s = document.createElement("span");
+    s.className = "spinner";
+    s.setAttribute("aria-hidden", "true");
+    return s;
+  }
+  if (kind === "home") {
+    const img = document.createElement("img");
+    img.className = "favicon-img";
+    img.src = "img/favicon-mark.png";
+    img.alt = "";
+    img.setAttribute("aria-hidden", "true");
+    return img;
+  }
+  return icon(kind);
+}
+
+/** One tab's DOM, created once per tab id and then only patched (see patchRow). */
+function createRow(t) {
+  const row = { tab: t, kind: "", title: null, active: null, loading: null };
   const el = document.createElement("div");
-  el.className = "tab" + (t.active ? " active" : "") + (t.loading ? " loading" : "");
+  el.className = "tab";
   el.setAttribute("role", "presentation");
   el.dataset.id = String(t.id);
-  const title = tabTitle(t);
 
   const main = document.createElement("button");
   main.type = "button";
   main.className = "tab-main";
   main.id = "tab-" + t.id;
   main.setAttribute("role", "tab");
-  main.setAttribute("aria-selected", t.active ? "true" : "false");
-  main.tabIndex = t.active ? 0 : -1;
-  main.title = title;
   main.dataset.id = String(t.id);
 
   const fav = document.createElement("span");
   fav.className = "favicon";
-  if (t.loading) {
-    const s = document.createElement("span");
-    s.className = "spinner";
-    s.setAttribute("aria-hidden", "true");
-    fav.append(s);
-  } else if (isHome(t.url)) {
-    const img = document.createElement("img");
-    img.className = "favicon-img";
-    img.src = "img/favicon-mark.png";
-    img.alt = "";
-    img.setAttribute("aria-hidden", "true");
-    fav.append(img);
-  } else {
-    fav.append(icon(isBlocklist(t.url) ? "shield" : "globe"));
-  }
-
   const label = document.createElement("span");
   label.className = "tab-title";
-  label.textContent = title;
+  // One text node for the whole life of the tab: a new title rewrites its data (no node
+  // is replaced).
+  const text = document.createTextNode("");
+  label.append(text);
   main.append(fav, label);
   main.addEventListener("click", () => {
-    if (!t.active) act({ op: "tab.activate", id: t.id });
+    if (!row.tab.active) act({ op: "tab.activate", id: row.tab.id });
   });
 
   const close = document.createElement("button");
@@ -192,19 +202,49 @@ function renderTab(t) {
   close.className = "tab-close";
   close.tabIndex = -1;
   close.title = "Close tab";
-  close.setAttribute("aria-label", "Close " + title);
   close.append(icon("close"));
   close.addEventListener("click", (e) => {
     e.stopPropagation();
-    act({ op: "tab.close", id: t.id });
+    act({ op: "tab.close", id: row.tab.id });
   });
 
   el.append(main, close);
   // Middle click closes, as in every browser.
   el.addEventListener("auxclick", (e) => {
-    if (e.button === 1) act({ op: "tab.close", id: t.id });
+    if (e.button === 1) act({ op: "tab.close", id: row.tab.id });
   });
-  return el;
+  Object.assign(row, { el, main, fav, text, close });
+  return row;
+}
+
+/** Brings a row up to date with tab `t`, touching only what changed (a changed class
+ *  transitions on the existing node: the active pill fades, the spinner is not restarted). */
+function patchRow(row, t) {
+  row.tab = t;
+  const title = tabTitle(t);
+  const active = !!t.active;
+  const loading = !!t.loading;
+  if (row.active !== active) {
+    row.el.classList.toggle("active", active);
+    row.main.setAttribute("aria-selected", active ? "true" : "false");
+    row.main.tabIndex = active ? 0 : -1;
+    row.active = active;
+  }
+  if (row.loading !== loading) {
+    row.el.classList.toggle("loading", loading);
+    row.loading = loading;
+  }
+  if (row.title !== title) {
+    row.text.data = title;
+    row.main.title = title;
+    row.close.setAttribute("aria-label", "Close " + title);
+    row.title = title;
+  }
+  const kind = favKind(t);
+  if (row.kind !== kind) {
+    row.fav.replaceChildren(favNode(kind));
+    row.kind = kind;
+  }
 }
 
 function updateOverflow() {
@@ -214,39 +254,36 @@ function updateOverflow() {
   s.classList.toggle("more-right", max - s.scrollLeft > 1);
 }
 
+/** Strip rendering is keyed by tab id: a title, address or loading event patches that
+ *  tab's row only (no node is created or removed), so nothing flickers, the scroll
+ *  position, the hover and the keyboard focus stay, and a changed title cannot move a tab
+ *  (tabs have a definite width). Only a new tab adds a row, only a closed one removes it. */
+const rows = new Map();
+
 function renderTabs() {
   const strip = $("#tabs");
-  const focusedId = document.activeElement && document.activeElement.classList.contains("tab-main")
-    ? document.activeElement.dataset.id
-    : null;
-  const scroll = strip.scrollLeft;
-  // The strip is rebuilt on every change. A tab whose active state changed is drawn in
-  // its previous state first and flipped after a reflow, so the pill fades / scales
-  // between the two (CSS transitions on opacity and transform only).
-  const before = state.shown;
-  const els = state.tabs.map(renderTab);
-  const flips = [];
-  state.tabs.forEach((t, i) => {
-    if (before && before.has(t.id) && before.get(t.id) !== !!t.active) {
-      els[i].classList.toggle("active", !t.active);
-      flips.push([els[i], !!t.active]);
+  const live = new Set(state.tabs.map((t) => t.id));
+  for (const [id, row] of rows) {
+    if (!live.has(id)) {
+      row.el.remove();
+      rows.delete(id);
     }
-  });
-  state.shown = new Map(state.tabs.map((t) => [t.id, !!t.active]));
-  strip.replaceChildren(...els);
-  strip.scrollLeft = scroll;
-  if (flips.length) {
-    void strip.offsetWidth;
-    for (const [el, on] of flips) el.classList.toggle("active", on);
   }
+  state.tabs.forEach((t, i) => {
+    let row = rows.get(t.id);
+    if (!row) {
+      row = createRow(t);
+      rows.set(t.id, row);
+    }
+    patchRow(row, t);
+    // Keep the DOM order equal to the tab order, moving a node only when it is misplaced.
+    const here = strip.children[i];
+    if (here !== row.el) strip.insertBefore(row.el, here || null);
+  });
   const a = activeTab();
   if (a && a.id !== state.lastActive) {
     state.lastActive = a.id;
     revealActive();
-  }
-  if (focusedId) {
-    const again = document.getElementById("tab-" + focusedId);
-    if (again) again.focus();
   }
   updateOverflow();
 }
@@ -337,13 +374,32 @@ function render() {
   renderBar();
 }
 
+// A page load sends a burst of tabs.changed (title, address, loading state, back / forward):
+// they are applied once per frame, from the latest state. The timer is a fallback for a
+// window that is not painting (occluded), where requestAnimationFrame would wait.
+let frame = 0;
+let frameTimer = 0;
+
+function scheduleRender() {
+  if (frame || frameTimer) return;
+  const flush = () => {
+    cancelAnimationFrame(frame);
+    clearTimeout(frameTimer);
+    frame = 0;
+    frameTimer = 0;
+    render();
+  };
+  frame = requestAnimationFrame(flush);
+  frameTimer = setTimeout(flush, 80);
+}
+
 // ------------------------------------------------------------------ events from Rust
 
 function onEvent(ev) {
   if (!ev || typeof ev !== "object") return;
   if (ev.type === "tabs.changed") {
     state.tabs = Array.isArray(ev.tabs) ? ev.tabs : [];
-    render();
+    scheduleRender();
   } else if (ev.type === "notice") {
     showNotice(String(ev.text ?? ""));
   } else if (ev.type === "chrome.changed") {

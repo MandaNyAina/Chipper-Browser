@@ -7,13 +7,14 @@
 //! `*.test.example` hosts to 127.0.0.1 and gives the app a scratch HOME and profile. No real
 //! ad or streaming host is ever contacted. Ends the run (report + quit).
 
-use super::task6::{Seq, activate_app, click};
-use super::task7::server_hits;
-use super::{check, find, rec, report};
+use super::task6::{Seq, activate_app, click, shot};
+use super::task7::{emulate_all, server_hits, theme, titled};
+use super::{check, find, last_toolbar_title, rec, report};
 use super::{set_var, var, var_u32};
 use crate::tabs::TabManager;
 use crate::window;
-use serde_json::json;
+use cef::{ImplBrowser, ImplBrowserView, ImplFrame};
+use serde_json::{Value, json};
 
 fn port(base: &str) -> String {
     url::Url::parse(base)
@@ -277,4 +278,269 @@ fn popups(s: &mut Seq, base: &str) {
 
 // ------------------------------------------------------------------ 2. tab strip
 
-fn tab_strip(_s: &mut Seq, _base: &str) {}
+/// Runs `code` in the toolbar page (the bench's own probes; never page-derived text).
+fn toolbar_js(code: String) {
+    window::shell_task(move |sh| {
+        if let Some(f) = sh
+            .toolbar
+            .as_ref()
+            .and_then(|t| t.browser())
+            .and_then(|b| b.main_frame())
+        {
+            f.execute_java_script(Some(&cef::CefString::from(code.as_str())), None, 0);
+        }
+    });
+}
+
+/// Starts counting the DOM nodes added to / removed from the tab strip.
+const OBSERVE: &str = "(()=>{const m=window.__m={rec:0,added:0,removed:0,tabAdded:0,tabRemoved:0};\
+if(window.__mo)window.__mo.disconnect();\
+window.__mo=new MutationObserver(l=>{for(const r of l){m.rec++;\
+for(const n of r.addedNodes){m.added++;if(n.classList&&n.classList.contains('tab'))m.tabAdded++}\
+for(const n of r.removedNodes){m.removed++;if(n.classList&&n.classList.contains('tab'))m.tabRemoved++}}});\
+window.__mo.observe(document.getElementById('tabs'),{childList:true,subtree:true});\
+window.__ref=[...document.querySelectorAll('#tabs .tab')];\
+window.__rects=window.__ref.map(e=>{const r=e.getBoundingClientRect();return [r.x,r.width,r.height]})})()";
+
+/// Reads the counters into the toolbar title as `SM:<json>`, with whether every tab node
+/// that existed when [`OBSERVE`] ran is still the same node, and whether the rectangles
+/// of the tabs that existed are unchanged.
+const READ: &str = "(()=>{const now=[...document.querySelectorAll('#tabs .tab')];\
+const same=window.__ref.every((e,i)=>now[i]===e&&e.isConnected);\
+const rects=window.__ref.map(e=>{const r=e.getBoundingClientRect();return [r.x,r.width,r.height]});\
+const moved=rects.filter((r,i)=>r[0]!==window.__rects[i][0]||r[1]!==window.__rects[i][1]||r[2]!==window.__rects[i][2]).length;\
+const st=document.getElementById('tabs');\
+document.title='SM:'+JSON.stringify(Object.assign({},window.__m,{same,moved,tabs:now.length,scrollLeft:st.scrollLeft,\
+focus:document.activeElement.id,titles:now.map(e=>e.querySelector('.tab-title').textContent)}))})()";
+
+/// A tab-strip probe's result.
+fn sm() -> Value {
+    last_toolbar_title("SM:")
+        .and_then(|t| serde_json::from_str(&t["SM:".len()..]).ok())
+        .unwrap_or(Value::Null)
+}
+
+fn close_all_but(t: &mut TabManager, keep: u32) {
+    for x in t.snapshot() {
+        if x.id != keep {
+            t.close(x.id);
+        }
+    }
+}
+
+/// Opens `n` tabs on titled bench pages (the first one reuses `first`).
+fn open_tabs(t: &mut TabManager, base: &str, n: usize) {
+    for i in 0..n {
+        t.new_tab(&titled(base, &format!("Bench page {}", i + 1)));
+    }
+}
+
+fn tab_strip(s: &mut Seq, base: &str) {
+    // ---------------------------------------------------------- O(changed tabs) per page load
+    s.then(500, |t| {
+        let home = t.new_home_tab();
+        close_all_but(t, home);
+        set_var("strip", json!(home));
+    });
+    s.then(800, |_| toolbar_js(OBSERVE.to_string()));
+    let b = base.to_string();
+    s.then(300, move |t| {
+        // One page load in a single tab, address bar style.
+        t.navigate(var_u32("strip"), &titled(&b, "Loaded once"));
+    });
+    s.then(1800, |_| toolbar_js(READ.to_string()));
+    s.then(300, |_| {
+        let m = sm();
+        set_var("sm_one", m.clone());
+        check(
+            "strip_one_page_load_replaces_no_tab_and_few_nodes_with_1_tab",
+            m["tabAdded"] == 0
+                && m["tabRemoved"] == 0
+                && m["same"] == true
+                && m["tabs"] == 1
+                && m["added"].as_u64().unwrap_or(99) <= 4
+                && m["removed"].as_u64().unwrap_or(99) <= 4,
+            m,
+        );
+    });
+    // The same load with 26 tabs: the number of replaced nodes does not grow with the tabs.
+    let b = base.to_string();
+    s.then(300, move |t| {
+        open_tabs(t, &b, 25);
+    });
+    s.then(4500, |t| {
+        t.activate(var_u32("strip"));
+    });
+    // The strip scrolls to reveal the active tab: let it settle before measuring.
+    s.then(800, |_| toolbar_js(OBSERVE.to_string()));
+    let b = base.to_string();
+    s.then(500, move |t| {
+        set_var("tabs26", json!(tab_count(t)));
+        t.navigate(var_u32("strip"), &titled(&b, "Loaded with twenty six tabs"));
+    });
+    s.then(1800, |_| toolbar_js(READ.to_string()));
+    s.then(300, |_| {
+        let m = sm();
+        let one = var("sm_one");
+        check(
+            "strip_one_page_load_replaces_the_same_few_nodes_with_26_tabs",
+            var_u32("tabs26") == 26
+                && m["tabs"] == 26
+                && m["tabAdded"] == 0
+                && m["tabRemoved"] == 0
+                && m["same"] == true
+                && m["moved"] == 0
+                && m["added"].as_u64().unwrap_or(99) <= one["added"].as_u64().unwrap_or(0)
+                && m["removed"].as_u64().unwrap_or(99) <= one["removed"].as_u64().unwrap_or(0),
+            json!({"with_26": m, "with_1": one}),
+        );
+    });
+
+    // ---------------------------------------------------------- stable under a title change
+    s.then(200, |_| {
+        // Scroll the strip, focus a tab button, then change a title elsewhere.
+        toolbar_js(
+            "(()=>{const st=document.getElementById('tabs');st.scrollLeft=300;\
+document.querySelector('#tabs .tab:nth-child(12) .tab-main').focus()})()"
+                .to_string(),
+        );
+    });
+    s.then(500, |_| toolbar_js(OBSERVE.to_string()));
+    s.then(300, |t| {
+        // A title change in another tab (document.title from the page).
+        let ids: Vec<u32> = t.snapshot().iter().map(|x| x.id).collect();
+        let other = ids[20];
+        set_var("other", json!(other));
+        super::js_in_tab(
+            t,
+            other,
+            "document.title='A much longer title than before, to see whether the strip moves'",
+        );
+    });
+    s.then(900, |_| toolbar_js(READ.to_string()));
+    s.then(300, |_| {
+        let m = sm();
+        let other = var_u32("other");
+        let titles_ok = m["titles"][20]
+            .as_str()
+            .is_some_and(|x| x.starts_with("A much longer title"));
+        check(
+            "strip_title_change_patches_one_tab_keeps_scroll_focus_and_layout",
+            m["rec"].as_u64().unwrap_or(99) <= 2
+                && m["added"] == 0
+                && m["removed"] == 0
+                && m["same"] == true
+                && m["moved"] == 0
+                && titles_ok
+                && m["scrollLeft"].as_f64().unwrap_or(0.0) > 100.0
+                && m["focus"].as_str().is_some_and(|f| f.starts_with("tab-")),
+            json!({"probe": m, "other": other}),
+        );
+    });
+
+    // ---------------------------------------------------------- closing a foreground popup
+    s.then(300, |t| {
+        let keep = var_u32("strip");
+        close_all_but(t, keep);
+        let o = t.new_tab("about:blank");
+        set_var("o", json!(o));
+        let y = t.new_tab("about:blank");
+        set_var("y", json!(y));
+    });
+    s.then(1200, |t| {
+        // Tabs: strip, o (the opener), y; the popup of `o` goes to the end, so its left
+        // neighbour is `y`, not its opener.
+        t.activate(var_u32("o"));
+        let ob = t
+            .browser(var_u32("o"))
+            .map(|b| b.identifier())
+            .unwrap_or(-1);
+        let p = t.new_popup_tab(&at_host(&base_of(), "ok", "target.html?close=1"), ob);
+        set_var("p", json!(p));
+    });
+    s.then(1500, |t| {
+        let (o, p) = (var_u32("o"), var_u32("p"));
+        check(
+            "a_popup_tab_opens_behind_the_opener",
+            p != 0 && t.active_id() == Some(o),
+            json!({"popup": p, "active": t.active_id()}),
+        );
+        // The user switches to the popup, then closes it: back to its opener, not to the
+        // tab next to it.
+        t.activate(p);
+    });
+    s.then(500, |t| {
+        t.close(var_u32("p"));
+    });
+    s.then(500, |t| {
+        let (o, y) = (var_u32("o"), var_u32("y"));
+        check(
+            "closing_the_foreground_popup_returns_to_its_opener",
+            t.active_id() == Some(o) && t.active_id() != Some(y),
+            json!({"active": t.active_id(), "opener": o, "neighbour": y}),
+        );
+    });
+    s.then(300, |t| {
+        // A background popup closes: the active tab does not change.
+        let (o, y) = (var_u32("o"), var_u32("y"));
+        let ob = t.browser(o).map(|b| b.identifier()).unwrap_or(-1);
+        let p = t.new_popup_tab(&at_host(&base_of(), "ok", "target.html?close=2"), ob);
+        t.activate(y);
+        set_var("p2", json!(p));
+    });
+    s.then(1000, |t| {
+        t.close(var_u32("p2"));
+    });
+    s.then(500, |t| {
+        check(
+            "closing_a_background_popup_keeps_the_active_tab",
+            t.active_id() == Some(var_u32("y")),
+            json!({"active": t.active_id(), "expected": var("y")}),
+        );
+    });
+
+    // ---------------------------------------------------------- screenshots
+    for dark in [false, true] {
+        strip_shots(s, base, dark);
+    }
+}
+
+fn base_of() -> String {
+    super::base().unwrap_or_default().to_string()
+}
+
+fn strip_shots(s: &mut Seq, base: &str, dark: bool) {
+    let th = if dark { "dark" } else { "light" };
+    for (n, wait) in [(1usize, 1500i64), (3, 2500), (26, 6500)] {
+        let b = base.to_string();
+        s.then(500, move |t| {
+            let first = t.new_tab(&titled(&b, "Release notes"));
+            for x in t.snapshot() {
+                if x.id != first {
+                    t.close(x.id);
+                }
+            }
+            let names = [
+                "Quarterly planning notes",
+                "A rather long title that has to be cut with an ellipsis at the tab edge",
+            ];
+            for i in 1..n {
+                let name = names
+                    .get(i - 1)
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("Bench page {i}"));
+                t.new_tab(&titled(&b, &name));
+            }
+            if n > 3 {
+                // The active tab in the middle, to show the strip scrolled.
+                let ids: Vec<u32> = t.snapshot().iter().map(|x| x.id).collect();
+                t.activate(ids[ids.len() / 2]);
+            }
+            theme(t, dark);
+        });
+        s.then(wait, move |t| {
+            emulate_all(t, dark);
+        });
+        s.then(600, move |t| shot(t, &format!("{th}-strip-{n}-tabs")));
+    }
+}
