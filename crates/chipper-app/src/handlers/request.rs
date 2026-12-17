@@ -65,6 +65,27 @@ pub fn navigation_decision(url: &str, is_listed: impl Fn(&str) -> bool) -> NavDe
     }
 }
 
+/// The raw `u32` of the request's transition type: one source value OR-ed with qualifier
+/// bits. The binding's `cef_transition_type_t` is a `#[repr(u32)]` enum with no variant
+/// for such combinations, so reading it as the enum is undefined behaviour; the C function
+/// pointer is called with the same ABI returning a plain `u32` instead.
+fn raw_transition_type(request: &Request) -> u32 {
+    let raw = request.get_raw();
+    // SAFETY: `raw` is the live `cef_request_t` behind `request`; the function pointer is
+    // CEF's `get_transition_type`, whose C return type is a 32-bit unsigned enum, so
+    // calling it as returning `u32` has the identical ABI.
+    unsafe {
+        match (*raw).get_transition_type {
+            Some(f) => {
+                let f: unsafe extern "C" fn(*mut cef::sys::_cef_request_t) -> u32 =
+                    std::mem::transmute(f);
+                f(raw)
+            }
+            None => 0,
+        }
+    }
+}
+
 /// Maps a CEF `cef_resource_type_t` value to the name `AdEngine::check` understands.
 pub fn resource_type_name(raw: u32) -> &'static str {
     // Values of cef_resource_type_t (CEF 158), checked against the crate in the tests.
@@ -123,7 +144,7 @@ wrap_request_handler! {
                 .unwrap_or_default();
             let request_transition = request
                 .as_ref()
-                .map(|r| *r.transition_type().as_ref() as u32)
+                .map(|r| raw_transition_type(r))
                 .unwrap_or(0);
             let main = frame.as_ref().map(|f| f.is_main() == 1).unwrap_or(false);
             let current_url = frame
