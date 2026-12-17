@@ -10,6 +10,12 @@ pub const ASK_BASE_URL: &str = "https://claude.ai/new";
 /// Longest accepted text, in characters.
 pub const MAX_TEXT_CHARS: usize = 4000;
 
+/// Longest percent-encoded query (the part after `?q=`), in bytes. Servers and CDNs refuse
+/// request lines of roughly 8 KB and more (414); non-Latin text and emoji encode to 6 to 12
+/// bytes per character, so 4000 characters can be tens of KB. A longer text is cut (see
+/// [`submission_url`]), on a character boundary, rather than sent to fail.
+pub const MAX_ENCODED_QUERY_BYTES: usize = 7000;
+
 /// What the segmented control selects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -83,13 +89,29 @@ pub fn submission_url(mode: Mode, text: &str) -> Result<String, HomeError> {
     Ok(match mode {
         Mode::Search => {
             let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            crate::address::search_url(&one_line)
+            crate::address::search_url(fit_encoded(&one_line))
         }
         Mode::Ask => format!(
             "{ASK_BASE_URL}?q={}",
-            crate::address::encode_component(text)
+            crate::address::encode_component(fit_encoded(text))
         ),
     })
+}
+
+/// The longest prefix of `text` (whole characters) whose percent-encoding fits
+/// [`MAX_ENCODED_QUERY_BYTES`], without trailing whitespace.
+fn fit_encoded(text: &str) -> &str {
+    let mut used = 0;
+    let mut end = text.len();
+    for (i, c) in text.char_indices() {
+        let mut buf = [0u8; 4];
+        used += crate::address::encode_component(c.encode_utf8(&mut buf)).len();
+        if used > MAX_ENCODED_QUERY_BYTES {
+            end = i;
+            break;
+        }
+    }
+    text[..end].trim_end()
 }
 
 #[cfg(test)]
@@ -120,6 +142,41 @@ mod tests {
             "https://claude.ai/new?q=a%3Fb%2Fc%3Ad%2Be"
         );
         assert_eq!(ask("tab\there"), "https://claude.ai/new?q=tab%09here");
+    }
+
+    fn q_len(url: &str) -> usize {
+        url.split_once("?q=").unwrap().1.len()
+    }
+
+    #[test]
+    fn the_encoded_query_is_capped_on_a_character_boundary() {
+        // 4000 CJK characters would be 36 000 bytes encoded.
+        let cjk = "日".repeat(4000);
+        let u = ask(&cjk);
+        assert!(q_len(&u) <= MAX_ENCODED_QUERY_BYTES);
+        assert_eq!(
+            q_len(&u),
+            9 * (MAX_ENCODED_QUERY_BYTES / 9),
+            "whole characters only"
+        );
+        assert!(u.ends_with("%E6%97%A5"), "never a cut escape");
+        // Emoji (12 bytes each).
+        let u = ask(&"😀".repeat(2000));
+        assert!(q_len(&u) <= MAX_ENCODED_QUERY_BYTES);
+        assert!(u.ends_with("%F0%9F%98%80"));
+        // Accents and spaces, mixed.
+        let u = ask(&"é ".repeat(2000));
+        assert!(q_len(&u) <= MAX_ENCODED_QUERY_BYTES);
+        assert!(!u.ends_with("%20"), "no trailing space");
+        // Search is capped alike.
+        let u = submission_url(Mode::Search, &"日".repeat(4000)).unwrap();
+        assert!(q_len(&u) <= MAX_ENCODED_QUERY_BYTES);
+    }
+
+    #[test]
+    fn a_short_text_is_not_cut() {
+        let t = "é".repeat(1000); // 6000 bytes encoded
+        assert_eq!(q_len(&ask(&t)), 6000);
     }
 
     #[test]
