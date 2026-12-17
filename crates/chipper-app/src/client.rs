@@ -186,6 +186,8 @@ wrap_display_handler! {
                 // Clears any blocklist allowance of this browser (it was for a navigation
                 // that has now happened or never will) and, off the page, its files.
                 auth(|a| a.on_address_change(id, &url));
+                // The link under the mouse belonged to the previous page.
+                handlers::popup::clear_hover(id);
                 tabs_task(move |t| t.on_address(id, url));
             }
         }

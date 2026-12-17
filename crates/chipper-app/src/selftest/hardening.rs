@@ -159,16 +159,18 @@ fn popups(s: &mut Seq, base: &str) {
             .iter()
             .map(|n| server_hits(n).unwrap_or(99))
             .sum();
-        // Script-opened popups to listed hosts open nothing; the target=_blank link the
-        // user clicked opens its tab (links the user clicks are never ad popups).
+        // Script-opened popups to listed hosts open nothing, and neither does a hovered,
+        // clicked cross-site target=_blank link to a listed host (an invisible overlay
+        // would look the same); the throttled notice is shown for it.
         let link_tab = tab_with(t, "ad=link");
         check(
-            "script_popups_to_listed_hosts_open_nothing_but_a_clicked_link_opens",
-            tab_count(t) == var_u32("ads_tabs") as usize + 1
+            "script_popups_and_cross_site_hovered_ad_links_to_listed_hosts_open_nothing",
+            tab_count(t) == var_u32("ads_tabs") as usize
                 && v.len() == 3
                 && count(&v, "DenyAd") == 3
-                && count(&link, "Allow") == 1
-                && link_tab.is_some()
+                && count(&link, "DenyAd") == 1
+                && link_tab.is_none()
+                && server_hits("ad=link") == Some(0)
                 && hits == 0,
             json!({"tabs": tab_count(t), "before": var("ads_tabs"), "verdicts": v,
                    "link": link, "server_hits_for_ad_urls": hits}),
@@ -188,6 +190,31 @@ fn popups(s: &mut Seq, base: &str) {
                 && count(&v, "Allow") == 1
                 && active_id(t) == var_u32("ads"),
             json!({"tabs": tab_count(t), "verdicts": v, "popup": p}),
+        );
+        if let Some(p) = p {
+            t.close(p);
+        }
+    });
+
+    // ---------------------------------------------------------- same-site clicked link
+    let b = base.to_string();
+    s.then(500, move |t| {
+        let o = t.new_tab(&at_host(&b, "sameopen", "pop-same.html"));
+        set_var("same", json!(o));
+    });
+    s.then(2000, |t| {
+        set_var("same_tabs", json!(tab_count(t)));
+        click(t, var_u32("same"), 200, 40);
+    });
+    s.then(1500, |t| {
+        let v = verdicts("ad=same");
+        let p = tab_with(t, "ad=same");
+        check(
+            "same_site_target_blank_link_to_a_listed_host_opens",
+            tab_count(t) == var_u32("same_tabs") as usize + 1
+                && count(&v, "Allow") == 1
+                && p.is_some(),
+            json!({"tabs": tab_count(t), "before": var("same_tabs"), "verdicts": v, "popup": p}),
         );
         if let Some(p) = p {
             t.close(p);

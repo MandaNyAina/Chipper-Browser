@@ -87,6 +87,7 @@ impl TabUnderGuard {
         user_gesture: bool,
         cross_site: bool,
         ad_target: bool,
+        hovered: bool,
         input: u64,
         now: Instant,
     ) -> Verdict {
@@ -96,6 +97,7 @@ impl TabUnderGuard {
             user_gesture,
             cross_site,
             ad_target,
+            hovered,
             input,
             now,
         );
@@ -117,6 +119,7 @@ impl TabUnderGuard {
         user_gesture: bool,
         cross_site: bool,
         ad_target: bool,
+        hovered: bool,
         input: u64,
         now: Instant,
     ) -> Verdict {
@@ -130,8 +133,12 @@ impl TabUnderGuard {
         let stale_gesture = recent
             && tab.is_some_and(|t| {
                 t.refused_input == input
-                    && t.refused_at
-                        .is_some_and(|r| now.saturating_duration_since(r) >= STALE_AFTER)
+                    // The user's own click is a click on the link under the mouse that
+                    // navigates within milliseconds; a script redirect in the same
+                    // handler, or a timer, is neither.
+                    && !(hovered
+                        && t.refused_at
+                            .is_some_and(|r| now.saturating_duration_since(r) < STALE_AFTER))
             });
         if user_gesture && !stale_gesture {
             return Verdict::Allow;
@@ -169,19 +176,19 @@ mod tests {
         let t0 = Instant::now();
         g.note_refused_popup(1, 5, t0);
         assert_eq!(
-            g.decide(1, true, false, true, false, 5, at(t0, 3000)),
+            g.decide(1, true, false, true, false, false, 5, at(t0, 3000)),
             Verdict::Block { notify: true }
         );
         assert_eq!(
-            g.decide(1, true, false, true, false, 5, at(t0, 4000)),
+            g.decide(1, true, false, true, false, false, 5, at(t0, 4000)),
             Verdict::Block { notify: false }
         );
         assert_eq!(
-            g.decide(1, true, false, true, false, 5, at(t0, 9999)),
+            g.decide(1, true, false, true, false, false, 5, at(t0, 9999)),
             Verdict::Block { notify: true }
         );
         assert_eq!(
-            g.decide(1, true, false, true, false, 5, at(t0, 10_000)),
+            g.decide(1, true, false, true, false, false, 5, at(t0, 10_000)),
             Verdict::Allow
         );
     }
@@ -190,10 +197,16 @@ mod tests {
     fn without_a_refused_popup_a_cross_site_hop_is_allowed() {
         let mut g = TabUnderGuard::new();
         let t0 = Instant::now();
-        assert_eq!(g.decide(1, true, false, true, false, 5, t0), Verdict::Allow);
+        assert_eq!(
+            g.decide(1, true, false, true, false, false, 5, t0),
+            Verdict::Allow
+        );
         // Another tab's refused popup does not matter.
         g.note_refused_popup(2, 5, t0);
-        assert_eq!(g.decide(1, true, false, true, false, 5, t0), Verdict::Allow);
+        assert_eq!(
+            g.decide(1, true, false, true, false, false, 5, t0),
+            Verdict::Allow
+        );
     }
 
     #[test]
@@ -202,7 +215,7 @@ mod tests {
         let t0 = Instant::now();
         g.note_refused_popup(1, 5, t0);
         assert_eq!(
-            g.decide(1, true, false, false, false, 5, t0),
+            g.decide(1, true, false, false, false, false, 5, t0),
             Verdict::Allow
         );
     }
@@ -213,9 +226,15 @@ mod tests {
         let t0 = Instant::now();
         g.note_refused_popup(1, 5, t0);
         // A click on a link right after the refused popup.
-        assert_eq!(g.decide(1, true, true, true, true, 6, t0), Verdict::Allow);
+        assert_eq!(
+            g.decide(1, true, true, true, true, false, 6, t0),
+            Verdict::Allow
+        );
         // Typed / toolbar / history navigation: not page-initiated.
-        assert_eq!(g.decide(1, false, false, true, true, 5, t0), Verdict::Allow);
+        assert_eq!(
+            g.decide(1, false, false, true, true, false, 5, t0),
+            Verdict::Allow
+        );
     }
 
     #[test]
@@ -226,17 +245,17 @@ mod tests {
         // Timer redirect inside the same click's activation: user_gesture is true, the
         // input counter is still 5.
         assert_eq!(
-            g.decide(1, true, true, true, false, 5, at(t0, 3000)),
+            g.decide(1, true, true, true, false, false, 5, at(t0, 3000)),
             Verdict::Block { notify: true }
         );
         // A real click after it (counter 6) is the user's.
         assert_eq!(
-            g.decide(1, true, true, true, false, 6, at(t0, 3500)),
+            g.decide(1, true, true, true, false, false, 6, at(t0, 3500)),
             Verdict::Allow
         );
         // Outside the window the stale-gesture rule is off.
         assert_eq!(
-            g.decide(1, true, true, true, false, 5, at(t0, 10_000)),
+            g.decide(1, true, true, true, false, false, 5, at(t0, 10_000)),
             Verdict::Allow
         );
     }
@@ -248,21 +267,45 @@ mod tests {
         g.note_refused_popup(1, 5, t0);
         // Same input count, 50 ms later: the click's own link navigation.
         assert_eq!(
-            g.decide(1, true, true, true, false, 5, at(t0, 50)),
+            g.decide(1, true, true, true, false, true, 5, at(t0, 50)),
             Verdict::Allow
         );
         // Retried: still allowed (the first allowed navigation cleared the state, and
         // a fresh refusal does not make a 50 ms click stale either).
         g.note_refused_popup(1, 5, at(t0, 100));
         assert_eq!(
-            g.decide(1, true, true, true, false, 5, at(t0, 150)),
+            g.decide(1, true, true, true, false, true, 5, at(t0, 150)),
             Verdict::Allow
         );
         // A timer redirect 3 s after a refusal with the same count is still cancelled.
         g.note_refused_popup(1, 5, at(t0, 200));
         assert_eq!(
-            g.decide(1, true, true, true, false, 5, at(t0, 3200)),
+            g.decide(1, true, true, true, false, false, 5, at(t0, 3200)),
             Verdict::Block { notify: true }
+        );
+    }
+
+    #[test]
+    fn a_same_handler_script_redirect_is_cancelled_unless_it_is_the_hovered_link() {
+        let mut g = TabUnderGuard::new();
+        let t0 = Instant::now();
+        g.note_refused_popup(1, 5, t0);
+        // window.open(ad); location.href = ...: gesture, same count, under 1 s, but the
+        // target is not the link under the mouse.
+        assert_eq!(
+            g.decide(1, true, true, true, false, false, 5, at(t0, 20)),
+            Verdict::Block { notify: true }
+        );
+        // The user's click on the hovered link, same instant: allowed.
+        assert_eq!(
+            g.decide(1, true, true, true, false, true, 5, at(t0, 30)),
+            Verdict::Allow
+        );
+        // A timer redirect 3 s later is cancelled even if a link happens to be hovered.
+        g.note_refused_popup(1, 5, at(t0, 100));
+        assert_eq!(
+            g.decide(1, true, true, true, false, true, 5, at(t0, 3100)),
+            Verdict::Block { notify: false }
         );
     }
 
@@ -273,22 +316,22 @@ mod tests {
         g.note_refused_popup(1, 5, t0);
         // A same-site navigation goes ahead (new page)...
         assert_eq!(
-            g.decide(1, true, false, false, false, 5, at(t0, 2000)),
+            g.decide(1, true, false, false, false, false, 5, at(t0, 2000)),
             Verdict::Allow
         );
         // ...so a cross-site hop of the next page is not judged by the old refusal.
         assert_eq!(
-            g.decide(1, true, false, true, false, 5, at(t0, 3000)),
+            g.decide(1, true, false, true, false, false, 5, at(t0, 3000)),
             Verdict::Allow
         );
         // A typed navigation clears it too.
         g.note_refused_popup(1, 5, at(t0, 4000));
         assert_eq!(
-            g.decide(1, false, false, true, false, 5, at(t0, 4500)),
+            g.decide(1, false, false, true, false, false, 5, at(t0, 4500)),
             Verdict::Allow
         );
         assert_eq!(
-            g.decide(1, true, false, true, false, 5, at(t0, 5000)),
+            g.decide(1, true, false, true, false, false, 5, at(t0, 5000)),
             Verdict::Allow
         );
     }
@@ -298,10 +341,13 @@ mod tests {
         let mut g = TabUnderGuard::new();
         let t0 = Instant::now();
         assert_eq!(
-            g.decide(1, true, false, true, true, 5, t0),
+            g.decide(1, true, false, true, true, false, 5, t0),
             Verdict::Block { notify: true }
         );
-        assert_eq!(g.decide(1, true, true, true, true, 5, t0), Verdict::Allow);
+        assert_eq!(
+            g.decide(1, true, true, true, true, false, 5, t0),
+            Verdict::Allow
+        );
     }
 
     #[test]
@@ -309,19 +355,19 @@ mod tests {
         let mut g = TabUnderGuard::new();
         let t0 = Instant::now();
         assert_eq!(
-            g.decide(1, true, false, true, true, 5, t0),
+            g.decide(1, true, false, true, true, false, 5, t0),
             Verdict::Block { notify: true }
         );
         assert_eq!(
-            g.decide(2, true, false, true, true, 5, at(t0, 1)),
+            g.decide(2, true, false, true, true, false, 5, at(t0, 1)),
             Verdict::Block { notify: true }
         );
         assert_eq!(
-            g.decide(1, true, false, true, true, 5, at(t0, 4999)),
+            g.decide(1, true, false, true, true, false, 5, at(t0, 4999)),
             Verdict::Block { notify: false }
         );
         assert_eq!(
-            g.decide(1, true, false, true, true, 5, at(t0, 5000)),
+            g.decide(1, true, false, true, true, false, 5, at(t0, 5000)),
             Verdict::Block { notify: true }
         );
     }
@@ -332,7 +378,10 @@ mod tests {
         let t0 = Instant::now();
         g.note_refused_popup(1, 5, t0);
         g.forget(1);
-        assert_eq!(g.decide(1, true, false, true, false, 5, t0), Verdict::Allow);
+        assert_eq!(
+            g.decide(1, true, false, true, false, false, 5, t0),
+            Verdict::Allow
+        );
     }
 
     #[test]
