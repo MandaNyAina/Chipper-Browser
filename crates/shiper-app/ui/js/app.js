@@ -10,7 +10,7 @@ const SVG = "http://www.w3.org/2000/svg";
 const NOTICE_MS = 5000;
 const BLOCKLIST_URLS = ["shiper://blocklist", "shiper://blocklist/"];
 
-const state = { tabs: [], lastActive: null };
+const state = { tabs: [], lastActive: null, shown: null };
 const $ = (sel) => document.querySelector(sel);
 
 // ------------------------------------------------------------------ bridge
@@ -205,8 +205,25 @@ function renderTabs() {
     ? document.activeElement.dataset.id
     : null;
   const scroll = strip.scrollLeft;
-  strip.replaceChildren(...state.tabs.map(renderTab));
+  // The strip is rebuilt on every change. A tab whose active state changed is drawn in
+  // its previous state first and flipped after a reflow, so the pill fades / scales
+  // between the two (CSS transitions on opacity and transform only).
+  const before = state.shown;
+  const els = state.tabs.map(renderTab);
+  const flips = [];
+  state.tabs.forEach((t, i) => {
+    if (before && before.has(t.id) && before.get(t.id) !== !!t.active) {
+      els[i].classList.toggle("active", !t.active);
+      flips.push([els[i], !!t.active]);
+    }
+  });
+  state.shown = new Map(state.tabs.map((t) => [t.id, !!t.active]));
+  strip.replaceChildren(...els);
   strip.scrollLeft = scroll;
+  if (flips.length) {
+    void strip.offsetWidth;
+    for (const [el, on] of flips) el.classList.toggle("active", on);
+  }
   const a = activeTab();
   if (a && a.id !== state.lastActive) {
     state.lastActive = a.id;

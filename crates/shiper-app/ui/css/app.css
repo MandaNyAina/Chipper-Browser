@@ -67,11 +67,12 @@ button {
 
 .strip {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: var(--s-1);
-  height: 44px;
+  height: var(--strip-h);
   /* The window has no title bar: its traffic lights float over the left end of this
-     row. --lights-inset is set by the browser (chrome.changed); 80px until it says. */
+     row, centred on its middle line. --lights-inset is set by the browser
+     (chrome.changed, from the same geometry as the buttons); 80px until it says. */
   padding: 0 var(--s-2) 0 max(var(--s-2), var(--lights-inset, 80px));
   /* Empty strip = the window's drag handle (the browser registers the regions). */
   -webkit-app-region: drag;
@@ -87,11 +88,15 @@ input {
 
 .tabs {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   flex: 0 1 auto;
   min-width: 0;
-  height: 44px;
+  height: var(--strip-h);
   gap: 2px;
+  /* Room for the pill's shadow at both ends of the scroller. */
+  padding: 0 var(--s-1);
+  /* Reveal / keyboard scrolling stops short of the fade at each end. */
+  scroll-padding-inline: 28px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
@@ -112,6 +117,9 @@ input {
   mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
 }
 
+/* A tab is flat. Two layers sit under its content: ::before is the hover tint, ::after
+   is the floating pill of the active tab. Both only fade / scale, so the change of active
+   tab animates on the compositor (opacity + transform), never size or position. */
 .tab {
   position: relative;
   display: flex;
@@ -121,58 +129,66 @@ input {
   flex: 0 1 auto;
   width: 216px;
   min-width: 52px;
-  height: var(--target);
-  border-radius: var(--r-sm) var(--r-sm) 0 0;
+  height: var(--tab-h);
+  border-radius: 10px;
   color: var(--p-muted);
   container-type: inline-size;
   transition:
-    background-color var(--m-out) var(--ease),
-    color var(--m-out) var(--ease);
+    color var(--m-tab) var(--ease-tab),
+    transform var(--m-press) var(--ease-tab);
 }
 
-/* Hairline between two inactive tabs. */
-.tab + .tab::before {
+.tab::before,
+.tab::after {
   content: "";
   position: absolute;
-  left: -2px;
-  top: 10px;
-  width: 1px;
-  height: 16px;
-  background: var(--p-line);
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition:
+    opacity var(--m-tab) var(--ease-tab),
+    transform var(--m-tab) var(--ease-tab);
 }
-.tab.active::before,
-.tab.active + .tab::before,
-.tab:hover::before,
-.tab:hover + .tab::before {
-  background: transparent;
+
+.tab::before {
+  background: var(--p-hover);
+}
+
+.tab::after {
+  background: var(--tab-pill-bg);
+  box-shadow:
+    inset 0 0 0 1px var(--tab-pill-line),
+    var(--tab-pill-shadow);
+  transform: scale(0.96);
 }
 
 /* Hover and active tabs read in ink (muted text on the hover tint would fall under 4.5:1). */
-.tab:hover {
-  background: var(--p-hover);
+.tab:hover:not(.active) {
   color: var(--p-ink);
-  transition-duration: var(--m-in);
+}
+
+.tab:hover:not(.active)::before {
+  opacity: 1;
 }
 
 .tab.active {
-  background: var(--chrome-bar);
   color: var(--p-ink);
-  box-shadow: var(--shadow-tab);
 }
 
-/* The active tab runs into the bar: no seam at its foot. */
 .tab.active::after {
-  content: "";
-  pointer-events: none;
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -2px;
-  height: 3px;
-  background: var(--chrome-bar);
+  opacity: 1;
+  transform: none;
+}
+
+/* Pressed: the tab gives a little (the pill under it follows). */
+.tab:has(.tab-main:active) {
+  transform: scale(0.98);
 }
 
 .tab-main {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: var(--s-2);
@@ -184,6 +200,13 @@ input {
   border-radius: inherit;
   background: none;
   text-align: left;
+}
+
+/* The pill is 34 px tall, the target stays 36 (1 px above and below). */
+.tab-main::after {
+  content: "";
+  position: absolute;
+  inset: -1px 0;
 }
 
 .tab-main:focus-visible {
@@ -238,6 +261,7 @@ input {
 
 .tab-close {
   position: relative;
+  z-index: 1;
   display: grid;
   place-items: center;
   flex: none;
@@ -252,17 +276,18 @@ input {
   transition: opacity var(--m-out) var(--ease);
 }
 
+/* The rounded hover chip. */
 .tab-close::before {
   content: "";
   position: absolute;
   width: 22px;
   height: 22px;
-  border-radius: 50%;
+  border-radius: 7px;
   transition: background-color var(--m-out) var(--ease);
 }
 
 /* Hit area 36 x 36 (the button is 28 wide so the title keeps its room; the glyph and
-   its hover circle stay small). */
+   its hover chip stay small). */
 .tab-close::after {
   content: "";
   position: absolute;
@@ -290,8 +315,13 @@ input {
   background: var(--p-press);
 }
 
+.tab-close:active .icon {
+  transform: scale(0.94);
+}
+
 .tab-close:focus-visible {
   outline-offset: -4px;
+  border-radius: 10px;
 }
 
 /* Narrow tabs: only the active one keeps its close button; very narrow, the icon only. */
@@ -325,8 +355,9 @@ input {
   }
 }
 
+/* The new-tab chip: same rounded hover as a tab, right after the last one. */
 #new-tab {
-  margin-left: 2px;
+  border-radius: 10px;
 }
 
 /* ------------------------------------------------------------------ navigation bar */

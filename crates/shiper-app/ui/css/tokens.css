@@ -55,7 +55,12 @@
   --field-rest: var(--p-surface);
   --field-focus: var(--p-field);
   --focus: var(--p-accent);
-  --shadow-tab: 0 1px 2px rgb(10 10 10 / 0.08);
+  /* floating tab pill: lifted off the strip, hairline, two-layer shadow */
+  --tab-pill-bg: var(--p-field);
+  --tab-pill-line: rgb(10 10 10 / 0.09);
+  --tab-pill-shadow:
+    0 1px 2px rgb(10 10 10 / 0.07),
+    0 3px 8px rgb(10 10 10 / 0.08);
 
   /* type */
   --font-sans: "Instrument Sans", system-ui, -apple-system, sans-serif;
@@ -87,10 +92,16 @@
   --m-out: 120ms;
   --m-press: 120ms;
   --m-panel: 180ms;
+  --m-tab: 180ms;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-tab: cubic-bezier(0.16, 1, 0.3, 1);
 
   /* controls */
   --target: 36px;
+  /* Tab row: the strip is one row tall; the pill floats in it with an equal margin above
+     and below. The traffic lights are centred on the same line (chrome_layout.rs). */
+  --strip-h: 44px;
+  --tab-h: 34px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -118,7 +129,11 @@
     --chrome-bar: var(--p-surface);
     --field-rest: var(--p-bg);
     --field-focus: var(--p-bg);
-    --shadow-tab: none;
+    --tab-pill-bg: color-mix(in srgb, var(--p-surface) 93%, var(--p-ink));
+    --tab-pill-line: rgb(233 237 243 / 0.12);
+    --tab-pill-shadow:
+      inset 0 1px 0 rgb(233 237 243 / 0.06),
+      0 1px 2px rgb(2 4 8 / 0.5);
   }
 }
 
@@ -128,6 +143,7 @@
     --m-out: 0ms;
     --m-press: 0ms;
     --m-panel: 0ms;
+    --m-tab: 0ms;
   }
   *,
   *::before,
