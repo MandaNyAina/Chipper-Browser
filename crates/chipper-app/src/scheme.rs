@@ -2,7 +2,7 @@
 //! embedded files of [`crate::assets`].
 
 use crate::assets::{self, CSP};
-use crate::blocklist_auth::auth;
+use crate::internal_pages::{auth, is_page_url};
 use cef::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -40,10 +40,10 @@ wrap_scheme_handler_factory! {
             request: Option<&mut Request>,
         ) -> Option<ResourceHandler> {
             let url = request.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();
-            // The blocklist page's files go to the registered blocklist tab only (the
-            // request handlers already cancel everything else; this is a second lock).
+            // The files of the blocklist and home pages go to a tab showing that page only
+            // (the request handlers already cancel everything else; this is a second lock).
             let id = browser.map(|b| b.identifier());
-            let allowed = !url.starts_with("chipper://blocklist")
+            let allowed = !is_page_url(&url)
                 || id.is_some_and(|id| {
                     auth(|a| a.allow_page_request(id, &url) || a.allow_subresource(id, &url))
                 });

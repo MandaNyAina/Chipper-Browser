@@ -5,7 +5,7 @@
 //!   frame or sub-frame, including redirects, `location=`, link clicks) is cancelled if
 //!   it targets the user's list, or any `chipper://` URL. The one exception is the
 //!   blocklist page in the tab the toolbar registered for it, with the one-shot
-//!   allowance our own code armed (`crate::blocklist_auth`). A cancelled main-frame
+//!   allowance our own code armed (`crate::internal_pages`). A cancelled main-frame
 //!   navigation goes to `TabManager::on_navigation_blocked` (closes a tab that never
 //!   loaded anything, else shows a notice and restores the real URL).
 //! - `RequestHandler::on_open_urlfrom_tab` (middle / Cmd+click): treated like a popup.
@@ -24,9 +24,9 @@
 
 use super::popup;
 use crate::adblock_runtime;
-use crate::blocklist_auth::{auth, now_ms};
 use crate::blocklist_service::service;
 use crate::client::Router;
+use crate::internal_pages::{auth, now_ms};
 use crate::window::tabs_task;
 use cef::wrapper::message_router::MessageRouterBrowserSideHandlerCallbacks;
 use cef::*;
@@ -52,7 +52,7 @@ pub fn is_internal_url(url: &str) -> bool {
 /// by `TabManager::navigate` with the same function.
 ///
 /// The blocklist page is the one exception, decided by the caller with
-/// `blocklist_auth` (browser identity + one-shot allowance), never by this URL check.
+/// `internal_pages` (browser identity + one-shot allowance), never by this URL check.
 pub fn navigation_decision(url: &str, is_listed: impl Fn(&str) -> bool) -> NavDecision {
     if is_internal_url(url) {
         NavDecision::DenyInternal

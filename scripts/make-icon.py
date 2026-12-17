@@ -14,6 +14,7 @@ Outputs:
   assets/icon-1024.png
   crates/chipper-app/resources/mac/"Chipper Browser.icns"
   crates/chipper-app/ui/img/logo-mark.png          bird + shield only (no words), transparent
+  crates/chipper-app/ui/img/favicon-mark.png       the mark on a 32x32 transparent canvas (tab favicon of the home page)
 
 cef's bundle tool copies the .icns into the .app's Resources and sets CFBundleIconFile
 (it looks for "<executable name>.icns", and the executable is named "Chipper Browser").
@@ -37,6 +38,7 @@ IMG = os.path.join(ROOT, "crates/chipper-app/ui/img")
 SRC_JPG = os.path.join(ROOT, "scripts/icon-source.jpg")  # mark only, no words
 SRC_PNG = os.path.join(IMG, "logo-transparent.png")
 MARK = os.path.join(IMG, "logo-mark.png")
+FAVICON = os.path.join(IMG, "favicon-mark.png")
 ICON_PNG = os.path.join(ROOT, "assets/icon-1024.png")
 ICNS = os.path.join(ROOT, "crates/chipper-app/resources/mac/Chipper Browser.icns")
 
@@ -121,6 +123,16 @@ def build_mark():
     return top.crop(box)
 
 
+def build_favicon():
+    """The mark fitted (aspect kept) in a 32x32 transparent canvas: the home tab's favicon."""
+    mark = Image.open(MARK).convert("RGBA")
+    scale = 30 / max(mark.size)
+    small = mark.resize((max(round(mark.width * scale), 1), max(round(mark.height * scale), 1)), Image.LANCZOS)
+    canvas = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    canvas.alpha_composite(small, ((32 - small.width) // 2, (32 - small.height) // 2))
+    return canvas
+
+
 def run(*cmd):
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
 
@@ -130,6 +142,7 @@ def main():
         if not os.path.isfile(p):
             sys.exit(f"missing {p}")
     build_mark().save(MARK, optimize=True)
+    build_favicon().save(FAVICON, optimize=True)
     icon = build_icon(BIG_CROP)
     # At 64 px and below the mark is only a few pixels wide: those sizes zoom in a bit more.
     small = build_icon(SMALL_CROP)
@@ -152,7 +165,7 @@ def main():
         run("iconutil", "-c", "icns", iconset, "-o", ICNS)
     finally:
         shutil.rmtree(tmp)
-    print("wrote", ICON_PNG, ICNS, MARK)
+    print("wrote", ICON_PNG, ICNS, MARK, FAVICON)
 
 
 if __name__ == "__main__":

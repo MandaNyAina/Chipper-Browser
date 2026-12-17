@@ -9,12 +9,14 @@
 //! [`Controller`] (the `chipper_core::fullscreen` reducer plus bounds and echo tracking);
 //! [`TabManager::run_steps`] executes the resulting plan.
 
-use crate::blocklist_auth::{BLOCKLIST_URL, auth, history_target, is_blocklist_url, now_ms};
 use crate::blocklist_service::service;
 use crate::bookmark_store;
 use crate::bridge::{self, TabId};
 use crate::fullscreen_plan::{Bounds, Controller, Step};
 use crate::handlers::request::{NavDecision, navigation_decision};
+use crate::internal_pages::{
+    BLOCKLIST_URL, HOME_URL, Page, auth, history_target, is_blocklist_url, now_ms,
+};
 use crate::tabstate::{TabList, refuse_tab_without_context};
 use crate::window::{APP_NAME, ShellBrowserViewDelegate};
 use cef::*;
@@ -196,10 +198,22 @@ impl TabManager {
         id
     }
 
+    /// Opens a tab on the home page (`chipper://home`) and activates it: what every new tab
+    /// of the toolbar, the startup tab and the tab that replaces the last closed one show.
+    /// The browser is registered for the page as soon as it exists
+    /// ([`ShellBrowserViewDelegate`]'s `on_browser_created`), before its first navigation.
+    pub fn new_home_tab(&mut self) -> TabId {
+        self.create_tab_for(HOME_URL, true)
+    }
+
     /// Creates and activates a tab on an already checked URL.
     fn create_tab(&mut self, url: &str) -> TabId {
+        self.create_tab_for(url, false)
+    }
+
+    fn create_tab_for(&mut self, url: &str, home: bool) -> TabId {
         let mut client = self.client.clone();
-        let mut delegate = ShellBrowserViewDelegate::new(0);
+        let mut delegate = ShellBrowserViewDelegate::new(0, home);
         // Every tab uses the tab request context (its handler also covers service and
         // shared workers); the toolbar keeps the global one. Fail closed: without it the
         // tab would use the shared global context and its workers would escape the
@@ -266,7 +280,7 @@ impl TabManager {
         self.pending_blocklist = None;
         let old = auth(|a| {
             let old = a.blocklist_tab();
-            a.register_blocklist_tab(browser.identifier(), now_ms());
+            a.register(Page::Blocklist, browser.identifier(), now_ms());
             old
         });
         // A previous Blocklist tab still on the page: tell it it was replaced (its ops are
@@ -299,17 +313,14 @@ impl TabManager {
         self.broadcast();
     }
 
-    /// Re-arms the blocklist tab before a navigation our toolbar starts in it, only when
-    /// that navigation's target is the blocklist page: `delta` 0 = reload (the current
-    /// URL), -1 / +1 = back / forward (that history entry). A page's own navigations never
-    /// can; the allowance is cleared by the browser's next load event or after a few
-    /// seconds (`blocklist_auth`).
-    fn arm_if_blocklist_tab(&self, id: TabId, delta: i32) {
+    /// Re-arms an internal page before a navigation our toolbar starts in the tab, only when
+    /// that navigation's target is exactly one of our pages the tab is registered for:
+    /// `delta` 0 = reload (the current URL), -1 / +1 = back / forward (that history
+    /// entry). A page's own navigations never can; the allowance is cleared by the
+    /// browser's next load event or after a few seconds (`internal_pages`).
+    fn arm_if_internal_page(&self, id: TabId, delta: i32) {
         let Some(b) = self.browser(id) else { return };
         let bid = b.identifier();
-        if auth(|a| a.blocklist_tab()) != Some(bid) {
-            return;
-        }
         let target = if delta == 0 {
             b.main_frame()
                 .map(|f| CefString::from(&f.url()).to_string())
@@ -322,7 +333,44 @@ impl TabManager {
         }
     }
 
-    /// Closes a tab. Closing the last tab opens a blank one.
+    /// Registers tab `id`'s browser for the home page (it may already be) and loads it with
+    /// the one-shot allowance.
+    fn load_home(&mut self, id: TabId) {
+        let Some(browser) = self.browser(id) else {
+            return;
+        };
+        auth(|a| a.register(Page::Home, browser.identifier(), now_ms()));
+        if let Some(t) = self.list.get_mut(id) {
+            t.url = HOME_URL.to_string();
+        }
+        if let Some(frame) = browser.main_frame() {
+            frame.load_url(Some(&CefString::from(HOME_URL)));
+        }
+        if self.list.active_id() == Some(id) {
+            self.focus_view(id);
+        }
+        self.broadcast();
+    }
+
+    /// The home page's `home.go` (sent by the page of `browser_id`): loads the search /
+    /// prompt URL, computed here from the mode and the text (the page never gives a URL),
+    /// in that tab's main frame through the normal navigation path. A listed host gets the
+    /// refusal of any other navigation (a notice, the page stays).
+    pub fn home_go(
+        &mut self,
+        browser_id: i32,
+        mode: chipper_core::home::Mode,
+        text: &str,
+    ) -> Result<(), String> {
+        let id = self
+            .id_for_browser(browser_id)
+            .ok_or_else(|| "no such tab".to_string())?;
+        let url = chipper_core::home::submission_url(mode, text).map_err(|e| e.to_string())?;
+        self.load_checked(id, &url);
+        Ok(())
+    }
+
+    /// Closes a tab. Closing the last tab opens a home tab.
     pub fn close(&mut self, id: TabId) {
         let Some(entry) = self.list.remove(id) else {
             return;
@@ -358,7 +406,7 @@ impl TabManager {
         if self.list.is_empty() {
             // On failure new_tab only posts a notice: the broadcast below still runs so
             // the UI never keeps showing the closed tab.
-            self.new_tab("about:blank");
+            self.new_home_tab();
         }
         if let Some(active) = self.list.active_id() {
             // The neighbour became active without `activate`: tell the reducer.
@@ -433,23 +481,38 @@ impl TabManager {
         }
         self.user_navigated(id);
         // Typed `chipper://blocklist`: this tab becomes the blocklist tab (same registration
-        // as the toolbar's button). Every other chipper:// address stays refused.
-        if is_blocklist_url(&url) {
-            self.load_blocklist(id);
-            return;
+        // as the toolbar's button); typed `chipper://home`: this tab shows the home page.
+        // Every other chipper:// address stays refused.
+        match Page::from_url(&url) {
+            Some(Page::Blocklist) => {
+                self.load_blocklist(id);
+                return;
+            }
+            Some(Page::Home) => {
+                self.load_home(id);
+                return;
+            }
+            None => {}
         }
-        let d = navigation_decision(&url, |u| service().is_listed(u));
+        self.load_checked(id, &url);
+    }
+
+    /// Loads `url` in tab `id` unless it is listed or internal (then: a notice, and the
+    /// address bar gets the tab's real URL back).
+    fn load_checked(&mut self, id: TabId, url: &str) {
+        self.user_navigated(id);
+        let d = navigation_decision(url, |u| service().is_listed(u));
         if d != NavDecision::Allow {
-            self.notice(&blocked_notice(&url, d));
+            self.notice(&blocked_notice(url, d));
             self.restore_url(id);
             return;
         }
         let Some(t) = self.list.get_mut(id) else {
             return;
         };
-        t.url = url.clone();
+        t.url = url.to_string();
         if let Some(frame) = t.view.browser().and_then(|b| b.main_frame()) {
-            frame.load_url(Some(&CefString::from(url.as_str())));
+            frame.load_url(Some(&CefString::from(url)));
         }
         // Typing in the address bar then Enter: give the keyboard to the page.
         if self.list.active_id() == Some(id) {
@@ -461,7 +524,7 @@ impl TabManager {
     pub fn go_back(&mut self, id: TabId) {
         self.user_navigated(id);
         if let Some(b) = self.browser(id).filter(|b| b.can_go_back() == 1) {
-            self.arm_if_blocklist_tab(id, -1);
+            self.arm_if_internal_page(id, -1);
             b.go_back();
         }
     }
@@ -469,14 +532,14 @@ impl TabManager {
     pub fn go_forward(&mut self, id: TabId) {
         self.user_navigated(id);
         if let Some(b) = self.browser(id).filter(|b| b.can_go_forward() == 1) {
-            self.arm_if_blocklist_tab(id, 1);
+            self.arm_if_internal_page(id, 1);
             b.go_forward();
         }
     }
 
     pub fn reload(&mut self, id: TabId) {
         self.user_navigated(id);
-        self.arm_if_blocklist_tab(id, 0);
+        self.arm_if_internal_page(id, 0);
         if let Some(b) = self.browser(id) {
             b.reload();
         }

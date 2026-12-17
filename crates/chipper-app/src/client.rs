@@ -3,17 +3,17 @@
 //! - Toolbar client: wired to the MessageRouter (the UI bridge), refuses to navigate
 //!   anywhere but `chipper://ui/`.
 //! - Tab client: tracks title / URL / loading state for the `TabManager`. It forwards
-//!   process messages to the router only for the blocklist page in the tab registered by
-//!   the toolbar (`blocklist_auth`); every other page has no access to the bridge. Network blocking
+//!   process messages to the router only for the blocklist page and the home page in the
+//!   tabs registered for them (`internal_pages`); every other page has no access to the bridge. Network blocking
 //!   (`handlers::request`, tabs only: the toolbar and `chipper://` bypass it) and
 //!   permissions (`handlers::permission`, both kinds, deny by default) plug in via
 //!   [`crate::handlers`]; so does fullscreen (`handlers::display`: HTML fullscreen and
 //!   Escape for tabs, F11 / Ctrl+Cmd+F for both kinds).
 
 use crate::assets::UI_URL_PREFIX;
-use crate::blocklist_auth::auth;
 use crate::bridge::Sender;
 use crate::handlers;
+use crate::internal_pages::{Page, auth};
 use crate::window::{self, tabs_task};
 use cef::wrapper::message_router::{BrowserSideRouter, MessageRouterBrowserSideHandlerCallbacks};
 use cef::*;
@@ -43,7 +43,9 @@ fn text(s: Option<&CefString>) -> String {
 /// - [`Sender::Toolbar`]: the toolbar browser, its main frame showing `chipper://ui/`;
 /// - [`Sender::BlocklistPage`]: the tab browser registered by the toolbar's
 ///   `blocklist.open` (browser identity), its main frame showing exactly
-///   `chipper://blocklist` (`blocklist_auth`).
+///   `chipper://blocklist` (`internal_pages`);
+/// - [`Sender::HomePage`]: a tab browser the browser process registered for the home page
+///   (it opened the tab on it), its main frame showing exactly `chipper://home`.
 ///
 /// Anything else (another tab, a sub-frame, a page that navigated away): `None`.
 pub fn bridge_sender(browser: Option<&Browser>, frame: Option<&Frame>) -> Option<Sender> {
@@ -54,21 +56,25 @@ pub fn bridge_sender(browser: Option<&Browser>, frame: Option<&Frame>) -> Option
     let toolbar = window::toolbar_browser_id();
     if toolbar >= 0 && id == toolbar && main && url.starts_with(UI_URL_PREFIX) {
         Some(Sender::Toolbar)
-    } else if id != toolbar && auth(|a| a.is_authorized(id, main, &url)) {
-        Some(Sender::BlocklistPage)
-    } else {
+    } else if id == toolbar {
         None
+    } else {
+        match auth(|a| a.authorized_page(id, main, &url)) {
+            Some(Page::Blocklist) => Some(Sender::BlocklistPage),
+            Some(Page::Home) => Some(Sender::HomePage),
+            None => None,
+        }
     }
 }
 
 /// The main frame of a tab whose blocklist page was replaced by another Blocklist tab
-/// (`blocklist_auth::was_replaced`), still on that page.
+/// (`internal_pages::was_replaced`), still on that page.
 pub fn replaced_blocklist_page(browser: Option<&Browser>, frame: Option<&Frame>) -> bool {
     let (Some(b), Some(f)) = (browser, frame) else {
         return false;
     };
     f.is_main() == 1
-        && crate::blocklist_auth::is_blocklist_url(&CefString::from(&f.url()).to_string())
+        && crate::internal_pages::is_blocklist_url(&CefString::from(&f.url()).to_string())
         && auth(|a| a.was_replaced(b.identifier()))
 }
 
@@ -140,13 +146,14 @@ wrap_client! {
             let Some(router) = &self.router else { return 0 };
             let browser = browser.map(|b| b.clone());
             let frame = frame.map(|f| f.clone());
+            let sender = bridge_sender(browser.as_ref(), frame.as_ref());
             let expected = match self.kind {
-                Kind::Toolbar => Sender::Toolbar,
-                Kind::Tab => Sender::BlocklistPage,
+                Kind::Toolbar => sender == Some(Sender::Toolbar),
+                Kind::Tab => matches!(sender, Some(Sender::BlocklistPage | Sender::HomePage)),
             };
             // A blocklist page another tab took over is let through only so that the
             // dispatcher can tell it so (it refuses every op from it).
-            if bridge_sender(browser.as_ref(), frame.as_ref()) != Some(expected)
+            if !expected
                 && !(self.kind == Kind::Tab && replaced_blocklist_page(browser.as_ref(), frame.as_ref()))
             {
                 crate::selftest_hook!(on_bridge_dropped(

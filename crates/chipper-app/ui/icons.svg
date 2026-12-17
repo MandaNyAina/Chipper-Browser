@@ -16,4 +16,7 @@
   <symbol id="trash" viewBox="0 0 24 24"><path d="M5 7.25h14M10 4.75h4M7 7.25l.8 11.1a1 1 0 0 0 1 .9h6.4a1 1 0 0 0 1-.9l.8-11.1M10.25 10.75v5M13.75 10.75v5"/></symbol>
   <symbol id="alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.25"/><path d="M12 8v4.75M12 15.75v.01"/></symbol>
   <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.25"/><path d="M12 11v5M12 8.25v.01"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.25"/><path d="M15.75 15.75l4 4"/></symbol>
+  <symbol id="arrow-up" viewBox="0 0 24 24"><path d="M12 19V5.5M6 11.5l6-6 6 6"/></symbol>
+  <symbol id="arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
 </svg>

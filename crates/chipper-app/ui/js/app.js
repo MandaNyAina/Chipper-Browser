@@ -9,6 +9,7 @@
 const SVG = "http://www.w3.org/2000/svg";
 const NOTICE_MS = 5000;
 const BLOCKLIST_URLS = ["chipper://blocklist", "chipper://blocklist/"];
+const HOME_URLS = ["chipper://home", "chipper://home/"];
 
 const state = { tabs: [], lastActive: null, shown: null };
 const $ = (sel) => document.querySelector(sel);
@@ -62,6 +63,11 @@ function isBlocklist(url) {
   return BLOCKLIST_URLS.includes(url);
 }
 
+/** The new-tab page: its address is never shown (the field stays empty). */
+function isHome(url) {
+  return HOME_URLS.includes(url);
+}
+
 function isWeb(url) {
   const u = parse(url);
   return !!u && (u.protocol === "http:" || u.protocol === "https:");
@@ -69,7 +75,7 @@ function isWeb(url) {
 
 /** What the address bar shows while it is not being edited. */
 function displayUrl(url) {
-  if (!url || url === "about:blank") return "";
+  if (!url || url === "about:blank" || isHome(url)) return "";
   if (isBlocklist(url)) return "chipper://blocklist";
   const u = parse(url);
   if (u && (u.protocol === "http:" || u.protocol === "https:")) {
@@ -81,6 +87,7 @@ function displayUrl(url) {
 
 function tabTitle(t) {
   const title = (t.title || "").trim();
+  if (isHome(t.url)) return title || "New tab";
   if (!title || title === "about:blank" || (t.url === "about:blank" && title === t.url)) {
     return t.url && t.url !== "about:blank" ? displayUrl(t.url) : "New tab";
   }
@@ -93,6 +100,7 @@ function activeTab() {
 
 function addressGlyph(url) {
   if (isBlocklist(url)) return "shield";
+  if (isHome(url) || !url || url === "about:blank") return "search";
   const u = parse(url);
   if (u && u.protocol === "https:") return "lock";
   return "globe";
@@ -160,6 +168,13 @@ function renderTab(t) {
     s.className = "spinner";
     s.setAttribute("aria-hidden", "true");
     fav.append(s);
+  } else if (isHome(t.url)) {
+    const img = document.createElement("img");
+    img.className = "favicon-img";
+    img.src = "img/favicon-mark.png";
+    img.alt = "";
+    img.setAttribute("aria-hidden", "true");
+    fav.append(img);
   } else {
     fav.append(icon(isBlocklist(t.url) ? "shield" : "globe"));
   }
@@ -399,7 +414,7 @@ $("#address-form").addEventListener("submit", (e) => {
 address.addEventListener("focus", () => {
   // Show the full URL while editing, all of it selected.
   const t = activeTab();
-  if (t && t.url && t.url !== "about:blank") {
+  if (t && t.url && t.url !== "about:blank" && !isHome(t.url)) {
     address.value = isBlocklist(t.url) ? "chipper://blocklist" : t.url;
   }
   address.select();

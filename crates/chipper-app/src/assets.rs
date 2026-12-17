@@ -1,7 +1,7 @@
-//! Files served under `chipper://ui/` (toolbar) and `chipper://blocklist/` (blocklist
-//! page): fixed, compile-time tables, one per host (no filesystem access). Each page loads
-//! only files of its own origin (CSP `'self'`), so the shared files (tokens, fonts, icons)
-//! are listed under both hosts.
+//! Files served under `chipper://ui/` (toolbar), `chipper://blocklist/` (blocklist page)
+//! and `chipper://home/` (new-tab page): fixed, compile-time tables, one per host (no
+//! filesystem access). Each page loads only files of its own origin (CSP `'self'`), so the
+//! shared files (tokens, fonts, icons) are listed under every host.
 //!
 //! Pure module (no CEF types). `scheme.rs` turns a lookup into a CEF response.
 
@@ -25,7 +25,9 @@ pub const UI_INDEX_URL: &str = "chipper://ui/index.html";
 pub const UI_URL_PREFIX: &str = "chipper://ui/";
 
 /// Host of the blocklist page (`chipper://blocklist/`).
-pub const BLOCKLIST_HOST: &str = crate::blocklist_auth::BLOCKLIST_HOST;
+pub const BLOCKLIST_HOST: &str = crate::internal_pages::BLOCKLIST_HOST;
+/// Host of the home page (`chipper://home/`).
+pub const HOME_HOST: &str = crate::internal_pages::HOME_HOST;
 
 const TOKENS_CSS: &[u8] = include_bytes!("../ui/css/tokens.css");
 const ICONS_SVG: &[u8] = include_bytes!("../ui/icons.svg");
@@ -39,6 +41,10 @@ const UI_FILES: &[(&str, &[u8])] = &[
     ("/css/tokens.css", TOKENS_CSS),
     ("/icons.svg", ICONS_SVG),
     ("/fonts/Nunito-Variable.woff2", FONT_NUNITO),
+    (
+        "/img/favicon-mark.png",
+        include_bytes!("../ui/img/favicon-mark.png"),
+    ),
 ];
 
 /// Blocklist page files: URL path (under `chipper://blocklist`) -> contents. The page
@@ -53,6 +59,21 @@ const BLOCKLIST_FILES: &[(&str, &[u8])] = &[
     ("/css/tokens.css", TOKENS_CSS),
     ("/icons.svg", ICONS_SVG),
     ("/fonts/Nunito-Variable.woff2", FONT_NUNITO),
+];
+
+/// Home page files: URL path (under `chipper://home`) -> contents. The page itself is the
+/// bare host (`chipper://home/`).
+const HOME_FILES: &[(&str, &[u8])] = &[
+    ("/", include_bytes!("../ui/home.html")),
+    ("/js/home.js", include_bytes!("../ui/js/home.js")),
+    ("/css/home.css", include_bytes!("../ui/css/home.css")),
+    ("/css/tokens.css", TOKENS_CSS),
+    ("/icons.svg", ICONS_SVG),
+    ("/fonts/Nunito-Variable.woff2", FONT_NUNITO),
+    (
+        "/img/logo-mark.png",
+        include_bytes!("../ui/img/logo-mark.png"),
+    ),
 ];
 
 /// MIME type from a path's extension.
@@ -83,6 +104,7 @@ pub fn lookup(url: &str) -> Option<Asset> {
     let table = match host {
         UI_HOST => UI_FILES,
         BLOCKLIST_HOST => BLOCKLIST_FILES,
+        HOME_HOST => HOME_FILES,
         _ => return None,
     };
     let path = path.split(['?', '#']).next().unwrap_or(path);
@@ -122,7 +144,7 @@ mod tests {
             lookup("chipper://ui/icons.svg").unwrap().mime,
             "image/svg+xml"
         );
-        for host in ["ui", "blocklist"] {
+        for host in ["ui", "blocklist", "home"] {
             let a = lookup(&format!("chipper://{host}/fonts/Nunito-Variable.woff2")).unwrap();
             assert_eq!(a.mime, "font/woff2", "{host}");
             assert_eq!(&a.bytes[..4], b"wOF2", "{host}");
@@ -167,6 +189,50 @@ mod tests {
             "chipper://ui/js/blocklist.js",
             "chipper://BLOCKLIST/",
             "chipper://blocklist:1/",
+        ] {
+            assert_eq!(lookup(u), None, "{u}");
+        }
+    }
+
+    #[test]
+    fn serves_the_home_page_and_its_files_only() {
+        for u in ["chipper://home/", "chipper://home", "chipper://home/?x#y"] {
+            let page = lookup(u).unwrap();
+            assert_eq!(page.mime, "text/html", "{u}");
+            assert!(
+                std::str::from_utf8(page.bytes)
+                    .unwrap()
+                    .contains("js/home.js")
+            );
+        }
+        assert_eq!(
+            lookup("chipper://home/js/home.js").unwrap().mime,
+            "text/javascript"
+        );
+        assert_eq!(
+            lookup("chipper://home/css/home.css").unwrap().mime,
+            "text/css"
+        );
+        let mark = lookup("chipper://home/img/logo-mark.png").unwrap();
+        assert_eq!(mark.mime, "image/png");
+        assert_eq!(&mark.bytes[..4], b"\x89PNG");
+        assert_eq!(
+            lookup("chipper://ui/img/favicon-mark.png").unwrap().mime,
+            "image/png"
+        );
+        // Each host serves only its own page and scripts.
+        for u in [
+            "chipper://home/index.html",
+            "chipper://home/js/app.js",
+            "chipper://home/js/blocklist.js",
+            "chipper://home/css/blocklist.css",
+            "chipper://blocklist/js/home.js",
+            "chipper://ui/js/home.js",
+            "chipper://ui/home.html",
+            "chipper://HOME/",
+            "chipper://home:1/",
+            "chipper://homepage/",
+            "chipper://home/img/logo-transparent.png",
         ] {
             assert_eq!(lookup(u), None, "{u}");
         }
@@ -233,7 +299,7 @@ mod tests {
 
     #[test]
     fn pages_have_no_inline_script_or_style() {
-        for url in [UI_INDEX_URL, "chipper://blocklist/"] {
+        for url in [UI_INDEX_URL, "chipper://blocklist/", "chipper://home/"] {
             let html = std::str::from_utf8(lookup(url).unwrap().bytes).unwrap();
             assert!(
                 !html.contains("<style"),

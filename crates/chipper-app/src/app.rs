@@ -201,17 +201,21 @@ impl BrowserSideHandler for BridgeHandler {
                 crate::selftest_hook!(on_op_refused(sender, &op));
                 reply(&callback, Err("forbidden".into()));
             }
-            Ok(op) => shell_task(move |s| match s.tabs.as_mut() {
-                Some(t) => reply(&callback, dispatch(t, op)),
-                None => reply(&callback, Err("shutting down".into())),
-            }),
+            Ok(op) => {
+                let from = browser.as_ref().map(|b| b.identifier()).unwrap_or(-1);
+                shell_task(move |s| match s.tabs.as_mut() {
+                    Some(t) => reply(&callback, dispatch(t, op, from)),
+                    None => reply(&callback, Err("shutting down".into())),
+                })
+            }
         }
         true
     }
 }
 
-/// Runs an op already allowed for its sender (UI thread). `Ok` = the reply body.
-fn dispatch(t: &mut crate::tabs::TabManager, op: Op) -> Result<String, String> {
+/// Runs an op already allowed for its sender (UI thread). `from`: the sender's browser id
+/// (the home page's op acts on its own tab). `Ok` = the reply body.
+fn dispatch(t: &mut crate::tabs::TabManager, op: Op, from: i32) -> Result<String, String> {
     if currently_on(ThreadId::UI) != 1 {
         // Edits notify the PAC listener, which must run on the UI thread.
         return Err("not on the UI thread".into());
@@ -225,7 +229,11 @@ fn dispatch(t: &mut crate::tabs::TabManager, op: Op) -> Result<String, String> {
     };
     match op {
         Op::TabNew { url } => {
-            t.new_tab(url.as_deref().unwrap_or("about:blank"));
+            match url {
+                // The toolbar's "+" (and Cmd+T): the home page.
+                None => t.new_home_tab(),
+                Some(url) => t.new_tab(&url),
+            };
         }
         Op::TabClose { id } => {
             known(t, id)?;
@@ -262,6 +270,7 @@ fn dispatch(t: &mut crate::tabs::TabManager, op: Op) -> Result<String, String> {
         Op::BookmarkRemove { url } => t.remove_bookmark(&url)?,
         Op::BookmarkMenu { x, y } => t.show_bookmarks_menu(x, y),
         Op::BlocklistOpen => t.open_blocklist(),
+        Op::HomeGo { mode, text } => t.home_go(from, mode, &text)?,
         // The blocklist page's ops: the whole list back, or a message for the page.
         op @ (Op::BlocklistList
         | Op::BlocklistAdd { .. }

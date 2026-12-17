@@ -221,9 +221,17 @@ input {
   height: 16px;
 }
 
-.favicon .icon {
+.favicon .icon,
+.favicon-img {
   width: 16px;
   height: 16px;
+}
+
+/* The home page's favicon is the mark itself, in colour whatever the tab state. */
+.favicon-img {
+  display: block;
+  object-fit: contain;
+  -webkit-user-drag: none;
 }
 
 .tab:not(.active):not(:hover) .favicon {

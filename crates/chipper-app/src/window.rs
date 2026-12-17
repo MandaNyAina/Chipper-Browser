@@ -115,7 +115,7 @@ pub fn tabs_task(f: impl FnOnce(&mut TabManager) + 'static) {
 /// Called from `BrowserProcessHandler::on_context_initialized`.
 pub fn create(router: Arc<BrowserSideRouter>) {
     let mut toolbar_client = client::new_client(Kind::Toolbar, Some(router.clone()));
-    let mut del = ShellBrowserViewDelegate::new(TOOLBAR_HEIGHT);
+    let mut del = ShellBrowserViewDelegate::new(TOOLBAR_HEIGHT, false);
     let toolbar = browser_view_create(
         Some(&mut toolbar_client),
         Some(&CefString::from(UI_INDEX_URL)),
@@ -141,7 +141,7 @@ pub fn create(router: Arc<BrowserSideRouter>) {
 // Delegate shared by the toolbar and tab views: Alloy style (the Chrome style refuses a
 // second BrowserView in one window) and a preferred height (toolbar: 88, tabs: flex).
 wrap_browser_view_delegate! {
-    pub struct ShellBrowserViewDelegate { pref_height: i32 }
+    pub struct ShellBrowserViewDelegate { pref_height: i32, home: bool }
 
     impl ViewDelegate {
         fn preferred_size(&self, _view: Option<&mut View>) -> Size {
@@ -152,6 +152,19 @@ wrap_browser_view_delegate! {
     impl BrowserViewDelegate {
         fn browser_runtime_style(&self) -> RuntimeStyle {
             RuntimeStyle::ALLOY
+        }
+
+        fn on_browser_created(&self, _view: Option<&mut BrowserView>, browser: Option<&mut Browser>) {
+            // A tab our own code opened on the home page: register its browser for it (and
+            // arm its first navigation) now, before that navigation reaches the request
+            // handler. Only the tab manager's `new_home_tab` sets `home`.
+            if self.home && let Some(b) = browser {
+                let id = b.identifier();
+                crate::internal_pages::auth(|a| {
+                    a.register(crate::internal_pages::Page::Home, id, crate::internal_pages::now_ms())
+                });
+                crate::selftest_hook!(on_home_registered(id));
+            }
         }
     }
 }
@@ -284,7 +297,7 @@ fn on_window_created(window: Window) {
     // Tabs get the router too, for the blocklist page only (`client::bridge_sender`).
     let tab_client = client::new_client(Kind::Tab, Some(router));
     let mut tabs = TabManager::new(window.clone(), content, toolbar, tab_client);
-    tabs.new_tab("about:blank");
+    tabs.new_home_tab();
 
     let w = window.clone();
     shell_task(move |s| {
