@@ -15,12 +15,14 @@ use serde_json::{Value, json};
 use std::sync::{Mutex, OnceLock};
 
 mod final_fix;
+mod home;
 mod task5;
 mod task6;
 mod task7;
 mod titlebar;
 
 pub use final_fix::on_fs_notice;
+pub use home::on_home_registered;
 pub use task6::{
     on_fullscreen_key, on_fullscreen_steps, on_html_fullscreen, on_render_terminated,
     on_window_fullscreen_transition,
@@ -268,6 +270,10 @@ pub fn start() {
         later(3000, move || final_fix::start(&base));
         return;
     }
+    if std::env::var("CHIPPER_SELFTEST_ONLY").as_deref() == Ok("home") {
+        later(3000, move || home::start(&base));
+        return;
+    }
     if std::env::var("CHIPPER_SELFTEST_ONLY").as_deref() == Ok("titlebar") {
         later(3000, move || titlebar::start(&base));
         return;
@@ -296,9 +302,9 @@ pub fn start() {
             json!(rec(|r| r.load_ends.clone())),
         );
         let tabs = tab_json(t);
-        let one_blank =
-            tabs.as_array().map(|a| a.len()) == Some(1) && tabs[0]["url"] == "about:blank";
-        check("initial_single_blank_tab", one_blank, tabs.clone());
+        let one_home = tabs.as_array().map(|a| a.len()) == Some(1)
+            && tabs[0]["url"] == crate::internal_pages::HOME_URL;
+        check("initial_single_home_tab", one_home, tabs.clone());
         set_var("first_id", tabs[0]["id"].clone());
         let assets_ok = rec(|r| {
             [
@@ -615,7 +621,7 @@ pub fn start() {
         );
         let tabs = t.snapshot();
         set_var("max_id", json!(tabs.iter().map(|x| x.id).max()));
-        // 6. Close every tab; closing the last one opens a blank tab.
+        // 6. Close every tab; closing the last one opens a home tab.
         for id in tabs.iter().map(|x| x.id) {
             t.close(id);
         }
@@ -625,9 +631,9 @@ pub fn start() {
         let max_id = var_u32("max_id");
         let alive = rec(|r| r.created.len() as i64 - r.closed.len() as i64).unwrap_or(-1);
         check(
-            "close_last_tab_opens_blank_tab",
+            "close_last_tab_opens_home_tab",
             tabs.len() == 1
-                && tabs[0].url == "about:blank"
+                && tabs[0].url == crate::internal_pages::HOME_URL
                 && tabs[0].active
                 && tabs[0].id > max_id,
             json!({"tabs": tabs}),

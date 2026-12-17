@@ -5,6 +5,7 @@ Un navigateur macOS minimal, écrit en Rust sur Chromium (CEF, mode Alloy). Il f
 - une **liste de blocage personnelle** (un fichier texte, éditable aussi depuis la page `chipper://blocklist`) ;
 - un **bloqueur de publicités** (EasyList + EasyPrivacy) actif dès le premier chargement ;
 - des **onglets**, des **favoris**, un plein écran qui se comporte comme on l'attend ;
+- une **page d'accueil** (`chipper://home`) avec une zone de texte unique : rechercher sur le web ou poser une question à Claude ;
 - **aucun historique, aucun gestionnaire de mots de passe**, aucune synchronisation, aucune télémétrie : en dehors des pages que vous visitez, la seule requête sortante du navigateur est le rafraîchissement des listes de publicités.
 
 Le dépôt contient deux crates :
@@ -98,6 +99,19 @@ tracker.example.org/pixel
 
 Éditer le fichier à la main est possible **navigateur fermé** : il ne le relit qu'au démarrage (aucune surveillance du fichier). Ne le modifiez pas pendant qu'il tourne : la modification suivante faite depuis la page réécrit le fichier à partir de la liste en mémoire et écraserait votre édition.
 
+## Page d'accueil (`chipper://home`)
+
+Chaque nouvel onglet (onglet de démarrage, bouton « + » de la barre d'outils, onglet qui remplace le dernier onglet fermé) s'ouvre sur `chipper://home`, et non plus sur `about:blank`. Les onglets ouverts par une page (popups, `target=_blank`) gardent leur adresse demandée, `about:blank` compris : leurs règles n'ont pas changé. Dans la barre d'outils, l'onglet s'appelle « New tab », son icône est le logo, la barre d'adresse reste **vide** (texte d'invite « Search or enter address », jamais `chipper://home`) et l'étoile des favoris est désactivée. On peut aussi y revenir en tapant `chipper://home`, avec précédent / suivant / recharger.
+
+La page montre le logo (l'oiseau et le bouclier, sans les mots, qui seraient invisibles en thème clair), le nom, puis **une seule zone de texte** (jusqu'à 4000 caractères, qui grandit jusqu'à 6 lignes) et un sélecteur **Search | Ask** :
+
+- **Search** : le texte est cherché avec le moteur par défaut du navigateur (DuckDuckGo, le même que la barre d'adresse). `Entrée` valide ; la zone reste sur une seule ligne.
+- **Ask** : le texte est envoyé comme question (prompt) à Claude en ouvrant `https://claude.ai/new?q=<texte encodé>` **dans cet onglet**. `Entrée` envoie, `Maj+Entrée` ajoute une ligne. **Le texte n'est envoyé à claude.ai que lorsque vous validez** (`Entrée` ou la flèche) : rien ne part pendant la frappe, et la page n'a aucun accès au réseau. C'est une décision de produit : l'adresse de destination est une constante unique, `ASK_BASE_URL` dans `crates/chipper-core/src/home.rs`, que le propriétaire peut changer.
+
+Un texte vide ne fait rien (la zone tremble légèrement). Les touches `←` `→` du sélecteur changent de mode. L'adresse ouverte est toujours calculée côté Rust à partir du mode et du texte (la page n'envoie jamais d'URL), puis chargée par le chemin normal : la liste de blocage, le bloqueur de publicités et le PAC s'appliquent. Si la destination (moteur de recherche ou `claude.ai`) est dans votre liste, la navigation est refusée comme n'importe quelle autre (un message dans la barre d'adresse) et la page d'accueil reste affichée.
+
+Sécurité : la page n'a accès qu'à une seule opération, `home.go {mode, texte}`. Elle n'obtient ce droit que dans un onglet que le navigateur a lui-même ouvert sur cette page (identité du navigateur, URL principale exactement `chipper://home`, trame principale) ; une page web ne peut ni la charger ni l'inclure, et un onglet qui la quitte perd aussitôt ce droit. La barre d'outils, la page de blocage et les pages web ne peuvent pas appeler `home.go`, et la page d'accueil ne peut appeler aucune autre opération. La page est servie avec la même politique CSP stricte que les autres pages internes (aucun script ou style en ligne, `img-src 'self'`).
+
 ## Raccourcis
 
 Le navigateur n'a volontairement presque pas de raccourcis propres. Ceux qui sont gérés par le code :
@@ -108,7 +122,7 @@ Le navigateur n'a volontairement presque pas de raccourcis propres. Ceux qui son
 | `Ctrl+Cmd+F` | idem |
 | `Échap` | quitte le plein écran **HTML** d'une page (vidéo, `requestFullscreen()`) ; ne quitte jamais le plein écran macOS |
 | `Cmd+Q` | quitte (fermeture ordonnée) |
-| `Cmd+W` | ferme l'**onglet actif**, comme la croix de l'onglet ; sur le dernier onglet, il en ouvre un vierge à la place. Il ne ferme jamais la fenêtre et ne quitte pas l'application (le bouton rouge de la fenêtre et `Cmd+Q` quittent). Marche quelle que soit la vue qui a le clavier (page ou barre d'outils) ; l'entrée « Close Tab » du menu Fichier fait la même chose |
+| `Cmd+W` | ferme l'**onglet actif**, comme la croix de l'onglet ; sur le dernier onglet, il en ouvre un nouveau (page d'accueil) à la place. Il ne ferme jamais la fenêtre et ne quitte pas l'application (le bouton rouge de la fenêtre et `Cmd+Q` quittent). Marche quelle que soit la vue qui a le clavier (page ou barre d'outils) ; l'entrée « Close Tab » du menu Fichier fait la même chose |
 | `Cmd+H`, `Cmd+Option+H`, `Cmd+M` | masquer, masquer les autres, réduire |
 | `Cmd+C`, `Cmd+X`, `Cmd+V`, `Cmd+A`, `Cmd+Z`, `Cmd+Maj+Z` | menu Édition standard |
 
@@ -178,7 +192,7 @@ Ce que le navigateur ne fait pas, ou fait autrement :
 
 - **Pas d'historique** et **pas de gestionnaire de mots de passe** (ni remplissage automatique de comptes, ni synchronisation).
 - **Seul macOS Apple Silicon est construit et testé.** Aucun autre OS ni Intel.
-- **Interface en anglais** (barre d'outils, page de blocage, notifications) ; seul ce README est en français.
+- **Interface en anglais** (barre d'outils, page d'accueil, page de blocage, notifications) ; seul ce README est en français.
 - **Cookies non chiffrés par le trousseau** : l'application n'étant pas signée, elle démarre avec `--use-mock-keychain` pour éviter l'invite « Chromium Safe Storage ». Les cookies et les données du profil ne sont donc pas protégés par une clé du trousseau macOS.
 - **Fermer un onglet est forcé** : `close_browser(1)` ne déclenche pas `beforeunload`. Une page ne peut donc pas vous demander « Quitter le site ? » avant la fermeture de son onglet.
 - **Pas de mise à jour de composants ni de réseau d'arrière-plan** : `--disable-component-update` et `--disable-background-networking` sont actifs. Conséquence : la liste de révocation CRLSet, les journaux Certificate Transparency et le magasin de racines restent **figés** à la version livrée avec CEF. Il faut donc **mettre à jour régulièrement la version épinglée de CEF** (`cef = "=158.1.1"` dans `crates/chipper-app/Cargo.toml`). Mini-liste pour monter de version :
@@ -202,4 +216,4 @@ Ce que le navigateur ne fait pas, ou fait autrement :
 
 ## Licence et polices
 
-L'interface embarque Instrument Sans et DM Mono (SIL Open Font License 1.1, voir `crates/chipper-app/ui/fonts/LICENSES.md`). Les listes EasyList et EasyPrivacy sont téléchargées depuis easylist.to selon leurs propres licences.
+L'interface n'utilise qu'une police, **Nunito** (variable, graisses 200 à 1000), embarquée dans l'application et servie localement : aucune requête externe. Elle est sous SIL Open Font License 1.1 (texte, source et empreinte SHA-256 dans `crates/chipper-app/ui/fonts/LICENSES.md`). Les graisses sont une échelle de jetons CSS (`--w-regular` 400 pour tout le texte, `--w-medium` 500 pour l'onglet actif et les petites pastilles, `--w-semibold` 600 pour les boutons et les titres de section, `--w-bold` 700 pour les titres de page). La notice native « Press Esc to exit full screen » est dessinée par un libellé natif et garde la police système. Les listes EasyList et EasyPrivacy sont téléchargées depuis easylist.to selon leurs propres licences.

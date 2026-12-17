@@ -9,10 +9,10 @@
 use super::task6::{activate_app, click, devtools, shot};
 use super::{at, check, find, js_in_tab, js_in_toolbar, last_toolbar_title, log, rec, report};
 use super::{set_var, var, var_u32};
-use crate::blocklist_auth::{BLOCKLIST_URL, auth};
 use crate::blocklist_service::service;
 use crate::bookmarks_menu::Line;
 use crate::bridge::{Op, Sender};
+use crate::internal_pages::{BLOCKLIST_URL, auth};
 use crate::tabs::TabManager;
 use crate::window;
 use cef::*;
@@ -189,7 +189,7 @@ fn close_menu_soon() {
 
 /// Clicks the toolbar's bookmarks button; the menu it opens is captured as `name` (if
 /// not empty) and closed.
-fn open_menu(t: &TabManager, name: &str) {
+pub(super) fn open_menu(t: &TabManager, name: &str) {
     MENU.with(|m| *m.borrow_mut() = Some((name.to_string(), t.window().clone())));
     js_in_toolbar("document.getElementById('bookmarks').click()");
 }
@@ -200,7 +200,7 @@ fn registered() -> usize {
     rec7(|r| r.registered.len()).unwrap_or(0)
 }
 
-fn refused() -> Vec<(String, String)> {
+pub(super) fn refused() -> Vec<(String, String)> {
     rec7(|r| r.refused.clone()).unwrap_or_default()
 }
 
@@ -209,18 +209,18 @@ fn menus() -> Vec<Vec<Line>> {
 }
 
 /// The registered blocklist tab, if it still exists.
-fn bl_id(t: &TabManager) -> u32 {
+pub(super) fn bl_id(t: &TabManager) -> u32 {
     auth(|a| a.blocklist_tab())
         .and_then(|b| t.id_for_browser(b))
         .unwrap_or(0)
 }
 
-fn js_str(s: &str) -> String {
+pub(super) fn js_str(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_default()
 }
 
 /// `TAG:<json>` from a tab's title.
-fn page(t: &TabManager, id: u32, tag: &str) -> Value {
+pub(super) fn page(t: &TabManager, id: u32, tag: &str) -> Value {
     find(t, id)["title"]
         .as_str()
         .and_then(|s| s.strip_prefix(&format!("{tag}:")))
@@ -230,7 +230,7 @@ fn page(t: &TabManager, id: u32, tag: &str) -> Value {
 
 /// Sends `request` (JSON) through the page's own `cefQuery`; the result lands in the
 /// title as `TAG:{"ok":...}`, `TAG:{"err":...}` or `TAG:{"nobridge":true}`.
-fn query(t: &TabManager, id: u32, tag: &str, request: &str) {
+pub(super) fn query(t: &TabManager, id: u32, tag: &str, request: &str) {
     js_in_tab(
         t,
         id,
@@ -320,13 +320,13 @@ fn profile_file(name: &str) -> String {
         .unwrap_or_default()
 }
 
-fn bridge_sender_of(t: &TabManager, id: u32) -> Option<Sender> {
+pub(super) fn bridge_sender_of(t: &TabManager, id: u32) -> Option<Sender> {
     let b = t.browser(id)?;
     let f = b.main_frame()?;
     crate::client::bridge_sender(Some(&b), Some(&f))
 }
 
-fn tab_count(t: &TabManager) -> usize {
+pub(super) fn tab_count(t: &TabManager) -> usize {
     t.snapshot().len()
 }
 

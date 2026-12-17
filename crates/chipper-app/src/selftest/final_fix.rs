@@ -371,9 +371,9 @@ pub fn start(base: &str) {
         s.then(1500, |t| {
             let now = t.snapshot();
             check(
-                "b_cmd_w_on_the_last_tab_opens_a_blank_tab_and_keeps_the_app",
+                "b_cmd_w_on_the_last_tab_opens_a_home_tab_and_keeps_the_app",
                 now.len() == 1
-                    && now[0].url == "about:blank"
+                    && now[0].url == crate::internal_pages::HOME_URL
                     && now[0].active
                     && now[0].id > var_u32("b_max")
                     && window::windows_created() == 1

@@ -434,9 +434,15 @@ pub fn start(base: &str) {
         shots(&mut s, &base, dark);
     }
 
-    s.then(1000, |_| {
-        report();
-        window::request_quit();
+    let base_home = base.clone();
+    s.then(1000, move |_| {
+        if std::env::var("CHIPPER_SELFTEST_ONLY").as_deref() == Ok("titlebar") {
+            report();
+            window::request_quit();
+        } else {
+            // The home-page part runs last and ends the run.
+            super::home::start(&base_home);
+        }
     });
 }
 
