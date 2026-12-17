@@ -293,26 +293,39 @@ fn data_dir() -> Option<PathBuf> {
     let dir = PathBuf::from(home)
         .join("Library/Application Support")
         .join(APP_NAME);
-    migrate_from_former_name(&dir);
-    Some(dir)
+    Some(resolve_former_name(dir))
 }
 
 /// One-time move of `.../Shiper Browser/` (the product's former name) to `dir`, so the
-/// blocklist, bookmarks and caches carry over. Never deletes; if both exist, both stay.
-fn migrate_from_former_name(dir: &std::path::Path) {
-    use chipper_core::migrate::{Outcome, migrate_legacy_dir};
-    match migrate_legacy_dir(dir) {
-        Ok(Outcome::NothingToDo) => {}
-        Ok(Outcome::Moved) => eprintln!(
+/// blocklist, bookmarks and caches carry over. Returns the directory to use: `dir`, or, if
+/// the move failed, the former directory itself (never an empty new one that would hide the
+/// user's blocklist; the next launch retries). Never deletes; if both hold data, both stay.
+fn resolve_former_name(dir: PathBuf) -> PathBuf {
+    use chipper_core::migrate::{Resolution, resolve_data_dir};
+    let r = resolve_data_dir(&dir);
+    match &r.outcome {
+        Resolution::New => {}
+        Resolution::Moved => eprintln!(
             "{APP_NAME}: moved the data of the former \"Shiper Browser\" to {}",
-            dir.display()
+            r.dir.display()
         ),
-        Ok(Outcome::BothExist) => eprintln!(
+        Resolution::BothExist => eprintln!(
             "{APP_NAME}: both \"Shiper Browser\" and \"{APP_NAME}\" data directories exist; \
              using the latter, the former is left untouched"
         ),
-        Err(e) => eprintln!("{APP_NAME}: could not move the former data directory: {e}"),
+        Resolution::UsingLegacy(e) => {
+            eprintln!(
+                "{APP_NAME}: could not move the former data directory ({e}); using {} as is, \
+                 will retry at the next launch",
+                r.dir.display()
+            );
+            let _ = crate::tabs::DATA_DIR_WARNING.set(format!(
+                "Your data could not be moved to the new folder ({e}); using the old \
+                 \"Shiper Browser\" folder for now."
+            ));
+        }
     }
+    r.dir
 }
 
 /// Entry point of the `chipper` binary. Returns the process exit code.

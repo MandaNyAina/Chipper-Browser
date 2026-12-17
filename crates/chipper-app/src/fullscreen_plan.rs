@@ -154,6 +154,8 @@ pub enum KeyAction {
     ToggleOsFullscreen,
     /// Cmd+W: close the active tab (never the window; the last tab becomes a blank one).
     CloseTab,
+    /// Cmd+T: a new tab on the home page, like the toolbar's "+".
+    NewTab,
 }
 
 /// Key event kinds, mirroring `cef_key_event_type_t` (checked by a test in
@@ -182,6 +184,7 @@ pub mod vk {
     pub const F: i32 = 0x46;
     pub const F11: i32 = 0x7A;
     pub const W: i32 = 0x57;
+    pub const T: i32 = 0x54;
 }
 
 /// Maps a key event to a shortcut. Only key-down events act (`RawKeyDown`,
@@ -190,7 +193,7 @@ pub mod vk {
 ///   `page_in_html_fullscreen` (otherwise the page gets it; Escape never leaves OS
 ///   fullscreen).
 /// - F11 without Ctrl/Alt/Cmd/Shift, or exactly Ctrl+Cmd+F → [`KeyAction::ToggleOsFullscreen`].
-/// - Exactly Cmd+W → [`KeyAction::CloseTab`].
+/// - Exactly Cmd+W → [`KeyAction::CloseTab`]; exactly Cmd+T → [`KeyAction::NewTab`].
 pub fn key_action(
     kind: KeyKind,
     code: i32,
@@ -207,6 +210,7 @@ pub fn key_action(
         vk::F11 if mods == 0 => Some(KeyAction::ToggleOsFullscreen),
         vk::F if mods == flags::CONTROL | flags::COMMAND => Some(KeyAction::ToggleOsFullscreen),
         vk::W if mods == flags::COMMAND => Some(KeyAction::CloseTab),
+        vk::T if mods == flags::COMMAND => Some(KeyAction::NewTab),
         _ => None,
     }
 }
@@ -537,5 +541,23 @@ mod tests {
         );
         assert_eq!(key_action(KeyUp, vk::W, COMMAND, false), None);
         assert_eq!(key_action(Char, vk::W, COMMAND, false), None);
+    }
+
+    #[test]
+    fn cmd_t_opens_a_tab_only_as_exactly_cmd_t() {
+        use KeyAction::*;
+        use KeyKind::*;
+        use flags::*;
+        assert_eq!(key_action(RawKeyDown, vk::T, COMMAND, false), Some(NewTab));
+        assert_eq!(key_action(KeyDown, vk::T, COMMAND, true), Some(NewTab));
+        assert_eq!(key_action(RawKeyDown, vk::T, 0, false), None);
+        assert_eq!(key_action(RawKeyDown, vk::T, CONTROL, false), None);
+        assert_eq!(key_action(RawKeyDown, vk::T, COMMAND | SHIFT, false), None);
+        assert_eq!(key_action(RawKeyDown, vk::T, COMMAND | ALT, false), None);
+        assert_eq!(
+            key_action(RawKeyDown, vk::T, COMMAND | IS_REPEAT, false),
+            None
+        );
+        assert_eq!(key_action(KeyUp, vk::T, COMMAND, false), None);
     }
 }

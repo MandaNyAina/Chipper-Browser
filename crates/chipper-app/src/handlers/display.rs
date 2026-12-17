@@ -9,6 +9,7 @@
 //!   (Alloy does not do it by itself); F11 and Ctrl+Cmd+F toggle the user's OS
 //!   fullscreen whichever view has the keyboard focus. `Window::set_accelerator` cannot
 //!   express Cmd, so both keys are handled here, before the page sees them.
+//! - Cmd+T (same handler): a new home tab, like the toolbar's "+".
 //! - Cmd+W (both kinds, same handler): closes the active tab (`window::close_active_tab`),
 //!   never the window.
 //! - [`on_render_process_terminated`] (tab `RequestHandler`): a crashed renderer no longer
@@ -110,6 +111,12 @@ wrap_keyboard_handler! {
                     // Whichever view has the focus; the menu item "Close Tab" (same key)
                     // never sees the event, and never performs `performClose:`.
                     crate::window::close_active_tab();
+                    1
+                }
+                Some(KeyAction::NewTab) => {
+                    tabs_task(|t| {
+                        t.new_home_tab();
+                    });
                     1
                 }
                 None => 0,
