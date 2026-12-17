@@ -67,6 +67,7 @@ pub fn start(base: &str) {
     popups(&mut s, &base);
     tab_strip(&mut s, &base);
     filter_lists(&mut s, &base);
+    privacy(&mut s, &base);
     s.then(800, |_| {
         report();
         window::request_quit();
@@ -656,4 +657,90 @@ fn filter_lists(s: &mut Seq, base: &str) {
             shot(t, &format!("{th}-blocklist-lists"));
         });
     }
+}
+
+// ------------------------------------------------------------------ 4. privacy
+
+/// What the page `priv.html` found out, from the tab's title (`PRIV:<json>`).
+fn priv_result(t: &TabManager) -> Value {
+    find(t, var_u32("priv_tab"))["title"]
+        .as_str()
+        .and_then(|x| x.strip_prefix("PRIV:"))
+        .and_then(|x| serde_json::from_str(x).ok())
+        .unwrap_or(Value::Null)
+}
+
+fn privacy(s: &mut Seq, base: &str) {
+    let b = base.to_string();
+    s.then(300, move |t| {
+        let id = t.new_tab(&format!("{b}/priv.html"));
+        set_var("priv_tab", json!(id));
+    });
+    s.then(5000, |t| {
+        let r = priv_result(t);
+        // No camera or microphone was ever granted: enumerateDevices must not name or
+        // identify a single device.
+        let devices = r["devices"].as_array().cloned().unwrap_or_default();
+        let labels_empty = devices.iter().all(|d| d["label"] == "");
+        let ids_empty = devices.iter().all(|d| d["id"] == "" && d["group"] == "");
+        // Chromium lists at most one entry per kind before a grant, not every device.
+        let mut per_kind = std::collections::BTreeMap::new();
+        for d in &devices {
+            *per_kind.entry(d["kind"].as_str().unwrap_or("?")).or_insert(0) += 1;
+        }
+        let frame = r["frameDevices"].as_array().cloned();
+        let frame_blank = frame.as_ref().is_some_and(|f| {
+            f.iter()
+                .all(|d| d["label"] == "" && d["id"] == "" && d["group"] == "")
+        });
+        check(
+            "privacy_enumerate_devices_reveals_no_label_id_or_device_list_without_a_grant",
+            r["secure"] == true
+                && frame_blank
+                && r["devicesError"].is_null()
+                && labels_empty
+                && ids_empty
+                && per_kind.values().all(|n| *n <= 1),
+            json!({"devices": devices, "perKind": per_kind, "secure": r["secure"], "err": r["devicesError"], "frame": frame}),
+        );
+        // Languages come from the macOS preferred list (or en-US), in the header and in JS.
+        let expected = chipper_core::languages::accept_language_list(&crate::mac::preferred_languages());
+        let expected = std::env::var("CHIPPER_LANGUAGES")
+            .map(|v| {
+                chipper_core::languages::accept_language_list(
+                    &v.split(',').map(str::to_string).collect::<Vec<_>>(),
+                )
+            })
+            .unwrap_or(expected);
+        let js: Vec<String> = r["languages"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        let header = r["acceptLanguage"].as_str().unwrap_or("");
+        let header_tags: Vec<&str> = header
+            .split(',')
+            .map(|x| x.split(';').next().unwrap_or("").trim())
+            .collect();
+        let want: Vec<&str> = expected.split(',').collect();
+        check(
+            "privacy_accept_language_and_navigator_languages_follow_the_macos_list",
+            js == want && header_tags == want && r["language"] == want[0],
+            json!({"expected": expected, "navigator.languages": js, "Accept-Language": header}),
+        );
+        // The UA stays honest: Chromium's own, matching the embedded version, no
+        // "Google Chrome" brand, and no spoofed hardware.
+        let ua = r["userAgent"].as_str().unwrap_or("");
+        let brands = r["brands"].as_array().cloned().unwrap_or_default();
+        let major = cef::sys::CHROME_VERSION_MAJOR;
+        check(
+            "privacy_user_agent_is_honest_and_matches_the_embedded_chromium",
+            ua == r["navUA"].as_str().unwrap_or("-")
+                && ua.contains(&format!("Chrome/{major}."))
+                && ua.contains("Macintosh")
+                && !brands.iter().any(|b| b.as_str().is_some_and(|x| x.starts_with("Google Chrome")))
+                && brands.iter().any(|b| b.as_str().is_some_and(|x| x.starts_with(&format!("Chromium/{major}")))),
+            json!({"ua": ua, "brands": brands, "major": major}),
+        );
+        t.close(var_u32("priv_tab"));
+    });
 }

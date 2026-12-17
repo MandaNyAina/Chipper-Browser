@@ -69,6 +69,18 @@ wrap_browser_process_handler! {
     }
 }
 
+/// The `accept_language_list` for this run: the macOS preferred languages, normalised, with an
+/// en-US fallback. Debug builds honour `CHIPPER_LANGUAGES` (comma-separated tags) so a bench
+/// can pin it.
+fn content_languages() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(v) = std::env::var("CHIPPER_LANGUAGES") {
+        let tags: Vec<String> = v.split(',').map(str::to_string).collect();
+        return chipper_core::languages::accept_language_list(&tags);
+    }
+    chipper_core::languages::accept_language_list(&crate::mac::preferred_languages())
+}
+
 /// Listener of `BlocklistService::on_change` (UI thread: edits come from the bridge):
 /// re-applies the PAC and closes tabs that now show a listed URL.
 fn on_blocklist_changed(patterns: &[String]) {
@@ -388,6 +400,9 @@ pub fn run_main() -> i32 {
         root_cache_path: CefString::from(root.as_str()),
         cache_path: CefString::from(cache.as_str()),
         log_severity: LogSeverity::ERROR,
+        // `Accept-Language` and `navigator.languages`: the macOS preferred languages, or
+        // en-US when there are none (chipper_core::languages).
+        accept_language_list: CefString::from(content_languages().as_str()),
         ..Default::default()
     };
     crate::selftest_hook!(init());

@@ -1,0 +1,27 @@
+<!DOCTYPE html><html><head><title>priv</title></head><body>
+<script>
+// Everything a page can learn about devices and languages, into the title as PRIV:<json>.
+(async () => {
+  const out = { secure: window.isSecureContext, languages: navigator.languages, language: navigator.language };
+  try {
+    const d = await navigator.mediaDevices.enumerateDevices();
+    out.devices = d.map(x => ({ kind: x.kind, label: x.label, id: x.deviceId, group: x.groupId }));
+  } catch (e) { out.devicesError = String(e); }
+  try {
+    const r = await (await fetch('/echo-lang')).json();
+    out.acceptLanguage = r.acceptLanguage; out.userAgent = r.userAgent;
+  } catch (e) { out.fetchError = String(e); }
+  out.navUA = navigator.userAgent;
+  out.brands = (navigator.userAgentData && navigator.userAgentData.brands || []).map(b => b.brand + '/' + b.version);
+  out.hc = navigator.hardwareConcurrency; out.mem = navigator.deviceMemory;
+  // A cross-origin iframe (localhost is a secure context too) asks as well (the shim runs in every frame).
+  out.frameDevices = await new Promise(res => {
+    addEventListener('message', e => res(e.data && e.data.frameDevices));
+    const f = document.createElement('iframe');
+    f.src = 'http://localhost:' + location.port + '/priv-frame.html';
+    document.body.append(f);
+    setTimeout(() => res(null), 3000);
+  });
+  document.title = 'PRIV:' + JSON.stringify(out);
+})();
+</script></body></html>

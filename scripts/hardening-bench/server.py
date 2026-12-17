@@ -54,6 +54,9 @@ class H(BaseHTTPRequestHandler):
             if p.startswith(os.path.join(os.path.dirname(os.path.abspath(__file__)), "lists")) and os.path.isfile(p):
                 return self.send(200, open(p, "rb").read(), "text/plain; charset=utf-8")
             return self.send(404, b"not found")
+        if u.path == "/echo-lang":
+            return self.send(200, json.dumps({"acceptLanguage": self.headers.get("Accept-Language", ""),
+                                              "userAgent": self.headers.get("User-Agent", "")}).encode(), "application/json")
         if u.path == "/redir":
             to = parse_qs(u.query).get("to", [""])[0]
             return self.send(302, b"", extra={"Location": to})

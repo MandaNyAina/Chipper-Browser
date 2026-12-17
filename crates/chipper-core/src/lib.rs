@@ -9,6 +9,7 @@ pub mod fsutil;
 pub mod fullscreen;
 pub mod fullscreen_notice;
 pub mod home;
+pub mod languages;
 pub mod migrate;
 pub mod pac;
 pub mod permissions;

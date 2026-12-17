@@ -16,6 +16,9 @@ use cef::wrapper::message_router::{
 use cef::*;
 use std::sync::Arc;
 
+/// Hides device names and ids from `enumerateDevices()` (see the file's header).
+const MEDIA_DEVICES_SHIM: &str = include_str!("media_devices_shim.js");
+
 pub fn new_helper_app() -> App {
     HelperApp::new(RendererSideRouter::new(MessageRouterConfig::default()))
 }
@@ -46,6 +49,18 @@ wrap_render_process_handler! {
     impl RenderProcessHandler {
         fn on_context_created(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, context: Option<&mut V8Context>) {
             let Some(frame) = frame else { return };
+            // Every frame of every page, before its own scripts.
+            if let Some(ctx) = context.as_deref() {
+                let code = CefString::from(MEDIA_DEVICES_SHIM);
+                let url = CefString::from("chipper://shim/media-devices.js");
+                let mut ret = None;
+                let mut exc = None;
+                let ok = ctx.eval(Some(&code), Some(&url), 1, Some(&mut ret), Some(&mut exc));
+                if ok != 1 {
+                    let msg = exc.map(|e| CefString::from(&e.message()).to_string());
+                    eprintln!("Chipper Browser: media-devices shim failed: {msg:?}");
+                }
+            }
             if !is_ui_main_frame(frame) {
                 return; // web pages and sub-frames: no cefQuery at all
             }

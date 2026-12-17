@@ -19,7 +19,8 @@ use objc2_app_kit::{
     NSWindowTitleVisibility,
 };
 use objc2_foundation::{
-    NSBundle, NSObjectNSThreadPerformAdditions, NSPoint, NSRect, NSSize, NSString, ns_string,
+    NSBundle, NSLocale, NSObjectNSThreadPerformAdditions, NSPoint, NSRect, NSSize, NSString,
+    ns_string,
 };
 use std::{cell::Cell, ptr};
 
@@ -529,4 +530,13 @@ pub fn title_bar_state(win: &NSWindow) -> (bool, bool, bool) {
         win.titlebarAppearsTransparent(),
         win.titleVisibility() == NSWindowTitleVisibility::Hidden,
     )
+}
+
+/// The user's preferred languages from System Settings (`NSLocale.preferredLanguages`,
+/// best first), e.g. `["en-MG", "fr-MG"]`. Empty if macOS reports none.
+pub fn preferred_languages() -> Vec<String> {
+    NSLocale::preferredLanguages()
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
 }
