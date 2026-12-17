@@ -356,19 +356,23 @@ fn popups(s: &mut Seq, base: &str) {
     s.then(400, |t| super::task6::ns_key(t, 0, "a", "a", 0));
     s.then(1500, |t| {
         let v = verdicts("key=");
+        // The page counts the key presses it really received (title KEYS:<n>). A run in
+        // which none arrived (Chipper not frontmost) tested nothing: it FAILS, it does not
+        // pass.
+        let keys_seen: usize = find(t, var_u32("keys"))["title"]
+            .as_str()
+            .and_then(|x| x.strip_prefix("KEYS:"))
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(0);
         check(
             "real_key_presses_each_open_one_tab_though_the_handler_opens_twice",
-            // Real key events reach the page only while Chipper is the frontmost application
-            // (the known flake of the key-driven checks): with no key delivered at all
-            // (no verdict) there is nothing to judge, and the detail says so.
-            v.is_empty()
-                // Every delivered key press: exactly one Allow and one DenyOneAtATime.
-                || (v.len().is_multiple_of(2)
-                    && count(&v, "Allow") == v.len() / 2
-                    && count(&v, "DenyOneAtATime") == v.len() / 2
-                    && tab_count(t) == var_u32("keys_tabs") as usize + count(&v, "Allow")),
-            json!({"tabs": tab_count(t), "before": var("keys_tabs"), "verdicts": v,
-                   "skipped_no_key_reached_the_page": v.is_empty()}),
+            keys_seen >= 1
+                && v.len() == 2 * keys_seen
+                && count(&v, "Allow") == keys_seen
+                && count(&v, "DenyOneAtATime") == keys_seen
+                && tab_count(t) == var_u32("keys_tabs") as usize + keys_seen,
+            json!({"keys_seen_by_the_page": keys_seen, "tabs": tab_count(t),
+                   "before": var("keys_tabs"), "verdicts": v}),
         );
         for _ in 0..2 {
             if let Some(p) = tab_with(t, "key=") {

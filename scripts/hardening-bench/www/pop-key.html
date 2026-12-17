@@ -3,6 +3,7 @@
 <script>const P=location.port; let k=0;
 document.addEventListener('keydown', () => {
   const n = k++;
+  document.title = 'KEYS:' + k;  // how many key presses the page saw
   window.open('http://ok.test.example:' + P + '/target.html?key=' + n);
   window.open('http://ok.test.example:' + P + '/target.html?key=' + n + 'b');
 });</script></body></html>

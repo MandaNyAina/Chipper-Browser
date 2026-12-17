@@ -260,6 +260,98 @@ fn at(ms: i64, f: impl FnOnce(&mut TabManager) + 'static) {
 
 // ------------------------------------------------------------------ scenario
 
+/// Section 4b of the main scenario (also `CHIPPER_SELFTEST_ONLY=poploop`): `o` shifts every
+/// step in time.
+fn popup_abuse(base: &str, o: i64) {
+    let base = base.to_string();
+    // 4b. Popup abuse: a page calling window.open in a loop without a gesture opens
+    // nothing (one notice); 7 separate user clicks within a few ms each open their own tab
+    // (one popup per input event, see handlers::popup_policy; a script burst after ONE
+    // click is checked in selftest/hardening.rs).
+    let b4 = base.clone();
+    at(27000 + o, move |t| {
+        set_var("count_before_loop", json!(t.snapshot().len()));
+        let l = t.new_tab(&format!("{b4}/popup-loop.html"));
+        set_var("l", json!(l));
+    });
+    js_at(
+        29500 + o,
+        "document.title='NOTICE:'+document.getElementById('notice').textContent",
+    );
+    at(30000 + o, |t| {
+        let l = var_u32("l");
+        let src = t.browser(l).map(|b| b.identifier()).unwrap_or(-2);
+        set_var("l_bid", json!(src));
+        let tabs = t.snapshot();
+        let before = var_u32("count_before_loop") as usize;
+        let no_gesture =
+            rec(|r| r.popups.iter().filter(|p| p.0 == src && !p.1).count()).unwrap_or(0);
+        // The page sets its title to LOOP:<attempts>:<times window.open returned null>.
+        let page = find(t, l);
+        let counts: Vec<u64> = page["title"]
+            .as_str()
+            .and_then(|x| x.strip_prefix("LOOP:"))
+            .map(|x| x.split(':').filter_map(|n| n.parse().ok()).collect())
+            .unwrap_or_default();
+        let attempted = counts.first().copied().unwrap_or(0);
+        let all_null = counts.len() == 2 && counts[0] == counts[1];
+        let notice = last_toolbar_title("NOTICE:");
+        // No-gesture opens are either stopped by Chromium's popup blocker before
+        // on_before_popup (no notice then), or denied by our policy (a notice is due).
+        let notice_ok = no_gesture == 0
+            || notice.as_deref() == Some("NOTICE:Pop-up blocked (it was not opened by a click).");
+        check(
+            "popup_loop_without_gesture_opens_nothing",
+            tabs.len() == before + 1 && attempted > 50 && all_null && notice_ok,
+            json!({
+                "tabs": tabs.len(), "expected": before + 1, "page_title": page["title"],
+                "attempts": attempted, "all_returned_null": all_null,
+                "reached_on_before_popup": no_gesture, "notice": notice,
+            }),
+        );
+        set_var("count_before_clicks", json!(tabs.len()));
+    });
+    // 7 separate user clicks, 400 ms apart: each window.open is processed (and counted
+    // against its own input event) before the next click.
+    for k in 0..7 {
+        at(30500 + k * 400 + o, move |t| {
+            if let Some(host) = t.browser(var_u32("l")).and_then(|x| x.host()) {
+                let e = MouseEvent {
+                    x: 200,
+                    y: 200,
+                    modifiers: 0,
+                };
+                host.send_mouse_move_event(Some(&e), 0);
+                crate::input::note(); // a synthetic click counts as a user input event
+                host.send_mouse_click_event(Some(&e), MouseButtonType::LEFT, 0, 1);
+                host.send_mouse_click_event(Some(&e), MouseButtonType::LEFT, 1, 1);
+            }
+        });
+    }
+    at(34000 + o, |t| {
+        let src = var("l_bid").as_i64().unwrap_or(-2) as i32;
+        let tabs = t.snapshot();
+        let before = var_u32("count_before_clicks") as usize;
+        let burst = tabs.iter().filter(|x| x.url.contains("burst=")).count();
+        let verdicts: Vec<String> = rec(|r| {
+            r.popups
+                .iter()
+                .filter(|p| p.0 == src && p.1)
+                .map(|p| p.3.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+        check(
+            "separate_user_clicks_each_open_a_tab",
+            burst == 7
+                && tabs.len() == before + 7
+                && verdicts.len() == 7
+                && verdicts.iter().all(|v| v == "Allow"),
+            json!({"burst_tabs": burst, "tabs": tabs.len(), "before": before, "gesture_verdicts": verdicts}),
+        );
+    });
+}
+
 pub fn start() {
     let Some(base) = base() else { return };
     let base = base.to_string();
@@ -289,6 +381,14 @@ pub fn start() {
     }
     if std::env::var("CHIPPER_SELFTEST_ONLY").as_deref() == Ok("task6") {
         later(3000, move || task6::start(&base));
+        return;
+    }
+    if std::env::var("CHIPPER_SELFTEST_ONLY").as_deref() == Ok("poploop") {
+        popup_abuse(&base, -25000);
+        later(12000, || {
+            report();
+            window::request_quit();
+        });
         return;
     }
     log("scenario start");
@@ -522,89 +622,7 @@ pub fn start() {
         );
     });
 
-    // 4b. Popup abuse: a page calling window.open in a loop without a gesture opens
-    // nothing (one notice); 7 separate user clicks within a few ms each open their own tab
-    // (one popup per input event, see handlers::popup_policy; a script burst after ONE
-    // click is checked in selftest/hardening.rs).
-    let b4 = base.clone();
-    at(27000, move |t| {
-        set_var("count_before_loop", json!(t.snapshot().len()));
-        let l = t.new_tab(&format!("{b4}/popup-loop.html"));
-        set_var("l", json!(l));
-    });
-    js_at(
-        29500,
-        "document.title='NOTICE:'+document.getElementById('notice').textContent",
-    );
-    at(30000, |t| {
-        let l = var_u32("l");
-        let src = t.browser(l).map(|b| b.identifier()).unwrap_or(-2);
-        set_var("l_bid", json!(src));
-        let tabs = t.snapshot();
-        let before = var_u32("count_before_loop") as usize;
-        let no_gesture =
-            rec(|r| r.popups.iter().filter(|p| p.0 == src && !p.1).count()).unwrap_or(0);
-        // The page sets its title to LOOP:<attempts>:<times window.open returned null>.
-        let page = find(t, l);
-        let counts: Vec<u64> = page["title"]
-            .as_str()
-            .and_then(|x| x.strip_prefix("LOOP:"))
-            .map(|x| x.split(':').filter_map(|n| n.parse().ok()).collect())
-            .unwrap_or_default();
-        let attempted = counts.first().copied().unwrap_or(0);
-        let all_null = counts.len() == 2 && counts[0] == counts[1];
-        let notice = last_toolbar_title("NOTICE:");
-        // No-gesture opens are either stopped by Chromium's popup blocker before
-        // on_before_popup (no notice then), or denied by our policy (a notice is due).
-        let notice_ok = no_gesture == 0
-            || notice.as_deref() == Some("NOTICE:Pop-up blocked (it was not opened by a click).");
-        check(
-            "popup_loop_without_gesture_opens_nothing",
-            tabs.len() == before + 1 && attempted > 50 && all_null && notice_ok,
-            json!({
-                "tabs": tabs.len(), "expected": before + 1, "page_title": page["title"],
-                "attempts": attempted, "all_returned_null": all_null,
-                "reached_on_before_popup": no_gesture, "notice": notice,
-            }),
-        );
-        set_var("count_before_clicks", json!(tabs.len()));
-        // 7 separate clicks back to back, each one user gesture opening one popup.
-        if let Some(host) = t.browser(l).and_then(|x| x.host()) {
-            let e = MouseEvent {
-                x: 200,
-                y: 200,
-                modifiers: 0,
-            };
-            host.send_mouse_move_event(Some(&e), 0);
-            for _ in 0..7 {
-                crate::input::note(); // each is a separate user click
-                host.send_mouse_click_event(Some(&e), MouseButtonType::LEFT, 0, 1);
-                host.send_mouse_click_event(Some(&e), MouseButtonType::LEFT, 1, 1);
-            }
-        }
-    });
-    at(34000, |t| {
-        let src = var("l_bid").as_i64().unwrap_or(-2) as i32;
-        let tabs = t.snapshot();
-        let before = var_u32("count_before_clicks") as usize;
-        let burst = tabs.iter().filter(|x| x.url.contains("burst=")).count();
-        let verdicts: Vec<String> = rec(|r| {
-            r.popups
-                .iter()
-                .filter(|p| p.0 == src && p.1)
-                .map(|p| p.3.clone())
-                .collect()
-        })
-        .unwrap_or_default();
-        check(
-            "separate_user_clicks_each_open_a_tab",
-            burst == 7
-                && tabs.len() == before + 7
-                && verdicts.len() == 7
-                && verdicts.iter().all(|v| v == "Allow"),
-            json!({"burst_tabs": burst, "tabs": tabs.len(), "before": before, "gesture_verdicts": verdicts}),
-        );
-    });
+    popup_abuse(&base, 0);
 
     // 5. Focus trap (spike report section 2): open two tabs back to back, so the hidden
     // one finishes loading after the active one was shown; the active page must keep
