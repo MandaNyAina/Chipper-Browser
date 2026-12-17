@@ -15,7 +15,7 @@ use crate::bridge::{self, TabId};
 use crate::fullscreen_plan::{Bounds, Controller, Step};
 use crate::handlers::request::{NavDecision, navigation_decision};
 use crate::internal_pages::{
-    BLOCKLIST_URL, HOME_URL, Page, auth, history_target, is_blocklist_url, now_ms,
+    BLOCKLIST_URL, HOME_URL, Page, auth, history_internal_targets, is_blocklist_url, now_ms,
 };
 use crate::tabstate::{TabList, refuse_tab_without_context};
 use crate::window::{APP_NAME, ShellBrowserViewDelegate};
@@ -62,6 +62,8 @@ pub struct TabManager {
     /// A tab opened for the blocklist page whose browser did not exist yet: registered
     /// and loaded once its first page (about:blank) finished loading.
     pending_blocklist: Option<TabId>,
+    /// A tab asked to load the home page before its browser existed.
+    pending_home: Option<TabId>,
     /// Traffic-light state (hidden in page fullscreen) and the measured tab-strip inset.
     lights: crate::chrome_layout::Lights,
     lights_inset: i32,
@@ -105,6 +107,10 @@ fn browser_id(view: &BrowserView) -> Option<i32> {
     view.browser().map(|b| b.identifier())
 }
 
+/// Set at startup when the data of the former "Shiper Browser" could not be moved and its
+/// directory is used as is for this run (shown in the toolbar on every launch of it).
+pub static DATA_DIR_WARNING: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 impl TabManager {
     pub fn new(window: Window, content: Panel, toolbar: BrowserView, client: Client) -> Self {
         Self {
@@ -120,6 +126,7 @@ impl TabManager {
             fs_notice: Notice::new(),
             fs_overlay: Default::default(),
             pending_blocklist: None,
+            pending_home: None,
             lights: Default::default(),
             lights_inset: crate::chrome_layout::FALLBACK_INSET,
             title_bar_unified: false,
@@ -325,8 +332,12 @@ impl TabManager {
             b.main_frame()
                 .map(|f| CefString::from(&f.url()).to_string())
         } else {
+            // Back / Forward: Chromium skips entries a page added without a user gesture,
+            // so arm every internal page this browser has in that direction.
             let entries = history_entries(&b);
-            history_target(&entries, delta).map(String::from)
+            let targets = history_internal_targets(&entries, delta);
+            auth(|a| a.arm_history(bid, &targets, now_ms()));
+            return;
         };
         if let Some(target) = target {
             auth(|a| a.arm(bid, &target, now_ms()));
@@ -337,8 +348,11 @@ impl TabManager {
     /// the one-shot allowance.
     fn load_home(&mut self, id: TabId) {
         let Some(browser) = self.browser(id) else {
+            // The browser is created asynchronously: finish in on_main_frame_loaded.
+            self.pending_home = Some(id);
             return;
         };
+        self.pending_home = None;
         auth(|a| a.register(Page::Home, browser.identifier(), now_ms()));
         if let Some(t) = self.list.get_mut(id) {
             t.url = HOME_URL.to_string();
@@ -380,6 +394,9 @@ impl TabManager {
         let opener = self.untouched_popups.remove(&id).flatten();
         if self.pending_blocklist == Some(id) {
             self.pending_blocklist = None;
+        }
+        if self.pending_home == Some(id) {
+            self.pending_home = None;
         }
         self.fs_event(FsEvent::TabClosed(id));
         let view = entry.view;
@@ -695,6 +712,9 @@ impl TabManager {
         if self.pending_blocklist == Some(id) {
             self.load_blocklist(id);
         }
+        if self.pending_home == Some(id) {
+            self.load_home(id);
+        }
         let Some(active) = self.list.active_id() else {
             return;
         };
@@ -729,8 +749,18 @@ impl TabManager {
         let Some(id) = self.id_for_browser(browser_id) else {
             return;
         };
-        self.notice(&blocked_notice(&url, d));
+        // A refused navigation to an internal page this very tab is registered for can only be
+        // the page's own history.back() / a link (our toolbar's Back / Forward is armed and
+        // allowed): cancel it silently, a site's own "Back" button is not an error.
+        let silent = d == NavDecision::DenyInternal
+            && auth(|a| a.authorized_page(browser_id, true, &url)).is_some();
+        if !silent {
+            self.notice(&blocked_notice(&url, d));
+        }
         let untouched = self.untouched_popups.contains_key(&id);
+        // Known limit (latent, not seen in practice): a tab whose first load was refused has
+        // `loaded == false` and is closed here; if it was the only tab, `close` opens a new
+        // home tab, which would repeat should its first load be refused again too.
         if close_on_blocked_navigation(self.loaded.contains(&id), untouched) {
             self.close(id);
         } else {
@@ -930,6 +960,9 @@ impl TabManager {
         self.push_chrome();
         self.push_event(&bridge::bookmarks_changed_event(&self.bookmarks()));
         if let Some(w) = service().warning() {
+            self.notice(w);
+        }
+        if let Some(w) = DATA_DIR_WARNING.get() {
             self.notice(w);
         }
     }

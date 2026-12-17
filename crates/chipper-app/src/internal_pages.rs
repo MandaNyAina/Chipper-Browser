@@ -109,6 +109,30 @@ pub fn history_target(entries: &[(String, bool)], delta: i32) -> Option<&str> {
     entries.get(i).map(|e| e.0.as_str())
 }
 
+/// The URLs of the history entries on one side of the current one (`dir` < 0: before, > 0:
+/// after) that are internal pages, nearest first. Chromium's Back / Forward skips entries a
+/// page added without a user gesture, so the target is not always the neighbour.
+pub fn history_internal_targets(entries: &[(String, bool)], dir: i32) -> Vec<&str> {
+    let Some(cur) = entries.iter().position(|e| e.1) else {
+        return Vec::new();
+    };
+    let pick = |e: &&(String, bool)| Page::from_url(&e.0).is_some();
+    if dir < 0 {
+        entries[..cur]
+            .iter()
+            .rev()
+            .filter(pick)
+            .map(|e| e.0.as_str())
+            .collect()
+    } else {
+        entries[cur + 1..]
+            .iter()
+            .filter(pick)
+            .map(|e| e.0.as_str())
+            .collect()
+    }
+}
+
 /// Registration state (see the module doc).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct InternalPages {
@@ -116,8 +140,10 @@ pub struct InternalPages {
     registered: HashMap<i32, Vec<Page>>,
     /// The browser holding the blocklist page (at most one).
     blocklist_tab: Option<i32>,
-    /// Per browser: (page armed for, armed at ms).
-    armed: HashMap<i32, (Page, u64)>,
+    /// Per browser: (pages armed for, armed at ms). A reload or typed load arms one page; a
+    /// Back / Forward arms every registered page in that direction (Chromium may skip
+    /// entries, so the target is not always the neighbour).
+    armed: HashMap<i32, (Vec<Page>, u64)>,
     /// The page each browser's last main-frame navigation was the approved load of, while
     /// it has not moved elsewhere since.
     showing: HashMap<i32, Page>,
@@ -159,7 +185,7 @@ impl InternalPages {
         if !v.contains(&page) {
             v.push(page);
         }
-        self.armed.insert(browser_id, (page, now));
+        self.armed.insert(browser_id, (vec![page], now));
     }
 
     /// The browser holding the blocklist page.
@@ -183,15 +209,37 @@ impl InternalPages {
         if !self.is_registered(browser_id, page) {
             return false;
         }
-        self.armed.insert(browser_id, (page, now));
+        self.armed.insert(browser_id, (vec![page], now));
         true
     }
 
-    fn armed_page(&self, browser_id: i32, now: u64) -> Option<Page> {
+    /// Like [`arm`](Self::arm), for a toolbar Back / Forward: `candidates` are the URLs of
+    /// the history entries in that direction (see [`history_internal_targets`]). Arms the
+    /// registered internal pages among them, and only those; false (nothing armed) if there
+    /// is none. The next navigation is still allowed only to exactly one of these pages.
+    pub fn arm_history(&mut self, browser_id: i32, candidates: &[&str], now: u64) -> bool {
+        let mut pages: Vec<Page> = Vec::new();
+        for url in candidates {
+            if let Some(p) = Page::from_url(url)
+                && self.is_registered(browser_id, p)
+                && !pages.contains(&p)
+            {
+                pages.push(p);
+            }
+        }
+        if pages.is_empty() {
+            return false;
+        }
+        self.armed.insert(browser_id, (pages, now));
+        true
+    }
+
+    fn armed_pages(&self, browser_id: i32, now: u64) -> Vec<Page> {
         self.armed
             .get(&browser_id)
             .filter(|(_, at)| now.saturating_sub(*at) <= ARM_TTL_MS)
-            .map(|(p, _)| *p)
+            .map(|(p, _)| p.clone())
+            .unwrap_or_default()
     }
 
     /// A load start / load end / address change of `browser_id`'s main frame, now at
@@ -241,13 +289,12 @@ impl InternalPages {
             self.showing.remove(&browser_id);
             return false;
         }
-        let armed = self.armed_page(browser_id, now);
+        let armed = self.armed_pages(browser_id, now);
         let had_allowance = self.armed.remove(&browser_id).is_some();
         let target = Page::from_url(url);
         let ok = had_allowance
             && !redirect
-            && armed.is_some()
-            && armed == target
+            && target.is_some_and(|p| armed.contains(&p))
             && target.is_some_and(|p| self.is_registered(browser_id, p));
         match target.filter(|_| ok) {
             Some(p) => {
@@ -878,5 +925,96 @@ mod tests {
         assert!(!a.arm(7, HOME_URL, 2));
         assert!(!a.allow_subresource(7, JS));
         assert!(!a.allow_navigation(7, HOME_URL, true, false, 3));
+    }
+
+    #[test]
+    fn history_internal_targets_skip_over_web_entries() {
+        let e = |v: &[(&str, bool)]| -> Vec<(String, bool)> {
+            v.iter().map(|(u, c)| (u.to_string(), *c)).collect()
+        };
+        let h = e(&[
+            (HOME_URL, false),
+            ("https://claude.ai/new?q=x", false),
+            ("https://claude.ai/chat/1", true),
+            ("https://b.example/", false),
+        ]);
+        assert_eq!(history_internal_targets(&h, -1), vec![HOME_URL]);
+        assert!(history_internal_targets(&h, 1).is_empty());
+        assert!(history_internal_targets(&[], -1).is_empty());
+    }
+
+    #[test]
+    fn back_to_home_past_a_skipped_entry_is_allowed_once() {
+        let mut a = InternalPages::new();
+        a.register(Page::Home, 7, 0);
+        // History: home, /new?q= (skippable), /chat/1 (current). Back lands on home.
+        assert!(a.arm_history(7, &[HOME_URL], 1));
+        assert!(a.allow_navigation(7, HOME_URL, true, false, 2));
+        assert!(!a.allow_navigation(7, HOME_URL, true, false, 3), "one-shot");
+    }
+
+    #[test]
+    fn arm_history_needs_a_registered_internal_page_in_the_direction() {
+        let mut a = InternalPages::new();
+        a.register(Page::Home, 7, 0);
+        assert!(
+            a.allow_navigation(7, HOME_URL, true, false, 0),
+            "the registration's own load"
+        );
+        assert!(!a.arm_history(7, &[], 1));
+        assert!(!a.arm_history(7, &["https://evil.example/"], 1));
+        assert!(
+            !a.arm_history(7, &[BLOCKLIST_URL], 1),
+            "not registered for it"
+        );
+        assert!(!a.arm_history(8, &[HOME_URL], 1), "other browser");
+        assert!(
+            !a.allow_navigation(7, HOME_URL, true, false, 2),
+            "nothing armed"
+        );
+        // Both pages ahead, only the registered one is armed.
+        assert!(a.arm_history(7, &[BLOCKLIST_URL, HOME_URL], 3));
+        assert!(!a.allow_navigation(7, BLOCKLIST_URL, true, false, 4));
+        a.arm_history(7, &[BLOCKLIST_URL, HOME_URL], 5);
+        assert!(a.allow_navigation(7, HOME_URL, true, false, 6));
+    }
+
+    #[test]
+    fn history_arming_never_admits_a_web_target_a_redirect_or_a_stale_window() {
+        let mut a = InternalPages::new();
+        a.register(Page::Home, 7, 0);
+        assert!(a.arm_history(7, &[HOME_URL], 1));
+        assert!(!a.allow_navigation(7, "https://evil.example/", true, false, 2));
+        assert!(
+            !a.allow_navigation(7, HOME_URL, true, false, 3),
+            "used up by the web nav"
+        );
+        assert!(a.arm_history(7, &[HOME_URL], 10));
+        assert!(!a.allow_navigation(7, HOME_URL, true, true, 11), "redirect");
+        assert!(a.arm_history(7, &[HOME_URL], 20));
+        assert!(
+            !a.allow_navigation(7, HOME_URL, true, false, 20 + ARM_TTL_MS + 1),
+            "5 s TTL"
+        );
+        assert!(a.arm_history(7, &[HOME_URL], 30));
+        assert!(
+            !a.allow_navigation(7, HOME_URL, false, false, 31),
+            "sub-frame"
+        );
+    }
+
+    #[test]
+    fn evil_same_document_back_after_a_history_arm_leaves_no_allowance() {
+        // The toolbar's Back (armed for the home page behind evil.com#a) is a same-document
+        // navigation: the address-change event clears the allowance before evil.com can use it.
+        let mut a = InternalPages::new();
+        a.register(Page::Home, 7, 0);
+        assert!(a.arm_history(7, &[HOME_URL], 1));
+        a.on_address_change(7, "https://evil.example/");
+        assert!(!a.allow_navigation(7, HOME_URL, true, false, 2));
+        assert!(
+            a.authorized_page(7, true, "https://evil.example/")
+                .is_none()
+        );
     }
 }

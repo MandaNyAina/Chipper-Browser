@@ -282,6 +282,31 @@ pub fn start(base: &str) {
         );
     });
 
+    // Cmd+T opens a home tab, like "+" (the page has the keyboard).
+    s.then(300, |t| {
+        activate_app(t);
+        super::task6::clear_keys();
+        set_var("n_tabs", json!(tab_count(t)));
+        set_var("h2_before", json!(active_id(t)));
+    });
+    s.then(1500, |t| {
+        super::task6::ns_key(t, 0x11, "t", "t", super::task6::NS_COMMAND);
+    });
+    s.then(1800, |t| {
+        let h = active_id(t);
+        let k = super::task6::keys_seen(crate::fullscreen_plan::vk::T);
+        check(
+            "home_cmd_t_opens_a_home_tab",
+            h != var_u32("h2_before")
+                && tab_count(t) == var_u32("n_tabs") as usize + 1
+                && find(t, h)["url"] == HOME_URL
+                && home_sender(t, h)
+                && k.iter().any(|x| x[4] == "Some(NewTab)"),
+            json!({"tab": find(t, h), "keys": k}),
+        );
+        set_var("h2", json!(h));
+    });
+
     // ---------------------------------------------------------- typing and keys on the page
     s.then(200, |t| {
         let h = var_u32("h2");
@@ -658,8 +683,22 @@ pub fn start(base: &str) {
                     .any(|n| n.1.starts_with("chipper://home") && n.4 == "Allow"),
             json!({"tab": tab, "navigations": navs}),
         );
+        js_in_toolbar(ADDR);
+    });
+    s.then(400, |t| {
+        let n: Value = last_toolbar_title("ADDR:")
+            .and_then(|s| serde_json::from_str(&s["ADDR:".len()..]).ok())
+            .unwrap_or(Value::Null);
+        check(
+            "home_pages_own_history_back_is_cancelled_silently",
+            !n["notice"]
+                .as_str()
+                .unwrap_or("x")
+                .contains("Internal chipper://"),
+            n,
+        );
         // The toolbar's Back brings it back, armed by us.
-        t.go_back(h);
+        t.go_back(var_u32("h2"));
     });
     s.then(2000, |t| {
         let h = var_u32("h2");
@@ -679,6 +718,43 @@ pub fn start(base: &str) {
                 && hd["cef"] == "function"
                 && hd["wm"] == "700",
             hd,
+        );
+    });
+
+    // Chromium's Back skips an entry whose document pushed history without a user gesture:
+    // home -> page (script pushState, no gesture) -> toolbar Back lands on home, not on the
+    // skipped entry, and is allowed.
+    let b0 = base.clone();
+    s.then(300, move |t| {
+        t.navigate(var_u32("h2"), &format!("{b0}/t.html?t=Skip"));
+    });
+    s.then(1800, |t| {
+        js_in_tab(
+            t,
+            var_u32("h2"),
+            "history.pushState({}, '', location.pathname + '?t=Skip#pushed')",
+        )
+    });
+    s.then(600, |t| {
+        set_var("skip_before", find(t, var_u32("h2")));
+        set_var("n_nav_skip", json!(nav_count()));
+        t.go_back(var_u32("h2"));
+    });
+    s.then(2000, |t| {
+        let h = var_u32("h2");
+        let tab = find(t, h);
+        let navs = navs_since(var_u32("n_nav_skip") as usize);
+        check(
+            "home_toolbar_back_past_a_skipped_entry_reaches_home_with_the_bridge",
+            var("skip_before")["url"]
+                .as_str()
+                .is_some_and(|u| u.ends_with("#pushed"))
+                && tab["url"] == HOME_URL
+                && home_sender(t, h)
+                && navs
+                    .iter()
+                    .any(|n| n.1.starts_with("chipper://home") && n.4 == "Allow"),
+            json!({"before": var("skip_before"), "tab": tab, "navigations": navs}),
         );
     });
 
