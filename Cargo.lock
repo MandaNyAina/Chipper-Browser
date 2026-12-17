@@ -270,6 +270,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "chipper-app"
+version = "0.1.0"
+dependencies = [
+ "cef",
+ "chipper-core",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
+ "url",
+]
+
+[[package]]
+name = "chipper-core"
+version = "0.1.0"
+dependencies = [
+ "adblock",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
 name = "clap"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1175,35 +1204,6 @@ name = "sha1_smol"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
-
-[[package]]
-name = "shiper-app"
-version = "0.1.0"
-dependencies = [
- "cef",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "semver",
- "serde",
- "serde_json",
- "shiper-core",
- "tempfile",
- "ureq",
- "url",
-]
-
-[[package]]
-name = "shiper-core"
-version = "0.1.0"
-dependencies = [
- "adblock",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "url",
-]
 
 [[package]]
 name = "shlex"

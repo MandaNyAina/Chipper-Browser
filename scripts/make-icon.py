@@ -3,7 +3,7 @@
 
     python3 scripts/make-icon.py
 
-Writes assets/icon-1024.png and crates/shiper-app/resources/mac/"Shiper Browser.icns".
+Writes assets/icon-1024.png and crates/chipper-app/resources/mac/"Shiper Browser.icns".
 cef's bundle tool copies that .icns into the .app's Resources and sets CFBundleIconFile
 (it looks for "<executable name>.icns", and the executable is named "Shiper Browser").
 
@@ -122,7 +122,7 @@ def png_bytes(rows):
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     png = os.path.join(root, "assets", "icon-1024.png")
-    icns = os.path.join(root, "crates", "shiper-app", "resources", "mac", "Shiper Browser.icns")
+    icns = os.path.join(root, "crates", "chipper-app", "resources", "mac", "Shiper Browser.icns")
     os.makedirs(os.path.dirname(png), exist_ok=True)
     rows = [[pixel(x, y) for x in range(SIZE)] for y in range(SIZE)]
     with open(png, "wb") as f:

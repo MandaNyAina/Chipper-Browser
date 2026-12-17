@@ -11,7 +11,7 @@ APP := target/bundle-release/Shiper Browser.app
 
 .PHONY: test lint bundle dist run icon
 
-# shiper-app links cef-dll-sys, whose build script needs CEF_PATH (exported above).
+# chipper-app links cef-dll-sys, whose build script needs CEF_PATH (exported above).
 test:
 	$(CARGO) test --workspace
 
@@ -22,8 +22,8 @@ lint:
 # Release build -> target/bundle-release/Shiper Browser.app, ad-hoc signed (without the
 # signature, `codesign --verify --deep --strict` fails; the app is not Apple-signed).
 bundle:
-	$(CARGO) build --release -p shiper-app --bins
-	$(CARGO) run --release -q -p shiper-app --bin bundle -- --release
+	$(CARGO) build --release -p chipper-app --bins
+	$(CARGO) run --release -q -p chipper-app --bin bundle -- --release
 	codesign --force --deep -s - "$(APP)"
 
 # Zip of the .app for sharing: dist/Shiper-Browser.zip (ditto keeps the bundle's symlinks,
