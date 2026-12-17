@@ -33,7 +33,7 @@ dist: bundle
 	rm -f dist/Chipper-Browser.zip
 	ditto -c -k --keepParent "$(APP)" dist/Chipper-Browser.zip
 
-# Regenerates assets/icon-1024.png and the .icns (committed; only needed when the design changes).
+# Regenerates assets/icon-1024.png, the .icns and ui/img/logo-mark.png from the logo files (committed; needs Pillow).
 icon:
 	python3 -I scripts/make-icon.py
 

@@ -1,146 +1,157 @@
 #!/usr/bin/env python3
-"""Generates the app icon, reproducibly (python3 stdlib + macOS `sips` and `iconutil`).
+"""Generates the app icon and the derived logo files, reproducibly.
 
-    python3 scripts/make-icon.py
+    python3 -I scripts/make-icon.py
 
-Writes assets/icon-1024.png and crates/chipper-app/resources/mac/"Shiper Browser.icns".
-cef's bundle tool copies that .icns into the .app's Resources and sets CFBundleIconFile
-(it looks for "<executable name>.icns", and the executable is named "Shiper Browser").
+Needs Pillow (python3 -m pip install Pillow) plus macOS `sips` and `iconutil`.
 
-Design: rounded square in the accent green #1f6b3a, white shield, green "S" inside it.
-No violet. Pure-python rasteriser: adaptive 4x4 supersampling on edge pixels.
+Inputs (the user's logo; originals kept pixel-for-pixel in the repo):
+  crates/chipper-app/ui/img/logo-dark-bg.jpg       logo on the dark navy square (1024x1024)
+  crates/chipper-app/ui/img/logo-transparent.png   same logo, transparent background
+
+Outputs:
+  assets/icon-1024.png
+  crates/chipper-app/resources/mac/"Chipper Browser.icns"
+  crates/chipper-app/ui/img/logo-mark.png          bird + shield only (no words), transparent
+
+cef's bundle tool copies the .icns into the .app's Resources and sets CFBundleIconFile
+(it looks for "<executable name>.icns", and the executable is named "Chipper Browser").
+
+Icon: macOS template. 1024x1024 transparent canvas, the navy artwork scaled to 824x824
+(100 px margin) and cut to a continuous rounded square (corner extent ~185 px, curvature
+easing in like a superellipse, not a plain circular arc), with a soft drop shadow.
+Sizes up to 64 px are cut from a tighter crop of the same artwork so the bird/shield stay
+readable.
 """
-import math
 import os
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
-import zlib
 
-SIZE = 1024
-GREEN = (0x1F, 0x6B, 0x3A)
-WHITE = (0xFF, 0xFF, 0xFF)
-CX = 512.0
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
-# macOS icon grid: the squircle fills 824 of the 1024 px.
-HALF, CORNER = 412.0, 185.0
-SH_TOP, SH_SHOULDER, SH_BOTTOM, SH_HALF = 232.0, 500.0, 800.0, 232.0
-S_R, S_W, S_CY = 84.0, 70.0, 490.0  # arc radius, stroke width, vertical centre
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+IMG = os.path.join(ROOT, "crates/chipper-app/ui/img")
+SRC_JPG = os.path.join(IMG, "logo-dark-bg.jpg")
+SRC_PNG = os.path.join(IMG, "logo-transparent.png")
+MARK = os.path.join(IMG, "logo-mark.png")
+ICON_PNG = os.path.join(ROOT, "assets/icon-1024.png")
+ICNS = os.path.join(ROOT, "crates/chipper-app/resources/mac/Chipper Browser.icns")
 
-
-def in_square(x, y):
-    dx, dy = abs(x - 512) - (HALF - CORNER), abs(y - 512) - (HALF - CORNER)
-    if dx <= 0 or dy <= 0:
-        return abs(x - 512) <= HALF and abs(y - 512) <= HALF
-    return dx * dx + dy * dy <= CORNER * CORNER
-
-
-def in_shield(x, y):
-    if y < SH_TOP or y > SH_BOTTOM:
-        return False
-    dx = abs(x - CX)
-    # slightly arched top edge
-    if y < SH_TOP + 30 * (dx / SH_HALF) ** 2:
-        return False
-    if y <= SH_SHOULDER:
-        return dx <= SH_HALF
-    t = (y - SH_SHOULDER) / (SH_BOTTOM - SH_SHOULDER)
-    return dx <= SH_HALF * (1 - t) ** 0.72
+CANVAS, ART = 1024, 824
+SMALL_CROP = (150, 140, 874, 864)  # 724 px of the 1024 source (about 1.4x zoom)
+CORNER = 185.0  # radius of the macOS template at 1024
+SS = 4  # supersampling for the mask
+# (name, pixel size) pairs of an .iconset
+ICONSET = [
+    ("icon_16x16", 16), ("icon_16x16@2x", 32), ("icon_32x32", 32), ("icon_32x32@2x", 64),
+    ("icon_128x128", 128), ("icon_128x128@2x", 256), ("icon_256x256", 256),
+    ("icon_256x256@2x", 512), ("icon_512x512", 512), ("icon_512x512@2x", 1024),
+]
 
 
-def in_s(x, y):
-    hw = S_W / 2
-    c1 = (CX, S_CY - S_R)  # top bowl
-    c2 = (CX, S_CY + S_R)  # bottom bowl
-    # top arc: every angle except (-30deg, 90deg) (y down, so -30deg is up-right)
-    d = math.hypot(x - c1[0], y - c1[1])
-    a = math.degrees(math.atan2(y - c1[1], x - c1[0]))
-    if abs(d - S_R) <= hw and not (-30 < a < 90):
-        return True
-    # bottom arc: angles from -90deg round to 150deg
-    d = math.hypot(x - c2[0], y - c2[1])
-    a = math.degrees(math.atan2(y - c2[1], x - c2[0]))
-    if abs(d - S_R) <= hw and -90 <= a <= 150:
-        return True
-    # round caps
-    for c, ang in ((c1, -30), (c2, 150)):
-        ex = c[0] + S_R * math.cos(math.radians(ang))
-        ey = c[1] + S_R * math.sin(math.radians(ang))
-        if math.hypot(x - ex, y - ey) <= hw:
-            return True
-    return False
+def squircle_mask(size, corner, n=4.0, steps=90):
+    """Rounded square with superellipse corners (continuous curvature), supersampled."""
+    big = size * SS
+    ext = corner * 1.25 * SS  # corner zone: a bit wider than the circular radius
+    pts = []
+    # corner quarter (superellipse |x|^n + |y|^n = 1), traversed clockwise from top-left
+    import math
+
+    def quarter(cx, cy, sx, sy):
+        for i in range(steps + 1):
+            t = (math.pi / 2) * i / steps
+            c, s = math.cos(t), math.sin(t)
+            x = (c ** (2 / n)) * ext
+            y = (s ** (2 / n)) * ext
+            pts.append((cx + sx * x, cy + sy * y))
+
+    # top-right, bottom-right, bottom-left, top-left; angle runs so the points are ordered
+    quarter(big - ext, ext, 1, -1)
+    pts_tr = pts[:]
+    pts.clear()
+    quarter(big - ext, big - ext, 1, 1)
+    pts_br = pts[::-1]
+    pts.clear()
+    quarter(ext, big - ext, -1, 1)
+    pts_bl = pts[:]
+    pts.clear()
+    quarter(ext, ext, -1, -1)
+    pts_tl = pts[::-1]
+    # Each quarter polyline goes from the edge-aligned end to the other; assemble in order.
+    poly = pts_tr[::-1] + pts_br[::-1] + pts_bl[::-1] + pts_tl[::-1]
+    m = Image.new("L", (big, big), 0)
+    ImageDraw.Draw(m).polygon(poly, fill=255)
+    return m.resize((size, size), Image.LANCZOS)
 
 
-def layers(x, y):
-    """Layer index at a point: 0 transparent, 1 green square, 2 white shield, 3 green S."""
-    if not in_square(x, y):
-        return 0
-    if in_shield(x, y):
-        return 3 if in_s(x, y) else 2
-    return 1
+def build_icon(crop=None):
+    """The 1024 icon. `crop` (box in the source) zooms the artwork, for the small sizes."""
+    src = Image.open(SRC_JPG).convert("RGB")
+    if crop:
+        src = src.crop(crop)
+    art = src.resize((ART, ART), Image.LANCZOS)
+    mask = squircle_mask(ART, CORNER)
+    tile = art.convert("RGBA")
+    tile.putalpha(mask)
+
+    off = (CANVAS - ART) // 2
+    # soft shadow: the same silhouette, blurred, shifted down
+    alpha = Image.new("L", (CANVAS, CANVAS), 0)
+    alpha.paste(mask, (off, off + 10))
+    alpha = alpha.filter(ImageFilter.GaussianBlur(14)).point(lambda v: int(v * 0.35))
+    canvas = Image.new("RGBA", (CANVAS, CANVAS), (0, 0, 0, 0))
+    canvas.putalpha(alpha)
+    canvas.alpha_composite(tile, (off, off))
+    return canvas
 
 
-COLORS = {0: None, 1: GREEN, 2: WHITE, 3: GREEN}
+def build_mark():
+    """Bird + shield from the transparent logo, tight crop, words removed."""
+    im = Image.open(SRC_PNG).convert("RGBA")
+    top = im.crop((0, 0, im.width, 672))  # the words start below y=690
+    box = top.getchannel("A").point(lambda v: 255 if v > 8 else 0).getbbox()
+    pad = 8
+    box = (max(box[0] - pad, 0), max(box[1] - pad, 0),
+           min(box[2] + pad, top.width), min(box[3] + pad, top.height))
+    return top.crop(box)
 
 
-def pixel(px, py):
-    corners = {layers(px + dx, py + dy) for dx in (0, 1) for dy in (0, 1)}
-    if len(corners) == 1 and layers(px + 0.5, py + 0.5) in corners:
-        k = corners.pop()
-        c = COLORS[k]
-        return (*c, 255) if c else (0, 0, 0, 0)
-    n, acc, alpha = 4, [0.0, 0.0, 0.0], 0
-    for i in range(n):
-        for j in range(n):
-            k = layers(px + (i + 0.5) / n, py + (j + 0.5) / n)
-            c = COLORS[k]
-            if c:
-                alpha += 1
-                for m in range(3):
-                    acc[m] += c[m]
-    if alpha == 0:
-        return (0, 0, 0, 0)
-    return (*(round(v / alpha) for v in acc), round(255 * alpha / (n * n)))
-
-
-def png_bytes(rows):
-    def chunk(tag, data):
-        c = struct.pack(">I", len(data)) + tag + data
-        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-
-    raw = b"".join(b"\x00" + bytes(v for p in row for v in p) for row in rows)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", SIZE, SIZE, 8, 6, 0, 0, 0))
-        + chunk(b"IDAT", zlib.compress(raw, 9))
-        + chunk(b"IEND", b"")
-    )
+def run(*cmd):
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
 
 
 def main():
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    png = os.path.join(root, "assets", "icon-1024.png")
-    icns = os.path.join(root, "crates", "chipper-app", "resources", "mac", "Shiper Browser.icns")
-    os.makedirs(os.path.dirname(png), exist_ok=True)
-    rows = [[pixel(x, y) for x in range(SIZE)] for y in range(SIZE)]
-    with open(png, "wb") as f:
-        f.write(png_bytes(rows))
-    with tempfile.TemporaryDirectory() as tmp:
-        iconset = os.path.join(tmp, "Shiper.iconset")
-        os.makedirs(iconset)
-        for base in (16, 32, 128, 256, 512):
-            for scale in (1, 2):
-                name = f"icon_{base}x{base}" + ("@2x" if scale == 2 else "") + ".png"
-                px = str(base * scale)
-                subprocess.run(
-                    ["sips", "-z", px, px, png, "--out", os.path.join(iconset, name)],
-                    check=True, stdout=subprocess.DEVNULL,
-                )
-        subprocess.run(["iconutil", "-c", "icns", iconset, "-o", icns], check=True)
-    print("wrote", png, "and", icns)
+    for p in (SRC_JPG, SRC_PNG):
+        if not os.path.isfile(p):
+            sys.exit(f"missing {p}")
+    build_mark().save(MARK, optimize=True)
+    icon = build_icon()
+    # At 64 px and below the full logo is a few pixels wide: those sizes zoom in on the
+    # bird, shield and words (still the same artwork, just a tighter crop).
+    small = build_icon(SMALL_CROP)
+    os.makedirs(os.path.dirname(ICON_PNG), exist_ok=True)
+    icon.save(ICON_PNG, optimize=True)
+
+    tmp = tempfile.mkdtemp()
+    try:
+        iconset = os.path.join(tmp, "Chipper.iconset")
+        os.mkdir(iconset)
+        small_png = os.path.join(tmp, "small-1024.png")
+        small.save(small_png)
+        for name, px in ICONSET:
+            out = os.path.join(iconset, name + ".png")
+            master = small_png if px <= 64 else ICON_PNG
+            if px == CANVAS:
+                shutil.copy(master, out)
+            else:
+                run("sips", "-z", str(px), str(px), master, "--out", out)
+        run("iconutil", "-c", "icns", iconset, "-o", ICNS)
+    finally:
+        shutil.rmtree(tmp)
+    print("wrote", ICON_PNG, ICNS, MARK)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()
