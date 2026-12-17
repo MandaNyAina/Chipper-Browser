@@ -3,8 +3,8 @@
 //! tab close / crash / switch during a video, cross-origin iframes. Needs the bench pages
 //! `fs.html` (a looping `clip.webm` `<video>`, a `<div>`, a cross-origin
 //! `<iframe allow="fullscreen">` and one without it) and `frame.html`, served at the
-//! `SHIPER_SELFTEST` base URL, with `SHIPER_SELFTEST_HOST_RULES` mapping
-//! `*.test.example` to the bench server. `SHIPER_SELFTEST_SHOTS=<dir>`: a window
+//! `CHIPPER_SELFTEST` base URL, with `CHIPPER_SELFTEST_HOST_RULES` mapping
+//! `*.test.example` to the bench server. `CHIPPER_SELFTEST_SHOTS=<dir>`: a window
 //! screenshot (`screencapture -l`) per state. Ends the run (report + quit).
 
 use super::{at, check, find, js_in_tab, log, report, set_var, var, var_u32};
@@ -153,12 +153,12 @@ pub(super) fn activate_app(t: &TabManager) {
     // Never without the bench profile: a process started by LaunchServices would then
     // hit this instance's profile lock and hand over to it (no second instance).
     if !active
-        && let Some(profile) = std::env::var_os("SHIPER_PROFILE_DIR")
+        && let Some(profile) = std::env::var_os("CHIPPER_PROFILE_DIR")
         && let Some(bundle) = std::env::current_exe()
             .ok()
             .and_then(|e| e.ancestors().nth(3).map(|p| p.to_path_buf()))
     {
-        let mut env = std::ffi::OsString::from("SHIPER_PROFILE_DIR=");
+        let mut env = std::ffi::OsString::from("CHIPPER_PROFILE_DIR=");
         env.push(profile);
         let _ = std::process::Command::new("/usr/bin/open")
             .arg("--env")
@@ -169,9 +169,9 @@ pub(super) fn activate_app(t: &TabManager) {
     t.window().activate();
 }
 
-/// Window screenshot into `SHIPER_SELFTEST_SHOTS` (if set).
+/// Window screenshot into `CHIPPER_SELFTEST_SHOTS` (if set).
 pub(super) fn shot(t: &TabManager, name: &str) {
-    let Some(dir) = std::env::var_os("SHIPER_SELFTEST_SHOTS") else {
+    let Some(dir) = std::env::var_os("CHIPPER_SELFTEST_SHOTS") else {
         return;
     };
     let Some(n) = ns_window(t.window()) else {
@@ -195,7 +195,7 @@ pub(super) fn shot(t: &TabManager, name: &str) {
 /// Screenshots of every window of the app (the main window and any child window, such as a
 /// Views overlay), `<name>-<n>.png`. Only the app's own windows are captured.
 pub(super) fn shot_all(t: &TabManager, name: &str) {
-    let Some(dir) = std::env::var_os("SHIPER_SELFTEST_SHOTS") else {
+    let Some(dir) = std::env::var_os("CHIPPER_SELFTEST_SHOTS") else {
         return;
     };
     let _ = t;
@@ -936,7 +936,7 @@ pub fn start(base: &str) {
         log(format!("task6 trace {}", all.unwrap_or(Value::Null)));
     });
     s.then(500, |_| {
-        if std::env::var("SHIPER_SELFTEST_ONLY").as_deref() == Ok("task6") {
+        if std::env::var("CHIPPER_SELFTEST_ONLY").as_deref() == Ok("task6") {
             report();
             window::request_quit();
         } else {

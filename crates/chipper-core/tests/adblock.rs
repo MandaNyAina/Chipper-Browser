@@ -79,7 +79,7 @@ fn non_web_and_garbage_urls_are_false() {
         "about:blank",
         "data:text/html,x",
         "file:///etc/passwd",
-        "shiper://blocklist",
+        "chipper://blocklist",
         "not a url",
         "",
         "http://",

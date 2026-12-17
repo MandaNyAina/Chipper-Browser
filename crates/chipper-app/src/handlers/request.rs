@@ -1,9 +1,9 @@
 //! Network blocking for tab browsers (the toolbar keeps `client::ToolbarRequest`, which
-//! has no resource handler: our own UI and `shiper://` bypass the blocker).
+//! has no resource handler: our own UI and `chipper://` bypass the blocker).
 //!
 //! - `RequestHandler::on_before_browse` (UI thread): every navigation of a tab (main
 //!   frame or sub-frame, including redirects, `location=`, link clicks) is cancelled if
-//!   it targets the user's list, or any `shiper://` URL. The one exception is the
+//!   it targets the user's list, or any `chipper://` URL. The one exception is the
 //!   blocklist page in the tab the toolbar registered for it, with the one-shot
 //!   allowance our own code armed (`crate::blocklist_auth`). A cancelled main-frame
 //!   navigation goes to `TabManager::on_navigation_blocked` (closes a tab that never
@@ -12,7 +12,7 @@
 //! - `ResourceRequestHandler::on_before_resource_load` (IO thread): every http(s)
 //!   request (page, sub-frames, workers, redirects) goes through
 //!   `BlocklistService::should_block` (user's list first, then the ad engine; never a
-//!   panic). `shiper://` requests from tabs are cancelled too, except the blocklist page
+//!   panic). `chipper://` requests from tabs are cancelled too, except the blocklist page
 //!   and its own files in its registered tab. ws/wss never reach this handler: see
 //!   `crate::proxy` (PAC).
 //!
@@ -35,19 +35,19 @@ use cef::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavDecision {
     Allow,
-    /// `shiper://...` (our own pages) from a tab.
+    /// `chipper://...` (our own pages) from a tab.
     DenyInternal,
     /// The URL is in the user's list.
     DenyListed,
 }
 
-/// True for `shiper:` URLs (scheme compared without case).
+/// True for `chipper:` URLs (scheme compared without case).
 pub fn is_internal_url(url: &str) -> bool {
-    url.get(..7)
-        .is_some_and(|p| p.eq_ignore_ascii_case("shiper:"))
+    url.get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("chipper:"))
 }
 
-/// Decides a tab navigation to `url`. Tabs may never navigate to `shiper://`: links,
+/// Decides a tab navigation to `url`. Tabs may never navigate to `chipper://`: links,
 /// redirects, `window.open` and `location=` are web-initiated, and typed input is checked
 /// by `TabManager::navigate` with the same function.
 ///
@@ -287,13 +287,13 @@ mod tests {
 
     #[test]
     fn internal_urls() {
-        assert!(is_internal_url("shiper://ui/index.html"));
-        assert!(is_internal_url("SHIPER://blocklist"));
-        assert!(is_internal_url("shiper:foo"));
+        assert!(is_internal_url("chipper://ui/index.html"));
+        assert!(is_internal_url("CHIPPER://blocklist"));
+        assert!(is_internal_url("chipper:foo"));
         assert!(!is_internal_url("https://shiper.example/"));
         assert!(!is_internal_url("shipe"));
         assert!(!is_internal_url(""));
-        assert!(!is_internal_url("é€shiper://x")); // multi-byte prefix: no panic
+        assert!(!is_internal_url("é€chipper://x")); // multi-byte prefix: no panic
     }
 
     #[test]
@@ -312,11 +312,11 @@ mod tests {
             NavDecision::DenyListed
         );
         assert_eq!(
-            navigation_decision("shiper://ui/index.html", listed),
+            navigation_decision("chipper://ui/index.html", listed),
             NavDecision::DenyInternal
         );
         assert_eq!(
-            navigation_decision("shiper://blocklist", |_| false),
+            navigation_decision("chipper://blocklist", |_| false),
             NavDecision::DenyInternal
         );
     }
@@ -364,7 +364,7 @@ mod tests {
         assert_eq!(source_url("null", f, m), f); // opaque origin
         assert_eq!(source_url("", "about:srcdoc", m), m);
         assert_eq!(source_url("", "about:blank", "about:blank"), "");
-        assert_eq!(source_url("shiper://ui", "", ""), "");
+        assert_eq!(source_url("chipper://ui", "", ""), "");
         assert_eq!(
             source_url("", "", "http://c.example:8080/p"),
             "http://c.example:8080/p"

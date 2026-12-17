@@ -7,7 +7,7 @@ const SEARCH: &str = "https://duckduckgo.com/?q=";
 /// The input is trimmed, then:
 /// - empty -> `about:blank`;
 /// - `http://` / `https://` (any case) -> kept, with the scheme lowercased;
-/// - `about:blank` (any case) -> `about:blank`; `shiper://...` is kept;
+/// - `about:blank` (any case) -> `about:blank`; `chipper://...` is kept;
 /// - any other scheme (`javascript:`, `file:`, `data:`, `chrome:`, `devtools:`, `ftp:`,
 ///   `view-source:`, other `about:` pages, `http:` without `//`...) is never loaded: the whole
 ///   input becomes a search query;
@@ -23,7 +23,7 @@ pub fn resolve_input(input: &str) -> String {
         let lower = scheme.to_ascii_lowercase();
         return match lower.as_str() {
             "http" | "https" if rest.starts_with("//") => format!("{lower}:{rest}"),
-            "shiper" if rest.starts_with("//") => format!("shiper:{rest}"),
+            "chipper" if rest.starts_with("//") => format!("chipper:{rest}"),
             "about" if rest.eq_ignore_ascii_case("blank") => "about:blank".to_string(),
             _ => search(v),
         };

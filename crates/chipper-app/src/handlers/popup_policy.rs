@@ -225,7 +225,7 @@ mod tests {
             "file:///etc/passwd",
             "data:text/html,x",
             "chrome://settings",
-            "shiper://ui/index.html",
+            "chipper://ui/index.html",
             "/relative",
         ] {
             assert_eq!(

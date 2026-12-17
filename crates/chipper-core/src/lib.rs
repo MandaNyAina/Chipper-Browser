@@ -8,6 +8,7 @@ pub mod decision;
 pub mod fsutil;
 pub mod fullscreen;
 pub mod fullscreen_notice;
+pub mod migrate;
 pub mod pac;
 pub mod permissions;
 pub mod popups;

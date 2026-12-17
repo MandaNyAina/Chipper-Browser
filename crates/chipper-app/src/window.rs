@@ -20,7 +20,7 @@ pub const WINDOW_WIDTH: i32 = 1280;
 pub const WINDOW_HEIGHT: i32 = 800;
 /// Toolbar view height: tab row 44 (8 + 36 px tabs) + navigation row 44 (4 + 36 + 4).
 pub const TOOLBAR_HEIGHT: i32 = 88;
-pub const APP_NAME: &str = "Shiper Browser";
+pub const APP_NAME: &str = "Chipper Browser";
 
 /// UI-thread state of the shell.
 #[derive(Default)]

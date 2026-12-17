@@ -1,11 +1,11 @@
 //! Debug-only end-to-end self test of the shell. Compiled out of release builds
-//! (`#[cfg(debug_assertions)]` in lib.rs) and inert unless `SHIPER_SELFTEST` is set to
+//! (`#[cfg(debug_assertions)]` in lib.rs) and inert unless `CHIPPER_SELFTEST` is set to
 //! the base URL of a local test server serving `page1.html`, `page2.html`,
 //! `noquery.html` and `popup.html`. Drives the real `TabManager`, the real toolbar bridge
 //! and page browsers, then prints one `SELFTEST_REPORT {json}` line and quits.
 //! Task 5 adds [`task5`] (blocking, popups, permissions), run after the shell steps; it
-//! needs the bench server and `SHIPER_SELFTEST_HOST_RULES` (see that module). Task 6 adds
-//! [`task6`] (fullscreen), run last; `SHIPER_SELFTEST_ONLY=task6` runs it alone.
+//! needs the bench server and `CHIPPER_SELFTEST_HOST_RULES` (see that module). Task 6 adds
+//! [`task6`] (fullscreen), run last; `CHIPPER_SELFTEST_ONLY=task6` runs it alone.
 
 use crate::client::Kind;
 use crate::tabs::TabManager;
@@ -100,7 +100,7 @@ fn var_u32(k: &str) -> u32 {
 
 pub fn init() {
     BASE.get_or_init(|| {
-        std::env::var("SHIPER_SELFTEST")
+        std::env::var("CHIPPER_SELFTEST")
             .ok()
             .filter(|s| !s.is_empty())
     });
@@ -260,34 +260,34 @@ fn at(ms: i64, f: impl FnOnce(&mut TabManager) + 'static) {
 pub fn start() {
     let Some(base) = base() else { return };
     let base = base.to_string();
-    if std::env::var_os("SHIPER_SELFTEST_LOSSY").is_some() {
+    if std::env::var_os("CHIPPER_SELFTEST_LOSSY").is_some() {
         later(3000, move || task5::start_lossy(&base));
         return;
     }
-    if std::env::var("SHIPER_SELFTEST_ONLY").as_deref() == Ok("final") {
+    if std::env::var("CHIPPER_SELFTEST_ONLY").as_deref() == Ok("final") {
         later(3000, move || final_fix::start(&base));
         return;
     }
-    if std::env::var("SHIPER_SELFTEST_ONLY").as_deref() == Ok("titlebar") {
+    if std::env::var("CHIPPER_SELFTEST_ONLY").as_deref() == Ok("titlebar") {
         later(3000, move || titlebar::start(&base));
         return;
     }
-    if std::env::var("SHIPER_SELFTEST_ONLY").as_deref() == Ok("task7") {
+    if std::env::var("CHIPPER_SELFTEST_ONLY").as_deref() == Ok("task7") {
         later(3000, move || task7::start(&base));
         return;
     }
-    if std::env::var("SHIPER_SELFTEST_ONLY").as_deref() == Ok("task6") {
+    if std::env::var("CHIPPER_SELFTEST_ONLY").as_deref() == Ok("task6") {
         later(3000, move || task6::start(&base));
         return;
     }
     log("scenario start");
 
-    // 1. Toolbar loaded from shiper://ui/index.html, UI rendered the initial tab.
+    // 1. Toolbar loaded from chipper://ui/index.html, UI rendered the initial tab.
     at(2500, |t| {
         let ok = rec(|r| {
             r.load_ends
                 .iter()
-                .any(|(k, _, u, s)| k == "Toolbar" && u == "shiper://ui/index.html" && *s == 200)
+                .any(|(k, _, u, s)| k == "Toolbar" && u == "chipper://ui/index.html" && *s == 200)
         })
         .unwrap_or(false);
         check(
@@ -302,9 +302,9 @@ pub fn start() {
         set_var("first_id", tabs[0]["id"].clone());
         let assets_ok = rec(|r| {
             [
-                "shiper://ui/index.html",
-                "shiper://ui/js/app.js",
-                "shiper://ui/css/app.css",
+                "chipper://ui/index.html",
+                "chipper://ui/js/app.js",
+                "chipper://ui/css/app.css",
             ]
             .iter()
             .all(|u| r.scheme_requests.iter().any(|(x, s)| x == u && *s == 200))
@@ -416,9 +416,9 @@ pub fn start() {
         if let Some(b) = b {
             set_var("b", json!(b.id));
             set_var("b_url", json!(b.url));
-            // Task 5 ruling: a tab may never show a shiper:// page. Typed input is
+            // Task 5 ruling: a tab may never show a chipper:// page. Typed input is
             // refused by TabManager::navigate (notice + real URL restored).
-            t.navigate(b.id, "shiper://ui/index.html");
+            t.navigate(b.id, "chipper://ui/index.html");
         }
         set_var("count_before_ui_in_tab", json!(tabs.len()));
     });
@@ -436,12 +436,12 @@ pub fn start() {
             tab["url"] == var("b_url")
                 && t.snapshot().len() == before
                 && notice.as_deref()
-                    == Some("NOTICE:Internal shiper:// pages cannot be opened in a tab."),
+                    == Some("NOTICE:Internal chipper:// pages cannot be opened in a tab."),
             json!({"tab": tab, "notice": notice}),
         );
         // Web-initiated navigation (location=) to the UI page: cancelled in
         // on_before_browse.
-        js_in_tab(t, b, "location.href='shiper://ui/index.html';");
+        js_in_tab(t, b, "location.href='chipper://ui/index.html';");
     });
     at(18000, |t| {
         let b = var_u32("b");
@@ -450,11 +450,11 @@ pub fn start() {
         let (cancelled, loaded) = rec(|r| {
             (
                 r.navigations.iter().any(|n| {
-                    n.0 == browser_id && n.1 == "shiper://ui/index.html" && n.4 == "DenyInternal"
+                    n.0 == browser_id && n.1 == "chipper://ui/index.html" && n.4 == "DenyInternal"
                 }),
                 r.load_ends
                     .iter()
-                    .any(|(_, id, u, _)| *id == browser_id && u.starts_with("shiper:")),
+                    .any(|(_, id, u, _)| *id == browser_id && u.starts_with("chipper:")),
             )
         })
         .unwrap_or((false, true));

@@ -1,4 +1,4 @@
-// shiper://blocklist: shows and edits exactly what the Rust Blocklist holds.
+// chipper://blocklist: shows and edits exactly what the Rust Blocklist holds.
 //
 // Every op goes through window.cefQuery (injected only in this page's main frame; the
 // browser process accepts it only from the tab the toolbar opened for it). Each successful
@@ -192,7 +192,7 @@ function markReplaced() {
 }
 
 // Sent by the browser when another tab becomes the Blocklist tab.
-window.addEventListener("shiper:replaced", markReplaced);
+window.addEventListener("chipper:replaced", markReplaced);
 
 function apply(next) {
   if (next && typeof next === "object") {

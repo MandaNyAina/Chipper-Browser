@@ -1,7 +1,7 @@
-//! Task 5 part of the debug selftest: network blocking, popups, `shiper://` in tabs,
+//! Task 5 part of the debug selftest: network blocking, popups, `chipper://` in tabs,
 //! permissions, live blocklist changes. Driven against the bench server (scratchpad,
-//! not committed) at the `SHIPER_SELFTEST` base URL, with
-//! `SHIPER_SELFTEST_HOST_RULES="MAP *.test.example 127.0.0.1, MAP *.doubleclick.net 127.0.0.1"`
+//! not committed) at the `CHIPPER_SELFTEST` base URL, with
+//! `CHIPPER_SELFTEST_HOST_RULES="MAP *.test.example 127.0.0.1, MAP *.doubleclick.net 127.0.0.1"`
 //! and a profile whose `blocklist.txt` lists `ads.test.example` and
 //! `paths.test.example/blocked`. The server-side assertion (zero requests reached for
 //! listed URLs) is made by the bench runner from the server log.
@@ -84,7 +84,7 @@ pub fn start(base: &str) {
         check(
             "ad_engine_loaded_seed_offline",
             engine.is_some(),
-            json!({"loaded": engine.is_some(), "fetch_disabled": std::env::var("SHIPER_NO_ADLIST_FETCH").ok()}),
+            json!({"loaded": engine.is_some(), "fetch_disabled": std::env::var("CHIPPER_NO_ADLIST_FETCH").ok()}),
         );
         set_var("bench", json!(t.new_tab(&format!("{s1}/bench.html"))));
     });
@@ -260,7 +260,7 @@ pub fn start(base: &str) {
         if let Some(u) = unlisted.first() {
             set_var("unlisted_tab", json!(u.id));
         }
-        // Back to the popups tab; a link to shiper://ui (same tab).
+        // Back to the popups tab; a link to chipper://ui (same tab).
         let pp = var_u32("pp");
         t.activate(pp);
         set_var("pp_url", find(t, pp)["url"].clone());
@@ -273,7 +273,7 @@ pub fn start(base: &str) {
         let cancelled = rec(|r| {
             r.navigations
                 .iter()
-                .any(|n| n.0 == b && n.1 == "shiper://ui/index.html" && n.4 == "DenyInternal")
+                .any(|n| n.0 == b && n.1 == "chipper://ui/index.html" && n.4 == "DenyInternal")
         })
         .unwrap_or(false);
         check(
@@ -420,7 +420,7 @@ pub fn start(base: &str) {
             .map_err(|e| super::log(format!("edit failed: {e}")))
             .ok();
     });
-    // H. The toolbar (shiper://ui, no blocking handler) still works.
+    // H. The toolbar (chipper://ui, no blocking handler) still works.
     js_at(
         36500,
         "document.title='DOMTABS:'+document.querySelectorAll('#tabs .tab').length",
@@ -430,7 +430,7 @@ pub fn start(base: &str) {
         let toolbar_ok = rec(|r| {
             r.load_ends
                 .iter()
-                .any(|(k, _, u, s)| k == "Toolbar" && u == "shiper://ui/index.html" && *s == 200)
+                .any(|(k, _, u, s)| k == "Toolbar" && u == "chipper://ui/index.html" && *s == 200)
         })
         .unwrap_or(false);
         check(
@@ -525,7 +525,7 @@ pub fn start(base: &str) {
     set_var("base", json!(base));
 }
 
-/// Separate short run (`SHIPER_SELFTEST_LOSSY=1`) with a `blocklist.txt` that is not
+/// Separate short run (`CHIPPER_SELFTEST_LOSSY=1`) with a `blocklist.txt` that is not
 /// valid UTF-8: the readable patterns still block, edits are refused, the UI shows the
 /// warning and keeps it attached to later notices.
 pub fn start_lossy(base: &str) {

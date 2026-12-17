@@ -188,7 +188,7 @@ mod tests {
         assert!(s.should_block(None, "http://ads.test.example/", "", "main_frame"));
         assert!(s.should_block(None, "wss://x.ads.test.example/s", "", "websocket"));
         assert!(!s.should_block(None, "http://off.example/", "", "main_frame"));
-        assert!(!s.should_block(None, "shiper://ui/index.html", "", "main_frame"));
+        assert!(!s.should_block(None, "chipper://ui/index.html", "", "main_frame"));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Helper-process `App` (renderer side of the UI bridge).
 //!
-//! `window.cefQuery` is injected ONLY into the main frame of a `shiper://ui/` page or of
-//! the `shiper://blocklist` page. This is defence in depth: the renderer cannot know which
+//! `window.cefQuery` is injected ONLY into the main frame of a `chipper://ui/` page or of
+//! the `chipper://blocklist` page. This is defence in depth: the renderer cannot know which
 //! browser is authorized; the browser process independently refuses any query that does
 //! not come from the toolbar's main frame or from the registered blocklist tab's main
 //! frame on that exact page (`client::bridge_sender`).

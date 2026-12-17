@@ -10,7 +10,7 @@ use chipper_core::bookmarks::{Bookmark, Bookmarks, same_page};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// Error for a page that is not http(s) (`about:blank`, `shiper://...`).
+/// Error for a page that is not http(s) (`about:blank`, `chipper://...`).
 pub const NOT_WEB: &str = "Only web pages (http or https) can be bookmarked.";
 /// Error when the file could not be read or written.
 pub const SAVE_FAILED: &str = "Bookmarks could not be saved.";
@@ -143,7 +143,7 @@ mod tests {
         let (_d, path, mut s) = store();
         for u in [
             "about:blank",
-            "shiper://blocklist/",
+            "chipper://blocklist/",
             "javascript:alert(1)",
             "",
             "file:///etc/hosts",

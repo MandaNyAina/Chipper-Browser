@@ -12,7 +12,7 @@ use cef::build_util::mac::{BundleInfo, bundle};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const APP_NAME: &str = "Shiper Browser";
+const APP_NAME: &str = "Chipper Browser";
 const IDENTIFIER: &str = "com.shiper.browser";
 const MAIN_BIN: &str = "chipper";
 const HELPER_BIN: &str = "chipper_helper";

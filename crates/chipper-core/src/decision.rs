@@ -4,7 +4,7 @@ use crate::adblock::{is_web_url, AdEngine};
 use crate::blocklist::Blocklist;
 
 /// Whether a request must be blocked. The custom list is evaluated first (and works with
-/// `ads = None`), then the ad engine. Non-web URLs (`about:`, `data:`, `shiper:`, ...) are
+/// `ads = None`), then the ad engine. Non-web URLs (`about:`, `data:`, `chipper:`, ...) are
 /// never blocked.
 pub fn should_block(
     custom: &Blocklist,

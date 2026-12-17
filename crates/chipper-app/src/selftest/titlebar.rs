@@ -1,4 +1,4 @@
-//! Unified title bar part of the debug selftest, run last (`SHIPER_SELFTEST_ONLY=titlebar`
+//! Unified title bar part of the debug selftest, run last (`CHIPPER_SELFTEST_ONLY=titlebar`
 //! runs it alone). Needs the bench pages `t.html` and `fs.html`. Covers: the NSWindow style
 //! (full-size content view, transparent title bar, title still set), the toolbar at the very
 //! top of the window, the tab strip's inset past the traffic lights, the draggable regions
@@ -100,13 +100,13 @@ fn right_edge(t: &TabManager) -> f64 {
 /// Asks the bench runner for a real (HID level) mouse drag: press at screen point
 /// (`x`, `y`), drag by (`dx`, `dy`), release. The app itself may not post such events (no
 /// accessibility permission), so the runner script does, from a file request in the
-/// screenshot directory. No-op without `SHIPER_SELFTEST_SHOTS`.
+/// screenshot directory. No-op without `CHIPPER_SELFTEST_SHOTS`.
 fn request_drag(tag: &str, x: i32, y: i32, dx: i32, dy: i32) {
     request_mouse(tag, &format!("{x} {y} {dx} {dy}"));
 }
 
 fn request_mouse(tag: &str, args: &str) {
-    if let Some(dir) = std::env::var_os("SHIPER_SELFTEST_SHOTS") {
+    if let Some(dir) = std::env::var_os("CHIPPER_SELFTEST_SHOTS") {
         let _ = std::fs::write(
             std::path::Path::new(&dir).join(format!("drag-req-{tag}")),
             args,

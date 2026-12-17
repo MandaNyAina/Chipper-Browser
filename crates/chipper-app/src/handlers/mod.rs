@@ -1,7 +1,7 @@
 //! Page-browser policy handlers, wired in `crate::client` (`ShellClient`):
 //!
 //! - [`request`] (Task 5): tab `RequestHandler` + `ResourceRequestHandler` (user's list,
-//!   then the ad engine; `shiper://` refused in tabs). ws/wss: `crate::proxy` (PAC).
+//!   then the ad engine; `chipper://` refused in tabs). ws/wss: `crate::proxy` (PAC).
 //! - [`popup`] / [`popup_policy`]: popups never open a native window; allowed ones
 //!   become tabs (live blocklist, gesture, rate limit).
 //! - [`permission`] (Task 5): deny-by-default `PermissionHandler`, for the toolbar and

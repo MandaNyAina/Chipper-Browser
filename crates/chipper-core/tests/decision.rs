@@ -58,7 +58,7 @@ fn custom_list_still_applies_when_engine_present() {
 fn non_web_urls_never_blocked() {
     let (_d, b) = custom(&["blocklist", "blank"]);
     let e = AdEngine::from_rules("*");
-    for u in ["about:blank", "data:text/html,x", "shiper://blocklist"] {
+    for u in ["about:blank", "data:text/html,x", "chipper://blocklist"] {
         assert!(!should_block(&b, Some(&e), u, SRC, "document"), "{u}");
         assert!(!should_block(&b, None, u, SRC, "document"), "{u}");
     }

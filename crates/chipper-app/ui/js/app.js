@@ -2,13 +2,13 @@
 //
 // UI -> Rust: window.cefQuery({request: JSON.stringify({op, ...})}) (CEF MessageRouter,
 // injected only into this page's main frame; the browser process checks the sender).
-// Rust -> UI: window.__shiper.onEvent(event) with event.type one of "tabs.changed",
+// Rust -> UI: window.__chipper.onEvent(event) with event.type one of "tabs.changed",
 // "bookmarks.changed", "notice", "menu.closed". Every page-derived string is set with
 // textContent or an attribute, never parsed as HTML.
 
 const SVG = "http://www.w3.org/2000/svg";
 const NOTICE_MS = 5000;
-const BLOCKLIST_URLS = ["shiper://blocklist", "shiper://blocklist/"];
+const BLOCKLIST_URLS = ["chipper://blocklist", "chipper://blocklist/"];
 
 const state = { tabs: [], lastActive: null, shown: null };
 const $ = (sel) => document.querySelector(sel);
@@ -70,7 +70,7 @@ function isWeb(url) {
 /** What the address bar shows while it is not being edited. */
 function displayUrl(url) {
   if (!url || url === "about:blank") return "";
-  if (isBlocklist(url)) return "shiper://blocklist";
+  if (isBlocklist(url)) return "chipper://blocklist";
   const u = parse(url);
   if (u && (u.protocol === "http:" || u.protocol === "https:")) {
     const rest = u.pathname === "/" && !u.search && !u.hash ? "" : u.pathname + u.search + u.hash;
@@ -343,7 +343,7 @@ function onEvent(ev) {
   // "bookmarks.changed": the star follows tabs.changed; the menu is built by Rust.
 }
 
-Object.defineProperty(window, "__shiper", {
+Object.defineProperty(window, "__chipper", {
   value: Object.freeze({ onEvent }),
   writable: false,
   configurable: false,
@@ -400,7 +400,7 @@ address.addEventListener("focus", () => {
   // Show the full URL while editing, all of it selected.
   const t = activeTab();
   if (t && t.url && t.url !== "about:blank") {
-    address.value = isBlocklist(t.url) ? "shiper://blocklist" : t.url;
+    address.value = isBlocklist(t.url) ? "chipper://blocklist" : t.url;
   }
   address.select();
   selectOnMouseUp = true;

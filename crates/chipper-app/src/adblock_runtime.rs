@@ -9,7 +9,7 @@
 //!    hand-written rules; EasyList/EasyPrivacy text is never embedded: license);
 //! 3. network refresh of EasyList + EasyPrivacy in a background thread when the cache is
 //!    missing or older than 7 days (`chipper_core::adblock::cache_is_stale`), with retries
-//!    (`retry_delay`). Disabled by `SHIPER_NO_ADLIST_FETCH=1`.
+//!    (`retry_delay`). Disabled by `CHIPPER_NO_ADLIST_FETCH=1`.
 //!
 //! The engine lives behind [`SharedEngine`] (an `RwLock<Option<Arc<AdEngine>>>`): readers
 //! on CEF IO threads clone the `Arc` and never wait for a rebuild; a new engine replaces
@@ -44,7 +44,7 @@ pub const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Fewest rule lines a downloaded list must have to be trusted.
 pub const MIN_RULE_LINES: usize = 100;
 /// Environment variable that disables the network refresh (tests, selftest).
-pub const NO_FETCH_ENV: &str = "SHIPER_NO_ADLIST_FETCH";
+pub const NO_FETCH_ENV: &str = "CHIPPER_NO_ADLIST_FETCH";
 
 const WEEK: Duration = Duration::from_secs(7 * 24 * 3600);
 const TAG: &str = "Shiper Browser: adblock:";

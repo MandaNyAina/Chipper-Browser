@@ -1,4 +1,4 @@
-//! `shiper://` scheme: registration (every process) and the handler serving the
+//! `chipper://` scheme: registration (every process) and the handler serving the
 //! embedded files of [`crate::assets`].
 
 use crate::assets::{self, CSP};
@@ -21,7 +21,7 @@ pub fn register_custom_schemes(registrar: Option<&mut SchemeRegistrar>) {
     registrar.add_custom_scheme(Some(&CefString::from(SCHEME)), options as i32);
 }
 
-/// Registers the handler factory for every `shiper://` host (browser process, after
+/// Registers the handler factory for every `chipper://` host (browser process, after
 /// context initialization). Unknown hosts/paths get a 404.
 pub fn register_handler_factory() -> bool {
     let mut factory = AssetSchemeFactory::new();
@@ -43,7 +43,7 @@ wrap_scheme_handler_factory! {
             // The blocklist page's files go to the registered blocklist tab only (the
             // request handlers already cancel everything else; this is a second lock).
             let id = browser.map(|b| b.identifier());
-            let allowed = !url.starts_with("shiper://blocklist")
+            let allowed = !url.starts_with("chipper://blocklist")
                 || id.is_some_and(|id| {
                     auth(|a| a.allow_page_request(id, &url) || a.allow_subresource(id, &url))
                 });

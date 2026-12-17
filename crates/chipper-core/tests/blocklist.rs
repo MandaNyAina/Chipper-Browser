@@ -183,7 +183,7 @@ fn never_blocks_other_schemes_or_garbage() {
         "data:text/html,x",
         "data:text/html,evil.com",
         "file:///evil.com/a",
-        "shiper://blocklist",
+        "chipper://blocklist",
         "pas une url",
         "",
         "ftp://evil.com",

@@ -44,7 +44,7 @@ wrap_browser_process_handler! {
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
             if !scheme::register_handler_factory() {
-                eprintln!("{APP_NAME}: could not register the shiper:// scheme handler");
+                eprintln!("{APP_NAME}: could not register the chipper:// scheme handler");
             }
             // ws/wss blocking: the PAC must be in place before the first page loads, on
             // the global context and on the tabs' context (created here, before any
@@ -144,15 +144,15 @@ pub fn join_features(existing: &str, add: &[&str]) -> String {
     out.join(",")
 }
 
-/// Debug builds, selftest only: `SHIPER_SELFTEST_HOST_RULES` becomes Chromium's
+/// Debug builds, selftest only: `CHIPPER_SELFTEST_HOST_RULES` becomes Chromium's
 /// `--host-resolver-rules` (maps test host names such as `ads.test.example` to the
 /// local bench server). Never compiled into release builds.
 #[cfg(debug_assertions)]
 fn selftest_switches(cl: &mut CommandLine) {
-    if std::env::var_os("SHIPER_SELFTEST").is_none() {
+    if std::env::var_os("CHIPPER_SELFTEST").is_none() {
         return;
     }
-    if let Ok(rules) = std::env::var("SHIPER_SELFTEST_HOST_RULES") {
+    if let Ok(rules) = std::env::var("CHIPPER_SELFTEST_HOST_RULES") {
         cl.append_switch_with_value(
             Some(&CefString::from("host-resolver-rules")),
             Some(&CefString::from(rules.as_str())),
@@ -273,19 +273,37 @@ fn dispatch(t: &mut crate::tabs::TabManager, op: Op) -> Result<String, String> {
 
 // ------------------------------------------------------------------ startup
 
-/// `~/Library/Application Support/Shiper Browser/` (debug builds: `SHIPER_PROFILE_DIR`
+/// `~/Library/Application Support/Chipper Browser/` (debug builds: `CHIPPER_PROFILE_DIR`
 /// overrides it, so tests never touch the real profile).
 fn data_dir() -> Option<PathBuf> {
     #[cfg(debug_assertions)]
-    if let Some(p) = std::env::var_os("SHIPER_PROFILE_DIR") {
+    if let Some(p) = std::env::var_os("CHIPPER_PROFILE_DIR") {
         return Some(PathBuf::from(p));
     }
     let home = std::env::var_os("HOME")?;
-    Some(
-        PathBuf::from(home)
-            .join("Library/Application Support")
-            .join(APP_NAME),
-    )
+    let dir = PathBuf::from(home)
+        .join("Library/Application Support")
+        .join(APP_NAME);
+    migrate_from_former_name(&dir);
+    Some(dir)
+}
+
+/// One-time move of `.../Shiper Browser/` (the product's former name) to `dir`, so the
+/// blocklist, bookmarks and caches carry over. Never deletes; if both exist, both stay.
+fn migrate_from_former_name(dir: &std::path::Path) {
+    use chipper_core::migrate::{Outcome, migrate_legacy_dir};
+    match migrate_legacy_dir(dir) {
+        Ok(Outcome::NothingToDo) => {}
+        Ok(Outcome::Moved) => eprintln!(
+            "{APP_NAME}: moved the data of the former \"Shiper Browser\" to {}",
+            dir.display()
+        ),
+        Ok(Outcome::BothExist) => eprintln!(
+            "{APP_NAME}: both \"Shiper Browser\" and \"{APP_NAME}\" data directories exist; \
+             using the latter, the former is left untouched"
+        ),
+        Err(e) => eprintln!("{APP_NAME}: could not move the former data directory: {e}"),
+    }
 }
 
 /// Entry point of the `shiper` binary. Returns the process exit code.

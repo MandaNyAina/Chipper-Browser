@@ -1,6 +1,6 @@
 # Font licenses
 
-The fonts in this folder are embedded in the app and served only by its own `shiper://ui/`
+The fonts in this folder are embedded in the app and served only by its own `chipper://ui/`
 scheme (no external request). Both are licensed under the SIL Open Font License 1.1; neither
 license declares a Reserved Font Name.
 

@@ -1,4 +1,4 @@
-//! Who may show `shiper://blocklist` and use its bridge ops.
+//! Who may show `chipper://blocklist` and use its bridge ops.
 //!
 //! Pure module (browser ids are plain `i32`, time is a millisecond count passed in), plus
 //! one process-wide instance ([`auth`]) read by the UI thread (navigations, bridge) and
@@ -6,7 +6,7 @@
 //!
 //! Rules:
 //! - Authorization is by **browser identity**: the one tab browser the toolbar's
-//!   `blocklist.open` op (or the typed address `shiper://blocklist`) registered. At most
+//!   `blocklist.open` op (or the typed address `chipper://blocklist`) registered. At most
 //!   one tab is registered; registering another replaces it. A URL alone never
 //!   authorizes anything.
 //! - The registered tab may navigate to the blocklist page only through a one-shot
@@ -17,7 +17,7 @@
 //!   of that browser clears it ([`BlocklistAuth::on_navigation_event`]), and it expires
 //!   after [`ARM_TTL_MS`]. So a page can never use a leftover allowance (e.g. after a
 //!   Back that only changed the fragment, or a reload cancelled by `beforeunload`).
-//!   Every other navigation of any tab to `shiper://` stays cancelled.
+//!   Every other navigation of any tab to `chipper://` stays cancelled.
 //! - A message is accepted only from the registered browser's main frame while that frame
 //!   shows exactly the blocklist page ([`BlocklistAuth::is_authorized`]): a page that
 //!   navigated away has lost the bridge.
@@ -26,18 +26,18 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 /// The blocklist page URL as Chromium reports it (standard scheme: empty path is `/`).
-pub const BLOCKLIST_URL: &str = "shiper://blocklist/";
+pub const BLOCKLIST_URL: &str = "chipper://blocklist/";
 /// Host of the blocklist page and of its files.
 pub const BLOCKLIST_HOST: &str = "blocklist";
 /// Prefix of the blocklist page's own files.
-const BLOCKLIST_PREFIX: &str = "shiper://blocklist/";
+const BLOCKLIST_PREFIX: &str = "chipper://blocklist/";
 /// Lifetime of an unused allowance.
 pub const ARM_TTL_MS: u64 = 5_000;
 
-/// True for exactly the blocklist page: `shiper://blocklist` or `shiper://blocklist/`
+/// True for exactly the blocklist page: `chipper://blocklist` or `chipper://blocklist/`
 /// (no path, query or fragment; case-sensitive, as Chromium canonicalizes it).
 pub fn is_blocklist_url(url: &str) -> bool {
-    url == BLOCKLIST_URL || url == "shiper://blocklist"
+    url == BLOCKLIST_URL || url == "chipper://blocklist"
 }
 
 /// The URL of the history entry `delta` steps from the current one (`-1` back, `+1`
@@ -139,7 +139,7 @@ impl BlocklistAuth {
         }
     }
 
-    /// Decides a tab navigation to a `shiper:` URL. Allowed only for the registered tab's
+    /// Decides a tab navigation to a `chipper:` URL. Allowed only for the registered tab's
     /// main frame, not a redirect, to exactly the blocklist page, with a live allowance.
     /// Any main-frame navigation of the armed browser consumes the allowance (except the
     /// about:blank of a new tab), and records whether the registered tab is now loading
@@ -182,8 +182,8 @@ impl BlocklistAuth {
         main_frame && self.tab == Some(browser_id) && is_blocklist_url(url)
     }
 
-    /// A `shiper://` sub-resource request of a tab: allowed only for the blocklist page's
-    /// own files (`shiper://blocklist/...`), requested by the registered browser whose last
+    /// A `chipper://` sub-resource request of a tab: allowed only for the blocklist page's
+    /// own files (`chipper://blocklist/...`), requested by the registered browser whose last
     /// main-frame navigation was the approved page load. (The frame's URL cannot be used:
     /// on the IO thread it still reports the previous page while the new one loads.)
     pub fn allow_subresource(&self, browser_id: i32, url: &str) -> bool {
@@ -227,7 +227,7 @@ pub fn now_ms() -> u64 {
 mod tests {
     use super::*;
 
-    const JS: &str = "shiper://blocklist/js/blocklist.js";
+    const JS: &str = "chipper://blocklist/js/blocklist.js";
 
     fn registered(id: i32) -> BlocklistAuth {
         let mut a = BlocklistAuth::new();
@@ -237,21 +237,21 @@ mod tests {
 
     #[test]
     fn blocklist_url_is_exact() {
-        assert!(is_blocklist_url("shiper://blocklist"));
-        assert!(is_blocklist_url("shiper://blocklist/"));
+        assert!(is_blocklist_url("chipper://blocklist"));
+        assert!(is_blocklist_url("chipper://blocklist/"));
         for u in [
-            "shiper://blocklist/?x=1",
-            "shiper://blocklist/#a",
-            "shiper://blocklist?x",
-            "shiper://blocklist/index.html",
-            "shiper://blocklist//",
-            "shiper://blocklist.evil/",
-            "shiper://BLOCKLIST/",
-            "SHIPER://blocklist/",
-            "shiper://ui/index.html",
+            "chipper://blocklist/?x=1",
+            "chipper://blocklist/#a",
+            "chipper://blocklist?x",
+            "chipper://blocklist/index.html",
+            "chipper://blocklist//",
+            "chipper://blocklist.evil/",
+            "chipper://BLOCKLIST/",
+            "CHIPPER://blocklist/",
+            "chipper://ui/index.html",
             "https://blocklist/",
-            "http://evil.example/shiper://blocklist/",
-            " shiper://blocklist/",
+            "http://evil.example/chipper://blocklist/",
+            " chipper://blocklist/",
             "",
         ] {
             assert!(!is_blocklist_url(u), "{u}");
@@ -272,12 +272,12 @@ mod tests {
     fn registered_tab_is_authorized_only_on_the_exact_page() {
         let a = registered(7);
         assert_eq!(a.blocklist_tab(), Some(7));
-        assert!(a.is_authorized(7, true, "shiper://blocklist/"));
-        assert!(a.is_authorized(7, true, "shiper://blocklist"));
+        assert!(a.is_authorized(7, true, "chipper://blocklist/"));
+        assert!(a.is_authorized(7, true, "chipper://blocklist"));
         assert!(!a.is_authorized(7, false, BLOCKLIST_URL));
         assert!(!a.is_authorized(7, true, "https://evil.example/"));
-        assert!(!a.is_authorized(7, true, "shiper://blocklist/?x"));
-        assert!(!a.is_authorized(7, true, "shiper://ui/index.html"));
+        assert!(!a.is_authorized(7, true, "chipper://blocklist/?x"));
+        assert!(!a.is_authorized(7, true, "chipper://ui/index.html"));
         assert!(!a.is_authorized(8, true, BLOCKLIST_URL));
         assert!(!a.is_authorized(-1, true, BLOCKLIST_URL));
     }
@@ -293,14 +293,14 @@ mod tests {
         assert!(!a.allow_navigation(7, BLOCKLIST_URL, true, false, 3));
         // Re-armed for a reload of the page: allowed once more.
         assert!(a.arm(7, BLOCKLIST_URL, 10));
-        assert!(a.allow_navigation(7, "shiper://blocklist", true, false, 11));
-        assert!(!a.allow_navigation(7, "shiper://blocklist", true, false, 12));
+        assert!(a.allow_navigation(7, "chipper://blocklist", true, false, 11));
+        assert!(!a.allow_navigation(7, "chipper://blocklist", true, false, 12));
     }
 
     #[test]
     fn any_main_frame_navigation_consumes_the_allowance() {
         let mut a = registered(7);
-        assert!(!a.allow_navigation(7, "shiper://ui/index.html", true, false, 1));
+        assert!(!a.allow_navigation(7, "chipper://ui/index.html", true, false, 1));
         assert!(!a.allow_navigation(7, BLOCKLIST_URL, true, false, 2));
         assert!(a.arm(7, BLOCKLIST_URL, 3));
         assert!(
@@ -318,8 +318,8 @@ mod tests {
             "https://evil.example/",
             "https://evil.example/#a",
             "about:blank",
-            "shiper://blocklist/#x",
-            "shiper://ui/index.html",
+            "chipper://blocklist/#x",
+            "chipper://ui/index.html",
             "",
         ] {
             assert!(!a.arm(7, target, 1), "{target}");
@@ -436,13 +436,13 @@ mod tests {
         assert!(!a.allow_subresource(7, JS), "not approved yet");
         assert!(a.allow_navigation(7, BLOCKLIST_URL, true, false, 1));
         assert!(a.allow_subresource(7, JS));
-        assert!(a.allow_subresource(7, "shiper://blocklist/fonts/DMMono-Regular.woff2"));
+        assert!(a.allow_subresource(7, "chipper://blocklist/fonts/DMMono-Regular.woff2"));
         assert!(!a.allow_subresource(8, JS), "other browser");
         assert!(
-            !a.allow_subresource(7, "shiper://ui/js/app.js"),
+            !a.allow_subresource(7, "chipper://ui/js/app.js"),
             "toolbar files"
         );
-        assert!(!a.allow_subresource(7, "shiper://blocklistx/a.js"));
+        assert!(!a.allow_subresource(7, "chipper://blocklistx/a.js"));
         assert!(!a.allow_subresource(7, "https://blocklist/a.js"));
     }
 
@@ -498,10 +498,10 @@ mod tests {
         assert!(!a.allow_page_request(7, BLOCKLIST_URL), "not approved yet");
         assert!(a.allow_navigation(7, BLOCKLIST_URL, true, false, 1));
         assert!(a.allow_page_request(7, BLOCKLIST_URL));
-        assert!(a.allow_page_request(7, "shiper://blocklist"));
+        assert!(a.allow_page_request(7, "chipper://blocklist"));
         assert!(!a.allow_page_request(8, BLOCKLIST_URL));
         assert!(!a.allow_page_request(7, JS));
-        assert!(!a.allow_page_request(7, "shiper://ui/index.html"));
+        assert!(!a.allow_page_request(7, "chipper://ui/index.html"));
         assert!(!a.allow_navigation(7, "https://a.example/", true, false, 2));
         assert!(!a.allow_page_request(7, BLOCKLIST_URL));
     }

@@ -83,7 +83,7 @@ fn empty_or_blank_is_about_blank() {
 fn about_blank_and_shiper_pass_through() {
     assert_eq!(resolve_input("about:blank"), "about:blank");
     assert_eq!(resolve_input("ABOUT:BLANK"), "about:blank");
-    assert_eq!(resolve_input("shiper://bookmarks"), "shiper://bookmarks");
+    assert_eq!(resolve_input("chipper://bookmarks"), "chipper://bookmarks");
 }
 
 #[test]

@@ -1,11 +1,11 @@
-//! Files served under `shiper://ui/` (toolbar) and `shiper://blocklist/` (blocklist
+//! Files served under `chipper://ui/` (toolbar) and `chipper://blocklist/` (blocklist
 //! page): fixed, compile-time tables, one per host (no filesystem access). Each page loads
 //! only files of its own origin (CSP `'self'`), so the shared files (tokens, fonts, icons)
 //! are listed under both hosts.
 //!
 //! Pure module (no CEF types). `scheme.rs` turns a lookup into a CEF response.
 
-/// Content-Security-Policy sent with every `shiper://` response.
+/// Content-Security-Policy sent with every `chipper://` response.
 /// Stricter than the spec string: also forbids framing (clickjacking), `<base>` and form
 /// submissions.
 pub const CSP: &str = "default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self'; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
@@ -17,14 +17,14 @@ pub struct Asset {
     pub mime: &'static str,
 }
 
-/// Host part of the toolbar UI URLs (`shiper://ui/...`).
+/// Host part of the toolbar UI URLs (`chipper://ui/...`).
 pub const UI_HOST: &str = "ui";
 /// URL loaded by the toolbar view.
-pub const UI_INDEX_URL: &str = "shiper://ui/index.html";
+pub const UI_INDEX_URL: &str = "chipper://ui/index.html";
 /// Prefix every toolbar-UI URL starts with.
-pub const UI_URL_PREFIX: &str = "shiper://ui/";
+pub const UI_URL_PREFIX: &str = "chipper://ui/";
 
-/// Host of the blocklist page (`shiper://blocklist/`).
+/// Host of the blocklist page (`chipper://blocklist/`).
 pub const BLOCKLIST_HOST: &str = crate::blocklist_auth::BLOCKLIST_HOST;
 
 const TOKENS_CSS: &[u8] = include_bytes!("../ui/css/tokens.css");
@@ -33,7 +33,7 @@ const FONT_SANS: &[u8] = include_bytes!("../ui/fonts/InstrumentSans-Variable.wof
 const FONT_MONO: &[u8] = include_bytes!("../ui/fonts/DMMono-Regular.woff2");
 const FONT_MONO_MEDIUM: &[u8] = include_bytes!("../ui/fonts/DMMono-Medium.woff2");
 
-/// Toolbar files: URL path (under `shiper://ui`) -> contents.
+/// Toolbar files: URL path (under `chipper://ui`) -> contents.
 const UI_FILES: &[(&str, &[u8])] = &[
     ("/index.html", include_bytes!("../ui/index.html")),
     ("/js/app.js", include_bytes!("../ui/js/app.js")),
@@ -45,8 +45,8 @@ const UI_FILES: &[(&str, &[u8])] = &[
     ("/fonts/DMMono-Medium.woff2", FONT_MONO_MEDIUM),
 ];
 
-/// Blocklist page files: URL path (under `shiper://blocklist`) -> contents. The page
-/// itself is the bare host (`shiper://blocklist/`).
+/// Blocklist page files: URL path (under `chipper://blocklist`) -> contents. The page
+/// itself is the bare host (`chipper://blocklist/`).
 const BLOCKLIST_FILES: &[(&str, &[u8])] = &[
     ("/", include_bytes!("../ui/blocklist.html")),
     ("/js/blocklist.js", include_bytes!("../ui/js/blocklist.js")),
@@ -78,10 +78,10 @@ pub fn mime_for(path: &str) -> &'static str {
     }
 }
 
-/// Looks up a full request URL (`shiper://ui/js/app.js?x#y`). Exact match on host and
+/// Looks up a full request URL (`chipper://ui/js/app.js?x#y`). Exact match on host and
 /// path only; query and fragment are ignored. `None` -> the caller answers 404.
 pub fn lookup(url: &str) -> Option<Asset> {
-    let rest = url.strip_prefix("shiper://")?;
+    let rest = url.strip_prefix("chipper://")?;
     let (host, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn serves_the_ui_files() {
-        let index = lookup("shiper://ui/index.html").unwrap();
+        let index = lookup("chipper://ui/index.html").unwrap();
         assert_eq!(index.mime, "text/html");
         assert!(
             std::str::from_utf8(index.bytes)
@@ -116,16 +116,16 @@ mod tests {
                 .contains("js/app.js")
         );
         assert_eq!(
-            lookup("shiper://ui/js/app.js").unwrap().mime,
+            lookup("chipper://ui/js/app.js").unwrap().mime,
             "text/javascript"
         );
-        assert_eq!(lookup("shiper://ui/css/app.css").unwrap().mime, "text/css");
+        assert_eq!(lookup("chipper://ui/css/app.css").unwrap().mime, "text/css");
         assert_eq!(
-            lookup("shiper://ui/css/tokens.css").unwrap().mime,
+            lookup("chipper://ui/css/tokens.css").unwrap().mime,
             "text/css"
         );
         assert_eq!(
-            lookup("shiper://ui/icons.svg").unwrap().mime,
+            lookup("chipper://ui/icons.svg").unwrap().mime,
             "image/svg+xml"
         );
         for f in [
@@ -134,7 +134,7 @@ mod tests {
             "DMMono-Medium.woff2",
         ] {
             for host in ["ui", "blocklist"] {
-                let a = lookup(&format!("shiper://{host}/fonts/{f}")).unwrap();
+                let a = lookup(&format!("chipper://{host}/fonts/{f}")).unwrap();
                 assert_eq!(a.mime, "font/woff2", "{host} {f}");
                 assert_eq!(&a.bytes[..4], b"wOF2", "{host} {f}");
             }
@@ -144,9 +144,9 @@ mod tests {
     #[test]
     fn serves_the_blocklist_page_and_its_files_only() {
         for u in [
-            "shiper://blocklist/",
-            "shiper://blocklist",
-            "shiper://blocklist/?x#y",
+            "chipper://blocklist/",
+            "chipper://blocklist",
+            "chipper://blocklist/?x#y",
         ] {
             let page = lookup(u).unwrap();
             assert_eq!(page.mime, "text/html", "{u}");
@@ -157,22 +157,24 @@ mod tests {
             );
         }
         assert_eq!(
-            lookup("shiper://blocklist/js/blocklist.js").unwrap().mime,
+            lookup("chipper://blocklist/js/blocklist.js").unwrap().mime,
             "text/javascript"
         );
         assert_eq!(
-            lookup("shiper://blocklist/css/blocklist.css").unwrap().mime,
+            lookup("chipper://blocklist/css/blocklist.css")
+                .unwrap()
+                .mime,
             "text/css"
         );
         // Each host serves only its own page and scripts.
         for u in [
-            "shiper://blocklist/index.html",
-            "shiper://blocklist/js/app.js",
-            "shiper://blocklist/css/app.css",
-            "shiper://ui/blocklist.html",
-            "shiper://ui/js/blocklist.js",
-            "shiper://BLOCKLIST/",
-            "shiper://blocklist:1/",
+            "chipper://blocklist/index.html",
+            "chipper://blocklist/js/app.js",
+            "chipper://blocklist/css/app.css",
+            "chipper://ui/blocklist.html",
+            "chipper://ui/js/blocklist.js",
+            "chipper://BLOCKLIST/",
+            "chipper://blocklist:1/",
         ] {
             assert_eq!(lookup(u), None, "{u}");
         }
@@ -180,29 +182,29 @@ mod tests {
 
     #[test]
     fn query_and_fragment_are_ignored() {
-        assert!(lookup("shiper://ui/index.html?x=1#top").is_some());
-        assert!(lookup("shiper://ui/index.html#a?b").is_some());
+        assert!(lookup("chipper://ui/index.html?x=1#top").is_some());
+        assert!(lookup("chipper://ui/index.html#a?b").is_some());
     }
 
     #[test]
     fn unknown_paths_are_404() {
         for u in [
-            "shiper://ui/nope",
-            "shiper://ui/",
-            "shiper://ui",
-            "shiper://ui/js/../index.html",
-            "shiper://ui//index.html",
-            "shiper://ui/INDEX.HTML",
-            "shiper://ui/index.html/",
-            "shiper://ui/%2e%2e/Cargo.toml",
-            "shiper://ui/../../Cargo.toml",
-            "shiper://other/index.html",
-            "shiper://blocklist/nope",
-            "shiper://blocklist/js/../index.html",
-            "shiper://ui.evil/index.html",
-            "shiper://ui:80/index.html",
+            "chipper://ui/nope",
+            "chipper://ui/",
+            "chipper://ui",
+            "chipper://ui/js/../index.html",
+            "chipper://ui//index.html",
+            "chipper://ui/INDEX.HTML",
+            "chipper://ui/index.html/",
+            "chipper://ui/%2e%2e/Cargo.toml",
+            "chipper://ui/../../Cargo.toml",
+            "chipper://other/index.html",
+            "chipper://blocklist/nope",
+            "chipper://blocklist/js/../index.html",
+            "chipper://ui.evil/index.html",
+            "chipper://ui:80/index.html",
             "http://ui/index.html",
-            "shiper:ui/index.html",
+            "chipper:ui/index.html",
             "",
         ] {
             assert_eq!(lookup(u), None, "{u}");
@@ -239,7 +241,7 @@ mod tests {
 
     #[test]
     fn pages_have_no_inline_script_or_style() {
-        for url in [UI_INDEX_URL, "shiper://blocklist/"] {
+        for url in [UI_INDEX_URL, "chipper://blocklist/"] {
             let html = std::str::from_utf8(lookup(url).unwrap().bytes).unwrap();
             assert!(
                 !html.contains("<style"),

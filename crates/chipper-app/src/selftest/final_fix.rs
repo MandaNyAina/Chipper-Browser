@@ -1,4 +1,4 @@
-//! Final-review part of the debug selftest, run after Task 7 (`SHIPER_SELFTEST_ONLY=final`
+//! Final-review part of the debug selftest, run after Task 7 (`CHIPPER_SELFTEST_ONLY=final`
 //! runs it alone). Needs the bench pages `popunder.html`, `short.html`, `short-meta.html`
 //! (a popup that hops through a "shortener" page which redirects to a listed host, by
 //! script or by `<meta refresh>`) and `fs.html`, plus the bench server and host rules (see
@@ -115,8 +115,8 @@ pub fn start(base: &str) {
     log("final-fix scenario start");
     let base = base.to_string();
     let mut s = Seq(0);
-    // `SHIPER_SELFTEST_FF=c` (letters of the parts to run) runs only those parts.
-    let only = std::env::var("SHIPER_SELFTEST_FF").ok();
+    // `CHIPPER_SELFTEST_FF=c` (letters of the parts to run) runs only those parts.
+    let only = std::env::var("CHIPPER_SELFTEST_FF").ok();
     let want = |p: &str| only.as_deref().is_none_or(|o| o.contains(p));
 
     s.then(0, |t| activate_app(t));
@@ -124,7 +124,7 @@ pub fn start(base: &str) {
         // ------------------------------------------------------------ F: data directory mode
         s.then(0, |t| {
             activate_app(t);
-            let dir = std::env::var_os("SHIPER_PROFILE_DIR").map(std::path::PathBuf::from);
+            let dir = std::env::var_os("CHIPPER_PROFILE_DIR").map(std::path::PathBuf::from);
             let modes: Vec<(String, Option<u32>)> = dir
                 .iter()
                 .flat_map(|d| [d.clone(), d.join("Profile")])
@@ -477,7 +477,7 @@ pub fn start(base: &str) {
     }
     let base_tb = base.to_string();
     s.then(500, move |_| {
-        if std::env::var("SHIPER_SELFTEST_ONLY").as_deref() == Ok("final") {
+        if std::env::var("CHIPPER_SELFTEST_ONLY").as_deref() == Ok("final") {
             report();
             window::request_quit();
         } else {

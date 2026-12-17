@@ -3,7 +3,7 @@
 //! bookmarks (star, native menu, `bookmarks.json`), the toolbar notice, and screenshots of
 //! the toolbar and the blocklist page in light and dark and at 900 px. Needs the bench
 //! pages `t.html` (title from `?t=`) and `evil.html` (tries every way of loading
-//! `shiper://blocklist`) at the `SHIPER_SELFTEST` base URL, and `/hits` on the bench
+//! `chipper://blocklist`) at the `CHIPPER_SELFTEST` base URL, and `/hits` on the bench
 //! server (requests it saw, to prove a blocked request never left). Ends the run.
 
 use super::task6::{activate_app, click, devtools, shot};
@@ -96,7 +96,7 @@ extern "C" fn menu_timer(_timer: *mut std::ffi::c_void, _info: *mut std::ffi::c_
         return;
     };
     if !name.is_empty()
-        && let Some(dir) = std::env::var_os("SHIPER_SELFTEST_SHOTS")
+        && let Some(dir) = std::env::var_os("CHIPPER_SELFTEST_SHOTS")
     {
         // Two captures, each of one window only (never the rest of the screen): the
         // browser window, and the menu's own window (pop-up menu level).
@@ -314,7 +314,7 @@ fn server_hits(needle: &str) -> Option<usize> {
 }
 
 fn profile_file(name: &str) -> String {
-    std::env::var_os("SHIPER_PROFILE_DIR")
+    std::env::var_os("CHIPPER_PROFILE_DIR")
         .map(|d| std::path::Path::new(&d).join(name))
         .and_then(|p| std::fs::read_to_string(p).ok())
         .unwrap_or_default()
@@ -333,7 +333,7 @@ fn tab_count(t: &TabManager) -> usize {
 fn blocklist_tabs(t: &TabManager) -> Vec<u32> {
     t.snapshot()
         .iter()
-        .filter(|x| x.url.starts_with("shiper://blocklist"))
+        .filter(|x| x.url.starts_with("chipper://blocklist"))
         .map(|x| x.id)
         .collect()
 }
@@ -496,7 +496,7 @@ pub fn start(base: &str) {
         let new_scheme: Vec<(String, i32)> = rec(|r| {
             r.scheme_requests[from..]
                 .iter()
-                .filter(|x| x.0.starts_with("shiper://blocklist"))
+                .filter(|x| x.0.starts_with("chipper://blocklist"))
                 .cloned()
                 .collect()
         })
@@ -519,24 +519,24 @@ pub fn start(base: &str) {
     s.then(1500, |t| {
         let e = var_u32("e7");
         set_var("evil_after_link", find(t, e));
-        js_in_tab(t, e, "location.href='shiper://blocklist'");
+        js_in_tab(t, e, "location.href='chipper://blocklist'");
     });
     s.then(1500, |t| {
         let e = var_u32("e7");
         set_var("evil_after_location", find(t, e));
-        js_in_tab(t, e, "location.href='/redir?to=shiper://blocklist/'");
+        js_in_tab(t, e, "location.href='/redir?to=chipper://blocklist/'");
     });
     s.then(2000, |t| {
         let e = var_u32("e7");
         let after = find(t, e);
         let link = var("evil_after_link");
         let loc = var("evil_after_location");
-        let not_bl = |v: &Value| v["url"].as_str().is_some_and(|u| !u.starts_with("shiper:"));
+        let not_bl = |v: &Value| v["url"].as_str().is_some_and(|u| !u.starts_with("chipper:"));
         let from = var_u32("scheme0") as usize;
         let new_scheme: Vec<(String, i32)> = rec(|r| {
             r.scheme_requests[from..]
                 .iter()
-                .filter(|x| x.0.starts_with("shiper://blocklist"))
+                .filter(|x| x.0.starts_with("chipper://blocklist"))
                 .cloned()
                 .collect()
         })
@@ -792,7 +792,7 @@ pub fn start(base: &str) {
     // ---------------------------------------------------------- leftover allowance
     // The person types an address in the blocklist tab; the page adds a same-document
     // history entry (#a); the toolbar's Back only changes the fragment (no
-    // on_before_browse); the page then tries location='shiper://blocklist'.
+    // on_before_browse); the page then tries location='chipper://blocklist'.
     let b = base.clone();
     s.then(300, move |t| {
         t.navigate(var_u32("bl"), &format!("{b}/t.html?t=Evil"))
@@ -821,7 +821,7 @@ pub fn start(base: &str) {
             "scheme_h",
             json!(rec(|r| r.scheme_requests.len()).unwrap_or(0)),
         );
-        js_in_tab(t, var_u32("bl"), "location.href='shiper://blocklist'");
+        js_in_tab(t, var_u32("bl"), "location.href='chipper://blocklist'");
     });
     s.then(1500, |t| {
         let bl = var_u32("bl");
@@ -830,7 +830,7 @@ pub fn start(base: &str) {
         let served: usize = rec(|r| {
             r.scheme_requests[from..]
                 .iter()
-                .filter(|x| x.0.starts_with("shiper://blocklist"))
+                .filter(|x| x.0.starts_with("chipper://blocklist"))
                 .count()
         })
         .unwrap_or(0);
@@ -908,7 +908,7 @@ pub fn start(base: &str) {
     s.then(1800, |t| {
         let file = profile_file("bookmarks.json");
         let mem = t.bookmarks();
-        let fresh = std::env::var_os("SHIPER_PROFILE_DIR")
+        let fresh = std::env::var_os("CHIPPER_PROFILE_DIR")
             .map(|d| crate::bookmark_store::BookmarkStore::open(std::path::Path::new(&d).join("bookmarks.json")).list())
             .unwrap_or_default();
         let m = menus();
@@ -985,7 +985,9 @@ pub fn start(base: &str) {
         let n = t.new_tab("about:blank");
         set_var("r_new", json!(n));
     });
-    s.then(1200, |t| t.navigate(var_u32("r_new"), "shiper://blocklist"));
+    s.then(1200, |t| {
+        t.navigate(var_u32("r_new"), "chipper://blocklist")
+    });
     s.then(1800, |t| {
         js_in_tab(t, var_u32("r_old"), DOM);
         query(t, var_u32("r_old"), "R1", r#"{"op":"blocklist.list"}"#);
@@ -1023,7 +1025,7 @@ pub fn start(base: &str) {
             rec7(|r| json!({"dropped": r.dropped, "refused": r.refused.len(), "registered": r.registered}))
                 .unwrap_or(Value::Null)
         ));
-        if std::env::var("SHIPER_SELFTEST_ONLY").as_deref() == Ok("task7") {
+        if std::env::var("CHIPPER_SELFTEST_ONLY").as_deref() == Ok("task7") {
             report();
             window::request_quit();
         } else {

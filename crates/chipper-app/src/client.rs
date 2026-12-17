@@ -1,11 +1,11 @@
 //! CEF clients: one for the toolbar view, one shared by all tab views.
 //!
 //! - Toolbar client: wired to the MessageRouter (the UI bridge), refuses to navigate
-//!   anywhere but `shiper://ui/`.
+//!   anywhere but `chipper://ui/`.
 //! - Tab client: tracks title / URL / loading state for the `TabManager`. It forwards
 //!   process messages to the router only for the blocklist page in the tab registered by
 //!   the toolbar (`blocklist_auth`); every other page has no access to the bridge. Network blocking
-//!   (`handlers::request`, tabs only: the toolbar and `shiper://` bypass it) and
+//!   (`handlers::request`, tabs only: the toolbar and `chipper://` bypass it) and
 //!   permissions (`handlers::permission`, both kinds, deny by default) plug in via
 //!   [`crate::handlers`]; so does fullscreen (`handlers::display`: HTML fullscreen and
 //!   Escape for tabs, F11 / Ctrl+Cmd+F for both kinds).
@@ -40,10 +40,10 @@ fn text(s: Option<&CefString>) -> String {
 }
 
 /// The single gate for the UI bridge, decided by the browser process at message time:
-/// - [`Sender::Toolbar`]: the toolbar browser, its main frame showing `shiper://ui/`;
+/// - [`Sender::Toolbar`]: the toolbar browser, its main frame showing `chipper://ui/`;
 /// - [`Sender::BlocklistPage`]: the tab browser registered by the toolbar's
 ///   `blocklist.open` (browser identity), its main frame showing exactly
-///   `shiper://blocklist` (`blocklist_auth`).
+///   `chipper://blocklist` (`blocklist_auth`).
 ///
 /// Anything else (another tab, a sub-frame, a page that navigated away): `None`.
 pub fn bridge_sender(browser: Option<&Browser>, frame: Option<&Frame>) -> Option<Sender> {
@@ -334,7 +334,7 @@ wrap_request_handler! {
         ) -> i32 {
             let url = request.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();
             if !url.starts_with(UI_URL_PREFIX) {
-                return 1; // the toolbar only ever shows shiper://ui/
+                return 1; // the toolbar only ever shows chipper://ui/
             }
             if let Some(router) = &self.router {
                 router.on_before_browse(browser.map(|b| b.clone()), frame.map(|f| f.clone()));

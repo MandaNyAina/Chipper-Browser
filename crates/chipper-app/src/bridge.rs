@@ -5,8 +5,8 @@
 //! malformed is an `Err`, never a panic. Outgoing events are built with serde_json
 //! and wrapped in a call to the global handler defined by `ui/js/app.js`.
 //!
-//! Two pages may send messages ([`Sender`]): the toolbar (`shiper://ui/`) and the
-//! blocklist page (`shiper://blocklist`, only in the tab the toolbar opened for it).
+//! Two pages may send messages ([`Sender`]): the toolbar (`chipper://ui/`) and the
+//! blocklist page (`chipper://blocklist`, only in the tab the toolbar opened for it).
 //! Each has its own op set ([`op_allowed`]); the dispatcher refuses the others.
 
 use serde::Serialize;
@@ -26,9 +26,9 @@ pub const MAX_PATTERN_BYTES: usize = 2048;
 /// Which of our pages sent a message (decided by the browser process, never by the page).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sender {
-    /// The toolbar view (`shiper://ui/index.html`).
+    /// The toolbar view (`chipper://ui/index.html`).
     Toolbar,
-    /// The blocklist page (`shiper://blocklist`) in the tab registered for it.
+    /// The blocklist page (`chipper://blocklist`) in the tab registered for it.
     BlocklistPage,
 }
 
@@ -338,13 +338,13 @@ pub fn chrome_event(lights_inset: i32) -> String {
 }
 
 /// JS statement delivering an event to the toolbar UI's global handler
-/// (`window.__shiper.onEvent`, defined in `ui/js/app.js`).
+/// (`window.__chipper.onEvent`, defined in `ui/js/app.js`).
 ///
 /// `event_json` must come from one of the `*_event` functions of this module: serde_json
 /// output is a valid JS object literal (strings are escaped, U+2028/2029 are legal in
 /// JS string literals since ES2019), so user data is never spliced into code.
 pub fn dispatch_js(event_json: &str) -> String {
-    format!("window.__shiper&&window.__shiper.onEvent({event_json});")
+    format!("window.__chipper&&window.__chipper.onEvent({event_json});")
 }
 
 #[cfg(test)]
@@ -603,7 +603,7 @@ mod tests {
         assert_eq!(v["type"], "notice");
         assert_eq!(v["text"], "bad'); alert(1); ('");
         let js = dispatch_js(&ev);
-        assert!(js.starts_with("window.__shiper&&window.__shiper.onEvent("));
+        assert!(js.starts_with("window.__chipper&&window.__chipper.onEvent("));
         assert!(js.ends_with(");"));
         // The payload is embedded as a JSON (hence JS) object literal, verbatim.
         assert!(js.contains(&ev));

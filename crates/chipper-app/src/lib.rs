@@ -6,7 +6,7 @@
 //! [`proxy`]: the PAC that blocks listed hosts for ws/wss.
 //! CEF modules: [`app`] (startup, browser-process App, bridge handler), [`window`]
 //! (Views window + UI-thread state), [`tabs`] (`TabManager`), [`client`] (CEF handlers),
-//! [`scheme`] (`shiper://`), [`renderer`] (helper process), [`handlers`] (page policies,
+//! [`scheme`] (`chipper://`), [`renderer`] (helper process), [`handlers`] (page policies,
 //! extended by Tasks 5-6), [`mac`] (NSApplication glue).
 
 pub mod assets;
@@ -33,7 +33,7 @@ pub mod scheme;
 pub mod tabs;
 pub mod window;
 
-/// Debug-only end-to-end self test (`SHIPER_SELFTEST=<base url>`); compiled out of
+/// Debug-only end-to-end self test (`CHIPPER_SELFTEST=<base url>`); compiled out of
 /// release builds.
 #[cfg(debug_assertions)]
 pub mod selftest;

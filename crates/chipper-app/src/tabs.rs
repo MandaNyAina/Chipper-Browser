@@ -70,7 +70,7 @@ pub struct TabManager {
 /// The notice shown when a navigation to `url` is refused.
 pub fn blocked_notice(url: &str, decision: NavDecision) -> String {
     match decision {
-        NavDecision::DenyInternal => "Internal shiper:// pages cannot be opened in a tab.".into(),
+        NavDecision::DenyInternal => "Internal chipper:// pages cannot be opened in a tab.".into(),
         _ => {
             let host = url::Url::parse(url)
                 .ok()
@@ -173,7 +173,7 @@ impl TabManager {
     }
 
     /// Opens a tab on `url` (passed through `resolve_input`) and activates it. A URL on
-    /// the user's list or a `shiper://` URL opens nothing (notice): returns 0, never a
+    /// the user's list or a `chipper://` URL opens nothing (notice): returns 0, never a
     /// real id.
     pub fn new_tab(&mut self, url: &str) -> TabId {
         let url = resolve_input(url);
@@ -280,7 +280,7 @@ impl TabManager {
         {
             frame.execute_java_script(
                 Some(&CefString::from(
-                    "window.dispatchEvent(new Event('shiper:replaced'))",
+                    "window.dispatchEvent(new Event('chipper:replaced'))",
                 )),
                 None,
                 0,
@@ -424,7 +424,7 @@ impl TabManager {
         }
     }
 
-    /// Loads typed input in a tab. A listed or `shiper://` address is not loaded: a
+    /// Loads typed input in a tab. A listed or `chipper://` address is not loaded: a
     /// notice is shown and the address bar gets the tab's real URL back.
     pub fn navigate(&mut self, id: TabId, input: &str) {
         let url = resolve_input(input);
@@ -432,8 +432,8 @@ impl TabManager {
             return;
         }
         self.user_navigated(id);
-        // Typed `shiper://blocklist`: this tab becomes the blocklist tab (same registration
-        // as the toolbar's button). Every other shiper:// address stays refused.
+        // Typed `chipper://blocklist`: this tab becomes the blocklist tab (same registration
+        // as the toolbar's button). Every other chipper:// address stays refused.
         if is_blocklist_url(&url) {
             self.load_blocklist(id);
             return;
@@ -655,7 +655,7 @@ impl TabManager {
     }
 
     /// A main-frame navigation was cancelled by `handlers::request` (listed URL or
-    /// `shiper://`). The tab is closed when [`close_on_blocked_navigation`] says so: it
+    /// `chipper://`). The tab is closed when [`close_on_blocked_navigation`] says so: it
     /// never loaded anything (a popup whose first navigation redirected to a listed URL),
     /// or it is a popup the user has not navigated themselves (a pop-under hopping through
     /// an intermediate page). Otherwise a notice is shown and the address bar gets the real
@@ -879,7 +879,7 @@ impl TabManager {
         let js = bridge::dispatch_js(event_json);
         frame.execute_java_script(
             Some(&CefString::from(js.as_str())),
-            Some(&CefString::from("shiper://ui/bridge")),
+            Some(&CefString::from("chipper://ui/bridge")),
             1,
         );
     }
