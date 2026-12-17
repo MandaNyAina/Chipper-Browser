@@ -47,7 +47,7 @@ pub const MIN_RULE_LINES: usize = 100;
 pub const NO_FETCH_ENV: &str = "CHIPPER_NO_ADLIST_FETCH";
 
 const WEEK: Duration = Duration::from_secs(7 * 24 * 3600);
-const TAG: &str = "Shiper Browser: adblock:";
+const TAG: &str = "Chipper Browser: adblock:";
 
 // ------------------------------------------------------------------ pure policy
 

@@ -306,7 +306,7 @@ fn migrate_from_former_name(dir: &std::path::Path) {
     }
 }
 
-/// Entry point of the `shiper` binary. Returns the process exit code.
+/// Entry point of the `chipper` binary. Returns the process exit code.
 pub fn run_main() -> i32 {
     let Ok(exe) = std::env::current_exe() else {
         eprintln!("{APP_NAME}: cannot locate the executable");

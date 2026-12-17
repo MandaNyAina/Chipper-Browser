@@ -1,4 +1,4 @@
-//! Core logic for Shiper Browser. Pure Rust: no CEF or UI dependency.
+//! Core logic for Chipper Browser. Pure Rust: no CEF or UI dependency.
 
 pub mod adblock;
 pub mod address;

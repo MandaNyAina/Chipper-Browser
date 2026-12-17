@@ -2,7 +2,7 @@
 name = "chipper-core"
 version = "0.1.0"
 edition = "2021"
-description = "Pure-Rust core logic for Shiper Browser (no CEF/UI dependency)"
+description = "Pure-Rust core logic for Chipper Browser (no CEF/UI dependency)"
 
 [dependencies]
 url = "2"

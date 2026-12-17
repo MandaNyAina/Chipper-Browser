@@ -277,7 +277,7 @@ pub fn start(base: &str) {
         })
         .unwrap_or(false);
         check(
-            "link_to_shiper_ui_cancelled_in_tab",
+            "link_to_chipper_ui_cancelled_in_tab",
             cancelled && tab["url"] == var("pp_url"),
             json!({"tab_url": tab["url"], "reached_on_before_browse": cancelled}),
         );

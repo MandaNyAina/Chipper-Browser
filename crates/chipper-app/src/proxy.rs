@@ -92,7 +92,7 @@ pub fn tab_context() -> Option<RequestContext> {
             let ctx =
                 request_context_cef_create_context_shared(global.as_mut(), Some(&mut handler));
             if ctx.is_none() {
-                eprintln!("Shiper Browser: cannot create the tab request context");
+                eprintln!("Chipper Browser: cannot create the tab request context");
             }
             *c.borrow_mut() = ctx;
         }
@@ -116,10 +116,10 @@ fn pac_url(patterns: &[String]) -> (String, Vec<String>) {
         if *why == PATH_PATTERN {
             // Expected: enforced by the request handler for http(s).
             if cfg!(debug_assertions) {
-                println!("Shiper Browser: PAC: {p}: {why}");
+                println!("Chipper Browser: PAC: {p}: {why}");
             }
         } else {
-            eprintln!("Shiper Browser: PAC: pattern {p:?} left out of the proxy rules: {why}");
+            eprintln!("Chipper Browser: PAC: pattern {p:?} left out of the proxy rules: {why}");
         }
     }
     let script = build_pac(&sel.hosts);
@@ -134,7 +134,7 @@ fn pac_url(patterns: &[String]) -> (String, Vec<String>) {
 /// (UI thread). Returns false (and logs) if CEF refuses it anywhere.
 pub fn apply(patterns: &[String]) -> bool {
     if currently_on(ThreadId::UI) != 1 {
-        eprintln!("Shiper Browser: PAC: not on the UI thread; proxy rules not updated");
+        eprintln!("Chipper Browser: PAC: not on the UI thread; proxy rules not updated");
         return false;
     }
     let (url, _hosts) = pac_url(patterns);
@@ -181,7 +181,7 @@ pub fn apply_privacy_prefs_global() -> bool {
 fn set_pref(ctx: &RequestContext, name: &str, value: &mut Value) -> bool {
     let n = CefString::from(name);
     if ctx.can_set_preference(Some(&n)) != 1 {
-        eprintln!("Shiper Browser: preference {name} cannot be set");
+        eprintln!("Chipper Browser: preference {name} cannot be set");
         return false;
     }
     // Trap of the cef crate: an error out-parameter built with CefString::default() is
@@ -191,7 +191,7 @@ fn set_pref(ctx: &RequestContext, name: &str, value: &mut Value) -> bool {
     let ok = ctx.set_preference(Some(&n), Some(value), Some(&mut err)) == 1;
     if !ok {
         eprintln!(
-            "Shiper Browser: set_preference({name}) failed: {}",
+            "Chipper Browser: set_preference({name}) failed: {}",
             err.to_string().trim()
         );
     }
@@ -200,7 +200,7 @@ fn set_pref(ctx: &RequestContext, name: &str, value: &mut Value) -> bool {
 
 fn set_proxy_pref(ctx: &RequestContext, pac_url: &str) -> bool {
     let (Some(dict), Some(mut value)) = (dictionary_value_create(), value_create()) else {
-        eprintln!("Shiper Browser: PAC: cannot allocate CEF values");
+        eprintln!("Chipper Browser: PAC: cannot allocate CEF values");
         return false;
     };
     dict.set_string(

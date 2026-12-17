@@ -1,7 +1,7 @@
-! Shiper Browser seed filter list.
-! This is an original, hand-written list made for Shiper Browser (it is not derived
+! Chipper Browser seed filter list.
+! This is an original, hand-written list made for Chipper Browser (it is not derived
 ! from or copied out of EasyList, EasyPrivacy or any other filter list). It is only the
-! offline first-run fallback: at runtime Shiper downloads the full lists and caches them.
+! offline first-run fallback: at runtime Chipper downloads the full lists and caches them.
 ! Syntax: Adblock Plus / uBlock network rules ("||domain^" = the domain and its
 ! subdomains). Top-level pages are never blocked by these rules, only requests made
 ! from pages (scripts, images, frames, XHR...).

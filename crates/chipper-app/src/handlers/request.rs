@@ -290,7 +290,7 @@ mod tests {
         assert!(is_internal_url("chipper://ui/index.html"));
         assert!(is_internal_url("CHIPPER://blocklist"));
         assert!(is_internal_url("chipper:foo"));
-        assert!(!is_internal_url("https://shiper.example/"));
+        assert!(!is_internal_url("https://chipper.example/"));
         assert!(!is_internal_url("shipe"));
         assert!(!is_internal_url(""));
         assert!(!is_internal_url("é€chipper://x")); // multi-byte prefix: no panic

@@ -291,7 +291,7 @@ pub fn start() {
         })
         .unwrap_or(false);
         check(
-            "toolbar_loaded_from_shiper_ui",
+            "toolbar_loaded_from_chipper_ui",
             ok,
             json!(rec(|r| r.load_ends.clone())),
         );
@@ -432,7 +432,7 @@ pub fn start() {
         let notice = last_toolbar_title("NOTICE:");
         let before = var_u32("count_before_ui_in_tab") as usize;
         check(
-            "typed_shiper_url_refused_in_tab",
+            "typed_chipper_url_refused_in_tab",
             tab["url"] == var("b_url")
                 && t.snapshot().len() == before
                 && notice.as_deref()
@@ -459,9 +459,9 @@ pub fn start() {
         })
         .unwrap_or((false, true));
         check(
-            "web_initiated_shiper_navigation_cancelled",
+            "web_initiated_chipper_navigation_cancelled",
             cancelled && !loaded && tab["url"] == var("b_url"),
-            json!({"tab": tab, "on_before_browse_cancelled": cancelled, "shiper_load_end": loaded}),
+            json!({"tab": tab, "on_before_browse_cancelled": cancelled, "chipper_load_end": loaded}),
         );
     });
 

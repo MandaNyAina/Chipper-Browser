@@ -163,10 +163,10 @@ pub fn guarded(
     if let Ok(b) = catch_unwind(AssertUnwindSafe(primary)) {
         return b;
     }
-    eprintln!("Shiper Browser: adblock: engine panicked on a request; engine disabled");
+    eprintln!("Chipper Browser: adblock: engine panicked on a request; engine disabled");
     on_panic();
     catch_unwind(AssertUnwindSafe(fallback)).unwrap_or_else(|_| {
-        eprintln!("Shiper Browser: blocklist check panicked; request blocked");
+        eprintln!("Chipper Browser: blocklist check panicked; request blocked");
         true
     })
 }

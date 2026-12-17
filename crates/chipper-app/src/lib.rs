@@ -1,4 +1,4 @@
-//! Shiper Browser application shell on CEF (macOS).
+//! Chipper Browser application shell on CEF (macOS).
 //!
 //! Pure modules (no CEF types, unit-tested): [`bridge`], [`assets`], [`tabstate`].
 //! Shared state used by the handlers on any thread: [`blocklist_service`] (the user's

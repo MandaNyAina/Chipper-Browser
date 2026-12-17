@@ -2,7 +2,7 @@
 name = "chipper-app"
 version = "0.1.0"
 edition = "2024"
-description = "Shiper Browser: CEF shell (window, toolbar, tabs, chipper:// scheme, UI bridge)"
+description = "Chipper Browser: CEF shell (window, toolbar, tabs, chipper:// scheme, UI bridge)"
 publish = false
 
 [lib]

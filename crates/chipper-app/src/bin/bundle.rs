@@ -1,19 +1,19 @@
-//! Packages `Shiper Browser.app` from already-built binaries (macOS).
+//! Packages `Chipper Browser.app` from already-built binaries (macOS).
 //!
 //!   cargo build --release -p chipper-app --bins
-//!   cargo run -p chipper-app --bin bundle -- --release   # -> target/bundle-release/Shiper Browser.app
-//!   codesign --force --deep -s - "target/bundle-release/Shiper Browser.app"
+//!   cargo run -p chipper-app --bin bundle -- --release   # -> target/bundle-release/Chipper Browser.app
+//!   codesign --force --deep -s - "target/bundle-release/Chipper Browser.app"
 //!
 //! Without `--release` it packages target/debug into target/bundle-debug. `make bundle`
 //! runs the release steps. `cef::build_util::mac::bundle` names the app and its helpers
-//! after the executable, so the `shiper` binary is staged as "Shiper Browser" first.
+//! after the executable, so the `chipper` binary is staged as "Chipper Browser" first.
 
 use cef::build_util::mac::{BundleInfo, bundle};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const APP_NAME: &str = "Chipper Browser";
-const IDENTIFIER: &str = "com.shiper.browser";
+const IDENTIFIER: &str = "com.chipper.browser";
 const MAIN_BIN: &str = "chipper";
 const HELPER_BIN: &str = "chipper_helper";
 
