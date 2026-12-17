@@ -25,6 +25,59 @@ pub fn inset_for_buttons(right_edge: Option<f64>) -> i32 {
     }
 }
 
+/// Height of the tab row (CSS px = points): the strip at the top of the toolbar page. The
+/// tab pills, the "+" button and the three traffic lights are all centred on this row's
+/// middle line; the CSS (`--strip-h`) uses the same number.
+pub const TAB_ROW_HEIGHT: i32 = 44;
+/// Distance from the window's left edge to the close button (points).
+pub const LIGHTS_LEFT: f64 = 14.0;
+/// Gap between two neighbouring lights (points).
+pub const LIGHTS_SPACING: f64 = 6.0;
+/// Light size assumed until the real buttons can be measured (classic macOS: 14 pt).
+pub const FALLBACK_LIGHT: (f64, f64) = (14.0, 14.0);
+
+/// Where the three traffic lights go: one row of `TAB_ROW_HEIGHT` anchored at the top of
+/// the window. Pure, so the native placement and the tab strip's CSS inset come from the
+/// same numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightsGeometry {
+    /// Left edge of the close, minimise and zoom buttons (window coordinates, points).
+    pub xs: [f64; 3],
+    /// Bottom edge of every button measured up from the bottom of the tab row (AppKit's
+    /// non-flipped coordinates inside a container exactly one row tall).
+    pub y_in_row: f64,
+    /// Centre line of the buttons, measured down from the top of the window.
+    pub centre_from_top: f64,
+    /// Right edge of the zoom button.
+    pub right_edge: f64,
+}
+
+/// Geometry for buttons of `size` (width, height). Non-finite or non-positive sizes use
+/// [`FALLBACK_LIGHT`]. The buttons are centred on the middle of the row.
+pub fn lights_geometry(size: (f64, f64)) -> LightsGeometry {
+    let ok = |v: f64| v.is_finite() && v > 0.0;
+    let (w, h) = if ok(size.0) && ok(size.1) {
+        size
+    } else {
+        FALLBACK_LIGHT
+    };
+    let row = TAB_ROW_HEIGHT as f64;
+    let step = w + LIGHTS_SPACING;
+    let y = ((row - h) / 2.0).max(0.0);
+    LightsGeometry {
+        xs: [LIGHTS_LEFT, LIGHTS_LEFT + step, LIGHTS_LEFT + 2.0 * step],
+        y_in_row: y,
+        centre_from_top: row - (y + h / 2.0),
+        right_edge: LIGHTS_LEFT + 3.0 * w + 2.0 * LIGHTS_SPACING,
+    }
+}
+
+/// Left inset (CSS px) of the tab strip for buttons of `size`: past the zoom button plus
+/// [`GAP`]. Always derived from [`lights_geometry`].
+pub fn strip_inset_for(size: (f64, f64)) -> i32 {
+    inset_for_buttons(Some(lights_geometry(size).right_edge))
+}
+
 /// Whether the traffic lights are on screen, and what that means for the layout.
 ///
 /// - In-window HTML fullscreen (toolbar hidden): the lights are hidden by us, so nothing
@@ -178,5 +231,47 @@ mod tests {
         let rs = [r(0, 0, 10, 10, true)];
         assert!(is_draggable(&rs, 9, 9));
         assert!(!is_draggable(&rs, 10, 5));
+    }
+
+    #[test]
+    fn lights_are_centred_on_the_tab_row() {
+        for h in [12.0, 14.0, 16.0, 20.0] {
+            let g = lights_geometry((h, h));
+            assert!((g.centre_from_top - 22.0).abs() < 1e-9, "h={h}: {g:?}");
+            assert!((g.y_in_row + h / 2.0 - 22.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn lights_spacing_is_constant_and_starts_at_the_left_inset() {
+        let g = lights_geometry((14.0, 14.0));
+        assert_eq!(g.xs[0], LIGHTS_LEFT);
+        assert_eq!(g.xs[1] - g.xs[0], 14.0 + LIGHTS_SPACING);
+        assert_eq!(g.xs[2] - g.xs[1], 14.0 + LIGHTS_SPACING);
+        assert_eq!(g.right_edge, g.xs[2] + 14.0);
+    }
+
+    #[test]
+    fn strip_inset_is_derived_from_the_same_geometry() {
+        let g = lights_geometry((14.0, 14.0));
+        assert_eq!(g.right_edge, 14.0 + 42.0 + 12.0);
+        assert_eq!(strip_inset_for((14.0, 14.0)), 80);
+        assert_eq!(
+            strip_inset_for((14.0, 14.0)),
+            inset_for_buttons(Some(g.right_edge))
+        );
+        // Bigger buttons push the first tab further right: no drift between the two.
+        assert!(strip_inset_for((16.0, 16.0)) > strip_inset_for((14.0, 14.0)));
+        assert_eq!(
+            strip_inset_for((f64::NAN, 14.0)),
+            strip_inset_for(FALLBACK_LIGHT)
+        );
+        assert_eq!(strip_inset_for((0.0, 0.0)), strip_inset_for(FALLBACK_LIGHT));
+    }
+
+    #[test]
+    fn tallest_button_taller_than_the_row_stays_inside() {
+        let g = lights_geometry((60.0, 60.0));
+        assert_eq!(g.y_in_row, 0.0);
     }
 }
