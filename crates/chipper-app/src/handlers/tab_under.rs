@@ -24,6 +24,11 @@ use std::time::{Duration, Instant};
 /// How long after a refused ad popup a cross-site navigation of the same tab is refused.
 pub const WINDOW: Duration = Duration::from_secs(10);
 
+/// A real click navigates within milliseconds. A navigation that reports a gesture but
+/// arrives later than this after the refused popup, with no input since, is the loader's
+/// timer running inside the same click's activation; sooner, it is the user's own click.
+pub const STALE_AFTER: Duration = Duration::from_secs(1);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     Allow,
@@ -85,6 +90,29 @@ impl TabUnderGuard {
         input: u64,
         now: Instant,
     ) -> Verdict {
+        let verdict = self.decide_inner(
+            source,
+            page_initiated,
+            user_gesture,
+            cross_site,
+            ad_target,
+            input,
+            now,
+        );
+        verdict
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decide_inner(
+        &mut self,
+        source: i32,
+        page_initiated: bool,
+        user_gesture: bool,
+        cross_site: bool,
+        ad_target: bool,
+        input: u64,
+        now: Instant,
+    ) -> Verdict {
         if !page_initiated {
             return Verdict::Allow;
         }
@@ -92,7 +120,12 @@ impl TabUnderGuard {
         let recent = tab
             .and_then(|t| t.refused_at)
             .is_some_and(|t| now.saturating_duration_since(t) < WINDOW);
-        let stale_gesture = recent && tab.is_some_and(|t| t.refused_input == input);
+        let stale_gesture = recent
+            && tab.is_some_and(|t| {
+                t.refused_input == input
+                    && t.refused_at
+                        .is_some_and(|r| now.saturating_duration_since(r) >= STALE_AFTER)
+            });
         if user_gesture && !stale_gesture {
             return Verdict::Allow;
         }
@@ -198,6 +231,31 @@ mod tests {
         assert_eq!(
             g.decide(1, true, true, true, false, 5, at(t0, 10_000)),
             Verdict::Allow
+        );
+    }
+
+    #[test]
+    fn the_users_own_click_right_after_a_refused_popup_is_allowed_and_can_be_retried() {
+        let mut g = TabUnderGuard::new();
+        let t0 = Instant::now();
+        g.note_refused_popup(1, 5, t0);
+        // Same input count, 50 ms later: the click's own link navigation.
+        assert_eq!(
+            g.decide(1, true, true, true, false, 5, at(t0, 50)),
+            Verdict::Allow
+        );
+        // Retried: still allowed (the first allowed navigation cleared the state, and
+        // a fresh refusal does not make a 50 ms click stale either).
+        g.note_refused_popup(1, 5, at(t0, 100));
+        assert_eq!(
+            g.decide(1, true, true, true, false, 5, at(t0, 150)),
+            Verdict::Allow
+        );
+        // A timer redirect 3 s after a refusal with the same count is still cancelled.
+        g.note_refused_popup(1, 5, at(t0, 200));
+        assert_eq!(
+            g.decide(1, true, true, true, false, 5, at(t0, 3200)),
+            Verdict::Block { notify: true }
         );
     }
 
