@@ -114,7 +114,7 @@ wrap_request_handler! {
             browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             request: Option<&mut Request>,
-            _user_gesture: i32,
+            user_gesture: i32,
             is_redirect: i32,
         ) -> i32 {
             let url = request.map(|r| string(&r.url())).unwrap_or_default();
@@ -135,8 +135,10 @@ wrap_request_handler! {
                     // A tab a page opened (and the user has not driven yet) may not land
                     // on an ad: closed, as for a listed host. Decided by the tab manager,
                     // which knows which tabs those are.
+                    // Not one the user started by clicking, nor in a tab they have shown.
                     let target = url.clone();
-                    tabs_task(move |t| t.on_popup_navigation(id, &target));
+                    let (gesture, redirect) = (user_gesture != 0, is_redirect != 0);
+                    tabs_task(move |t| t.on_popup_navigation(id, &target, gesture, redirect));
                 }
                 if let Some(router) = &self.router {
                     // Cancels pending bridge queries of a page that navigates away.

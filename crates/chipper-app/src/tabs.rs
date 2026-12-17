@@ -78,6 +78,19 @@ struct PopupTab {
     /// The page that opened it (the source of the ad engine's `$third-party` / `$domain`
     /// rules for the tab's navigations).
     opener_url: String,
+    /// The user has shown the tab (activated it): what it navigates to is theirs, so the
+    /// popup engine no longer applies to it. (It stays an untouched popup for the
+    /// opener-return and blocked-navigation rules until the user types an address.)
+    engaged: bool,
+}
+
+/// Whether a main-frame navigation of a popup tab is checked against the ad engine's popup
+/// rules: only the page's own navigations (a pop-under hopping on), never one the user
+/// started by clicking a link, nor any navigation of a tab the user has already looked at.
+/// A server redirect keeps the gesture of the navigation it continues, so it is still
+/// checked.
+pub(crate) fn popup_check_applies(engaged: bool, user_gesture: bool, is_redirect: bool) -> bool {
+    !engaged && (!user_gesture || is_redirect)
 }
 
 /// The notice shown when a navigation to `url` is refused.
@@ -221,8 +234,14 @@ impl TabManager {
         }
         let id = self.create_tab_for(&url, false, false);
         if id != 0 {
-            self.untouched_popups
-                .insert(id, PopupTab { opener, opener_url });
+            self.untouched_popups.insert(
+                id,
+                PopupTab {
+                    opener,
+                    opener_url,
+                    engaged: false,
+                },
+            );
         }
         id
     }
@@ -230,14 +249,22 @@ impl TabManager {
     /// A main-frame navigation of tab `browser_id` started (`on_before_browse`). A tab a
     /// page opened that the user has not driven yet is closed if the ad engine's popup
     /// rules list the address (a pop-under hopping into an ad).
-    pub fn on_popup_navigation(&mut self, browser_id: i32, url: &str) {
+    pub fn on_popup_navigation(
+        &mut self,
+        browser_id: i32,
+        url: &str,
+        user_gesture: bool,
+        is_redirect: bool,
+    ) {
         let Some(id) = self.id_for_browser(browser_id) else {
             return;
         };
         let Some(p) = self.untouched_popups.get(&id) else {
             return;
         };
-        if crate::handlers::popup::is_ad_popup(url, &p.opener_url) {
+        if popup_check_applies(p.engaged, user_gesture, is_redirect)
+            && crate::handlers::popup::is_ad_popup(url, &p.opener_url)
+        {
             self.close(id);
         }
     }
@@ -512,6 +539,9 @@ impl TabManager {
     pub fn activate(&mut self, id: TabId) {
         if !self.list.activate(id) {
             return;
+        }
+        if let Some(p) = self.untouched_popups.get_mut(&id) {
+            p.engaged = true;
         }
         // Every activation, including the first tab and new tabs, before any HtmlEnter
         // from that tab can be handled (chipper_core::fullscreen contract). Run before
@@ -1048,4 +1078,23 @@ fn history_entries(b: &Browser) -> Vec<(String, bool)> {
         host.navigation_entries(Some(&mut v), 0);
     }
     out.lock().map(|v| v.clone()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod popup_check_tests {
+    use super::popup_check_applies;
+
+    #[test]
+    fn only_the_pages_own_navigation_of_an_unseen_popup_is_checked() {
+        // A pop-under hopping on by itself (no gesture), in a tab nobody looked at.
+        assert!(popup_check_applies(false, false, false));
+        // A server redirect continues the navigation it follows, gesture or not.
+        assert!(popup_check_applies(false, true, true));
+        // A link the user clicked in the popup.
+        assert!(!popup_check_applies(false, true, false));
+        // Once the user has activated the tab, nothing is checked.
+        assert!(!popup_check_applies(true, false, false));
+        assert!(!popup_check_applies(true, false, true));
+        assert!(!popup_check_applies(true, true, false));
+    }
 }

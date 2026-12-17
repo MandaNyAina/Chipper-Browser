@@ -377,6 +377,40 @@ fn popups(s: &mut Seq, base: &str) {
         }
         t.close(var_u32("keys"));
     });
+
+    // ---------------------------------------------------------- a link the user clicks in a popup
+    let b = base.to_string();
+    s.then(500, move |t| {
+        let o = t.new_tab(&format!("{b}/pop-link.html"));
+        set_var("plink", json!(o));
+    });
+    s.then(2000, |t| {
+        set_var("plink_tabs", json!(tab_count(t)));
+        click(t, var_u32("plink"), 200, 40);
+    });
+    s.then(1500, |t| {
+        // The clean popup opened in the background; the user switches to it and clicks the
+        // link it holds, whose target matches a $popup/$document rule.
+        let p = tab_with(t, "inner-link.html").unwrap_or(0);
+        set_var("plink_popup", json!(p));
+        t.activate(p);
+    });
+    s.then(2000, |t| click(t, var_u32("plink_popup"), 200, 40));
+    s.then(2500, |t| {
+        let p = var_u32("plink_popup");
+        let url = find(t, p)["url"].as_str().unwrap_or("").to_string();
+        let hits = server_hits("ad=userlink");
+        check(
+            "a_link_the_user_clicks_in_a_shown_popup_is_never_closed_by_the_popup_engine",
+            p != 0
+                && tab_count(t) == var_u32("plink_tabs") as usize + 1
+                && url.contains("ad=userlink")
+                && hits.unwrap_or(0) >= 1,
+            json!({"popup": p, "url": url, "tabs": tab_count(t), "server_hits": hits}),
+        );
+        t.close(p);
+        t.close(var_u32("plink"));
+    });
 }
 
 // ------------------------------------------------------------------ 2. tab strip
