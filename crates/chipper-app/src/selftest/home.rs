@@ -493,10 +493,14 @@ pub fn start(base: &str) {
                 .all(|k| ["400", "500", "600", "700"].contains(&k.as_str()))
                 && names(&bw, "700").iter().any(|n| n == "H1")
                 && names(&bw, "700").iter().all(|n| n == "H1" || n == "list-h") // list-h: visually hidden
-                && names(&bw, "500").iter().all(|n| n == "tag")
+                && names(&bw, "500")
+                    .iter()
+                    .all(|n| n == "tag" || n == "tag ad-list-state")
                 && names(&bw, "600")
                     .iter()
-                    .all(|n| n == "label" || n == "add" || n == "empty-title")
+                    .all(|n| {
+                        ["label", "add", "empty-title", "lists-h", "ad-list-name"].contains(&n.as_str())
+                    })
                 && !names(&bw, "400").is_empty()
                 && bw["ff"].as_str().is_some_and(|f| f.contains("Nunito")),
             bw,
