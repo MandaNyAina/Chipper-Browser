@@ -330,6 +330,13 @@ pub fn notice_event(text: &str) -> String {
     serde_json::json!({ "type": "notice", "text": text }).to_string()
 }
 
+/// `chrome.changed` event JSON: `{"type":"chrome.changed","lights_inset":80}`. The width
+/// the tab strip leaves free at its left end for the traffic lights (0: lights hidden or
+/// in macOS fullscreen).
+pub fn chrome_event(lights_inset: i32) -> String {
+    serde_json::json!({ "type": "chrome.changed", "lights_inset": lights_inset }).to_string()
+}
+
 /// JS statement delivering an event to the toolbar UI's global handler
 /// (`window.__shiper.onEvent`, defined in `ui/js/app.js`).
 ///
@@ -580,6 +587,13 @@ mod tests {
         assert_eq!(ev["tabs"][0]["active"], true);
         assert_eq!(ev["tabs"][0]["loading"], false);
         assert_eq!(ev["tabs"][0]["bookmarked"], true);
+    }
+
+    #[test]
+    fn chrome_event_json() {
+        let ev: Value = serde_json::from_str(&chrome_event(80)).unwrap();
+        assert_eq!(ev["type"], "chrome.changed");
+        assert_eq!(ev["lights_inset"], 80);
     }
 
     #[test]

@@ -314,6 +314,12 @@ function onEvent(ev) {
     render();
   } else if (ev.type === "notice") {
     showNotice(String(ev.text ?? ""));
+  } else if (ev.type === "chrome.changed") {
+    // Room the tab strip leaves at its left end for the window's traffic lights
+    // (0 when they are hidden or macOS fullscreen owns them). CSSOM, so CSP-clean.
+    const n = Number(ev.lights_inset);
+    const px = Number.isFinite(n) ? Math.min(Math.max(Math.round(n), 0), 200) : 0;
+    document.documentElement.style.setProperty("--lights-inset", `${px}px`);
   } else if (ev.type === "menu.closed") {
     $("#bookmarks").setAttribute("aria-expanded", "false");
   }

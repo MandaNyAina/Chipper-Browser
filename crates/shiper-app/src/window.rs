@@ -1,5 +1,6 @@
-//! The top-level CEF Views window: toolbar BrowserView (88 px) above a FillLayout panel
-//! of stacked tab BrowserViews. Also owns the UI-thread state ([`Shell`]) and the
+//! The top-level CEF Views window: toolbar BrowserView (88 px, at the very top: the title
+//! bar is unified with it, see `mac::unify_title_bar`) above a FillLayout panel of stacked
+//! tab BrowserViews. Also owns the UI-thread state ([`Shell`]) and the
 //! task helpers every handler uses to reach it.
 //!
 //! Threading: everything here runs on the browser-process UI thread. CEF handlers never
@@ -38,6 +39,9 @@ thread_local! {
     /// guard, so kept out of the `Shell` RefCell.
     static TOOLBAR_ID: Cell<i32> = const { Cell::new(-1) };
     /// Number of top-level windows created (selftest: must stay 1).
+    /// Draggable regions of the toolbar page (`-webkit-app-region`), as last reported. Not
+    /// in the `Shell` RefCell: the selftest reads them from inside a shell task.
+    static DRAG_REGIONS: RefCell<Vec<crate::chrome_layout::Region>> = const { RefCell::new(Vec::new()) };
     static WINDOWS_CREATED: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -289,7 +293,52 @@ fn on_window_created(window: Window) {
     });
     window.show();
     window.activate();
+    unify_title_bar_soon(40);
     crate::selftest_hook!(start());
+}
+
+/// Unified title bar (traffic lights over the tab strip). Done once the NSWindow exists,
+/// which can be a moment after `show()`: retried every 50 ms, then given up.
+fn unify_title_bar_soon(tries_left: u32) {
+    let done = SHELL.with(|s| {
+        s.try_borrow_mut()
+            .ok()
+            .and_then(|mut s| s.tabs.as_mut().map(|t| t.unify_title_bar()))
+    });
+    if done != Some(true) {
+        if tries_left == 0 {
+            eprintln!("{APP_NAME}: could not set up the unified title bar");
+        } else {
+            later(50, move || unify_title_bar_soon(tries_left - 1));
+        }
+    }
+}
+
+/// Draggable regions of the toolbar page as last registered with the window (selftest).
+pub fn drag_regions() -> Vec<crate::chrome_layout::Region> {
+    DRAG_REGIONS.with(|r| r.borrow().clone())
+}
+
+/// The toolbar page's `-webkit-app-region` rectangles changed: hand them to the window, so
+/// a press on the empty tab strip moves it (CEF Views does nothing with them otherwise).
+/// The toolbar view sits at the window's origin, so its coordinates are window coordinates.
+pub fn set_drag_regions(regions: Vec<DraggableRegion>) {
+    shell_task(move |s| {
+        let mapped = regions
+            .iter()
+            .map(|r| crate::chrome_layout::Region {
+                x: r.bounds.x,
+                y: r.bounds.y,
+                width: r.bounds.width,
+                height: r.bounds.height,
+                draggable: r.draggable != 0,
+            })
+            .collect();
+        DRAG_REGIONS.with(|r| *r.borrow_mut() = mapped);
+        if let Some(w) = &s.window {
+            w.set_draggable_regions(Some(&regions));
+        }
+    });
 }
 
 // ------------------------------------------------------------------ closing

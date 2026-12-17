@@ -1,4 +1,4 @@
-/* Toolbar (88 px view): tab strip (44) above the navigation bar (44). Tokens: tokens.css. */
+/* Toolbar (88 px view, at the very top of the window): tab strip (44) above the navigation bar (44). Tokens: tokens.css. */
 
 html,
 body {
@@ -70,7 +70,19 @@ button {
   align-items: flex-end;
   gap: var(--s-1);
   height: 44px;
-  padding: 0 var(--s-2);
+  /* The window has no title bar: its traffic lights float over the left end of this
+     row. --lights-inset is set by the browser (chrome.changed); 80px until it says. */
+  padding: 0 var(--s-2) 0 max(var(--s-2), var(--lights-inset, 80px));
+  /* Empty strip = the window's drag handle (the browser registers the regions). */
+  -webkit-app-region: drag;
+}
+
+/* Everything you can press is not a drag handle. */
+.tab,
+.icon-btn,
+.address,
+input {
+  -webkit-app-region: no-drag;
 }
 
 .tabs {

@@ -64,7 +64,8 @@ impl FsOverlay {
         else {
             return false;
         };
-        // Overlay bounds are in window coordinates, which include the title bar.
+        // Overlay bounds are in window coordinates. The window has no title bar strip of its
+        // own any more (the content runs to the top edge), so this offset is normally 0.
         let frame = window.bounds_in_screen();
         let title_bar = (window.client_area_bounds_in_screen().y - frame.y).max(0);
         let w = frame.width.max(WIDTH);

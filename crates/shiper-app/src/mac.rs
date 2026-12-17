@@ -4,6 +4,7 @@
 //! [`crate::window::request_quit`] so Chromium shuts down in order.
 //! The assertions below are startup invariants (main thread, our NSApp subclass).
 
+use cef::ImplWindow;
 use cef::application_mac::{CefAppProtocol, CrAppControlProtocol, CrAppProtocol};
 use objc2::{
     ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, extern_methods,
@@ -14,9 +15,10 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApp, NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSEvent,
-    NSUserInterfaceValidations, NSValidatedUserInterfaceItem,
+    NSUserInterfaceValidations, NSValidatedUserInterfaceItem, NSView, NSWindow, NSWindowStyleMask,
+    NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSBundle, NSObjectNSThreadPerformAdditions, ns_string};
+use objc2_foundation::{NSBundle, NSObjectNSThreadPerformAdditions, NSRect, ns_string};
 use std::{cell::Cell, ptr};
 
 define_class! {
@@ -244,4 +246,82 @@ pub fn setup_app_delegate() -> Retained<SimpleAppDelegate> {
     }
 
     simple_delegate
+}
+
+// ------------------------------------------------------------------ unified title bar
+
+/// The NSWindow behind a CEF Views window (`Window::window_handle()` is its content
+/// NSView on macOS; an NSWindow is accepted too). `None` while there is none yet.
+pub fn ns_window(w: &cef::Window) -> Option<Retained<NSWindow>> {
+    let h = w.window_handle() as *mut AnyObject;
+    // SAFETY: CEF hands out a live Cocoa object (or null); its class is checked first.
+    let obj = unsafe { h.as_ref()? };
+    let is_window: bool = unsafe { msg_send![obj, isKindOfClass: NSWindow::class()] };
+    if is_window {
+        return unsafe { Retained::retain(h as *mut NSWindow) };
+    }
+    let is_view: bool = unsafe { msg_send![obj, isKindOfClass: NSView::class()] };
+    if !is_view {
+        return None;
+    }
+    unsafe { &*(h as *const NSView) }.window()
+}
+
+/// `NSWindowCloseButton`, `NSWindowMiniaturizeButton`, `NSWindowZoomButton`.
+const LIGHTS: [usize; 3] = [0, 1, 2];
+
+fn light(win: &NSWindow, which: usize) -> Option<&AnyObject> {
+    let b: *mut AnyObject = unsafe { msg_send![win, standardWindowButton: which] };
+    // SAFETY: AppKit returns a live NSButton owned by the window, or nil.
+    unsafe { b.as_ref() }
+}
+
+/// Chrome / Arc / Safari style window: no title bar strip, the content (our toolbar)
+/// runs to the top edge and the traffic lights float over it. The title stays set (Mission
+/// Control, accessibility, the Window menu) but is not drawn. Idempotent.
+/// Returns the right edge (points, window coordinates) of the rightmost light, if known.
+pub fn unify_title_bar(win: &NSWindow) -> Option<f64> {
+    win.setStyleMask(win.styleMask() | NSWindowStyleMask::FullSizeContentView);
+    win.setTitlebarAppearsTransparent(true);
+    win.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+    lights_right_edge(win)
+}
+
+/// Right edge of the rightmost standard button, in window coordinates.
+pub fn lights_right_edge(win: &NSWindow) -> Option<f64> {
+    LIGHTS
+        .iter()
+        .filter_map(|&k| {
+            let b = light(win, k)?;
+            let bounds: NSRect = unsafe { msg_send![b, bounds] };
+            let frame: NSRect =
+                unsafe { msg_send![b, convertRect: bounds, toView: std::ptr::null::<AnyObject>()] };
+            Some(frame.origin.x + frame.size.width)
+        })
+        .reduce(f64::max)
+}
+
+/// Hides or shows the three traffic lights (page fullscreen in the window).
+pub fn set_lights_hidden(win: &NSWindow, hidden: bool) {
+    for k in LIGHTS {
+        if let Some(b) = light(win, k) {
+            let _: () = unsafe { msg_send![b, setHidden: hidden] };
+        }
+    }
+}
+
+/// Whether the first light is hidden (selftest).
+pub fn lights_hidden(win: &NSWindow) -> Option<bool> {
+    light(win, 0).map(|b| unsafe { msg_send![b, isHidden] })
+}
+
+/// (style mask has FullSizeContentView, titlebarAppearsTransparent, title visibility
+/// is Hidden) for the selftest.
+pub fn title_bar_state(win: &NSWindow) -> (bool, bool, bool) {
+    (
+        win.styleMask()
+            .contains(NSWindowStyleMask::FullSizeContentView),
+        win.titlebarAppearsTransparent(),
+        win.titleVisibility() == NSWindowTitleVisibility::Hidden,
+    )
 }

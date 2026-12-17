@@ -72,6 +72,21 @@ pub fn replaced_blocklist_page(browser: Option<&Browser>, frame: Option<&Frame>)
         && auth(|a| a.was_replaced(b.identifier()))
 }
 
+wrap_drag_handler! {
+    struct ToolbarDrag {}
+
+    impl DragHandler {
+        fn on_draggable_regions_changed(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            regions: Option<&[DraggableRegion]>,
+        ) {
+            window::set_drag_regions(regions.map(|r| r.to_vec()).unwrap_or_default());
+        }
+    }
+}
+
 wrap_client! {
     struct ShellClient { kind: Kind, router: Router }
 
@@ -82,6 +97,14 @@ wrap_client! {
 
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
             Some(ShellLifeSpan::new(self.kind, self.router.clone()))
+        }
+
+        fn drag_handler(&self) -> Option<DragHandler> {
+            // Only the toolbar page has `-webkit-app-region`; web pages cannot move the window.
+            match self.kind {
+                Kind::Toolbar => Some(ToolbarDrag::new()),
+                Kind::Tab => None,
+            }
         }
 
         fn load_handler(&self) -> Option<LoadHandler> {

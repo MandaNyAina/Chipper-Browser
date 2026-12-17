@@ -60,6 +60,11 @@ pub struct TabManager {
     /// A tab opened for the blocklist page whose browser did not exist yet: registered
     /// and loaded once its first page (about:blank) finished loading.
     pending_blocklist: Option<TabId>,
+    /// Traffic-light state (hidden in page fullscreen) and the measured tab-strip inset.
+    lights: crate::chrome_layout::Lights,
+    lights_inset: i32,
+    /// `mac::unify_title_bar` succeeded (the NSWindow exists).
+    title_bar_unified: bool,
 }
 
 /// The notice shown when a navigation to `url` is refused.
@@ -113,7 +118,55 @@ impl TabManager {
             fs_notice: Notice::new(),
             fs_overlay: Default::default(),
             pending_blocklist: None,
+            lights: Default::default(),
+            lights_inset: crate::chrome_layout::FALLBACK_INSET,
+            title_bar_unified: false,
         }
+    }
+
+    // -------------------------------------------------------------- unified title bar
+
+    /// Makes the window a unified-toolbar window (see `mac::unify_title_bar`). The NSWindow
+    /// may not exist yet: returns false then, and the caller retries. Does the work once.
+    pub fn unify_title_bar(&mut self) -> bool {
+        if self.title_bar_unified {
+            return true;
+        }
+        let Some(win) = crate::mac::ns_window(&self.window) else {
+            return false;
+        };
+        let right = crate::mac::unify_title_bar(&win);
+        self.lights_inset = crate::chrome_layout::inset_for_buttons(right);
+        self.title_bar_unified = true;
+        crate::selftest_hook!(on_title_bar_unified(self.lights_inset));
+        self.sync_lights();
+        true
+    }
+
+    /// Applies the lights state: hides / shows the buttons and tells the toolbar how much
+    /// room to leave at the left of the tab strip.
+    fn sync_lights(&self) {
+        if self.title_bar_unified
+            && let Some(win) = crate::mac::ns_window(&self.window)
+        {
+            crate::mac::set_lights_hidden(&win, self.lights.hide_buttons());
+        }
+        self.push_chrome();
+    }
+
+    /// Pushes `chrome.changed` (the tab strip's left inset) to the toolbar.
+    fn push_chrome(&self) {
+        let inset = if self.title_bar_unified {
+            self.lights.inset(self.lights_inset)
+        } else {
+            0
+        };
+        self.push_event(&bridge::chrome_event(inset));
+    }
+
+    /// Current tab-strip inset (selftest).
+    pub fn strip_inset(&self) -> i32 {
+        self.lights.inset(self.lights_inset)
     }
 
     /// Opens a tab on `url` (passed through `resolve_input`) and activates it. A URL on
@@ -705,6 +758,8 @@ impl TabManager {
         bounds: Rect,
     ) {
         if completed {
+            self.lights.set_os_fullscreen(is_fullscreen);
+            self.sync_lights();
             let steps = self.fs.transition_completed(is_fullscreen);
             self.run_steps(steps);
         } else {
@@ -740,6 +795,10 @@ impl TabManager {
                     // active tab covers the whole content area of the window.
                     self.toolbar.set_visible((!hidden) as i32);
                     self.window.layout();
+                    // The traffic lights would float over the page: hide them with the
+                    // toolbar, show them again with it.
+                    self.lights.set_chrome_hidden(hidden);
+                    self.sync_lights();
                     if let Some(active) = self.list.active_id() {
                         self.focus_view(active);
                     }
@@ -802,6 +861,7 @@ impl TabManager {
     /// The toolbar page (re)loaded: send the state, and the blocklist warning if any.
     pub fn on_toolbar_loaded(&self) {
         self.broadcast();
+        self.push_chrome();
         self.push_event(&bridge::bookmarks_changed_event(&self.bookmarks()));
         if let Some(w) = service().warning() {
             self.notice(w);
