@@ -957,7 +957,7 @@ pub fn start(base: &str) {
     });
     s.then(1500, |t| {
         let hp = var_u32("hp");
-        let n = t.new_popup_tab("about:blank", bid(t, hp));
+        let n = t.new_popup_tab("about:blank", bid(t, hp), false);
         set_var("pop", json!(n));
     });
     s.then(1500, |t| {

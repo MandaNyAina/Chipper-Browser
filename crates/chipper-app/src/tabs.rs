@@ -219,8 +219,9 @@ impl TabManager {
     /// Opens a tab for a popup request of the page shown by browser `opener_browser`, in
     /// the BACKGROUND: it takes neither the focus nor the active tab (a page's popup is
     /// never what the user was looking at). The tab counts as an untouched popup until the
-    /// user navigates it themselves. Returns 0 if nothing was opened.
-    pub fn new_popup_tab(&mut self, url: &str, opener_browser: i32) -> TabId {
+    /// user navigates it themselves; `user_link`: a link the user clicked (never checked by
+    /// the popup engine). Returns 0 if nothing was opened.
+    pub fn new_popup_tab(&mut self, url: &str, opener_browser: i32, user_link: bool) -> TabId {
         let opener = self.id_for_browser(opener_browser);
         let opener_url = opener
             .and_then(|o| self.list.get(o))
@@ -239,7 +240,9 @@ impl TabManager {
                 PopupTab {
                     opener,
                     opener_url,
-                    engaged: false,
+                    // A link the user clicked is theirs from the start: the popup engine
+                    // never applies to it (not even to its first navigation).
+                    engaged: user_link,
                 },
             );
         }

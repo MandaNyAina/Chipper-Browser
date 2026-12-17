@@ -99,8 +99,8 @@ pub fn is_ad_popup(url: &str, opener_url: &str) -> bool {
 pub fn on_popup(source: i32, user_gesture: bool, target_url: String, opener_url: &str) -> Verdict {
     // The live user's list: a listed target never opens (silently). Same for an ad.
     let blocklist = crate::blocklist_service::service().snapshot();
-    let ad = !is_user_clicked_link(source, user_gesture, &target_url)
-        && is_ad_popup(&target_url, opener_url);
+    let user_link = is_user_clicked_link(source, user_gesture, &target_url);
+    let ad = !user_link && is_ad_popup(&target_url, opener_url);
     let verdict = POLICY.with(|p| {
         p.borrow_mut().decide(
             source,
@@ -120,7 +120,7 @@ pub fn on_popup(source: i32, user_gesture: bool, target_url: String, opener_url:
     }
     match verdict {
         Verdict::Allow => tabs_task(move |t| {
-            t.new_popup_tab(&target_url, source);
+            t.new_popup_tab(&target_url, source, user_link);
         }),
         Verdict::DenyNoGesture { notify: true } => {
             tabs_task(|t| t.notice("Pop-up blocked (it was not opened by a click)."))

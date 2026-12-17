@@ -748,7 +748,7 @@ document.querySelector('#tabs .tab:nth-child(12) .tab-main').focus()})()"
             .browser(var_u32("o"))
             .map(|b| b.identifier())
             .unwrap_or(-1);
-        let p = t.new_popup_tab(&at_host(&base_of(), "ok", "target.html?close=1"), ob);
+        let p = t.new_popup_tab(&at_host(&base_of(), "ok", "target.html?close=1"), ob, false);
         set_var("p", json!(p));
     });
     s.then(1500, |t| {
@@ -777,7 +777,7 @@ document.querySelector('#tabs .tab:nth-child(12) .tab-main').focus()})()"
         // A background popup closes: the active tab does not change.
         let (o, y) = (var_u32("o"), var_u32("y"));
         let ob = t.browser(o).map(|b| b.identifier()).unwrap_or(-1);
-        let p = t.new_popup_tab(&at_host(&base_of(), "ok", "target.html?close=2"), ob);
+        let p = t.new_popup_tab(&at_host(&base_of(), "ok", "target.html?close=2"), ob, false);
         t.activate(y);
         set_var("p2", json!(p));
     });
