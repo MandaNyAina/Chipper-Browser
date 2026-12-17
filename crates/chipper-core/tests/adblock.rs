@@ -336,3 +336,22 @@ fn non_regex_lines_are_never_touched() {
     assert_eq!(n, 0);
     assert_eq!(out, list);
 }
+
+#[test]
+fn cross_site_follows_the_registrable_domain() {
+    use chipper_core::adblock::is_cross_site;
+    assert!(is_cross_site(
+        "https://ads.other.example/x",
+        "https://news.example/"
+    ));
+    assert!(!is_cross_site(
+        "https://cdn.news.example/x",
+        "https://www.news.example/a"
+    ));
+    assert!(!is_cross_site(
+        "https://news.example/b",
+        "https://news.example/a"
+    ));
+    assert!(!is_cross_site("about:blank", "https://news.example/"));
+    assert!(!is_cross_site("https://a.example/", ""));
+}

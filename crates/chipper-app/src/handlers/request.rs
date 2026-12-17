@@ -117,8 +117,19 @@ wrap_request_handler! {
             user_gesture: i32,
             is_redirect: i32,
         ) -> i32 {
-            let url = request.map(|r| string(&r.url())).unwrap_or_default();
+            let url = request
+                .as_ref()
+                .map(|r| string(&r.url()))
+                .unwrap_or_default();
+            let request_transition = request
+                .as_ref()
+                .map(|r| *r.transition_type().as_ref() as u32)
+                .unwrap_or(0);
             let main = frame.as_ref().map(|f| f.is_main() == 1).unwrap_or(false);
+            let current_url = frame
+                .as_ref()
+                .map(|f| string(&f.url()))
+                .unwrap_or_default();
             let id = bid(&browser);
             let mut d = navigation_decision(&url, |u| service().is_listed(u));
             // Every main-frame navigation goes through the registry, so the one-shot
@@ -130,6 +141,16 @@ wrap_request_handler! {
                 d = NavDecision::Allow;
             }
             crate::selftest_hook!(on_tab_navigation(id, &url, main, is_redirect != 0, d));
+            if d == NavDecision::Allow && main && is_redirect == 0 {
+                // Tab-under: a script sending this tab to an ad, or to another site right
+                // after an ad popup was refused (see `handlers::tab_under`).
+                let transition = request_transition;
+                let current = current_url;
+                if popup::tab_under_blocked(id, transition, user_gesture != 0, &url, &current) {
+                    crate::selftest_hook!(on_tab_under(id, &url));
+                    return 1;
+                }
+            }
             if d == NavDecision::Allow {
                 if main {
                     // A tab a page opened (and the user has not driven yet) may not land

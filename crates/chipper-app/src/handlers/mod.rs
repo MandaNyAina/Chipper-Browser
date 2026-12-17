@@ -15,6 +15,7 @@ pub mod permission;
 pub mod popup;
 pub mod popup_policy;
 pub mod request;
+pub mod tab_under;
 
 use cef::RequestHandler;
 

@@ -142,6 +142,15 @@ pub fn on_popup(
     });
 }
 
+/// A main-frame navigation was cancelled by the tab-under guard.
+pub fn on_tab_under(browser: i32, url: &str) {
+    log(format!("tab-under cancelled b{browser} {url}"));
+    rec(|r| {
+        r.navigations
+            .push((browser, url.to_string(), true, false, "DenyTabUnder".into()))
+    });
+}
+
 pub fn on_pac_applied(hosts: &[String], ok: bool) {
     log(format!("PAC applied ok={ok} hosts={hosts:?}"));
     rec(|r| r.pac.push((hosts.to_vec(), ok)));

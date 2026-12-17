@@ -4,6 +4,7 @@
 ||docfix-ad.test.example^$document
 ||dom-ad.test.example^$popup,domain=pop-opener.test.example
 ||el-ad.test.example^$script
+||plainad.test.example^
 ||filler0.invalid^
 ||filler1.invalid^
 ||filler2.invalid^

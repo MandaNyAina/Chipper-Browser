@@ -65,6 +65,7 @@ pub fn start(base: &str) {
     let base = base.to_string();
     let mut s = Seq(0);
     popups(&mut s, &base);
+    tab_under(&mut s, &base);
     tab_strip(&mut s, &base);
     filter_lists(&mut s, &base);
     privacy(&mut s, &base);
@@ -91,6 +92,7 @@ fn popups(s: &mut Seq, base: &str) {
             "popup_engine_has_the_fixture_rules",
             hit("http://popfix-ad.test.example/x")
                 && hit("http://docfix-ad.test.example/x")
+                && hit("http://plainad.test.example/x")
                 && !hit("http://clean.test.example/x"),
             json!({"engine": engine.is_some()}),
         );
@@ -415,6 +417,146 @@ fn popups(s: &mut Seq, base: &str) {
         t.close(p);
         t.close(var_u32("plink"));
     });
+}
+
+// ------------------------------------------------------------------ 1b. tab-under guard
+
+/// Hosts under `other-site.example` are another site than the `127.0.0.1` fixture pages.
+fn tab_under(s: &mut Seq, base: &str) {
+    // A refused ad popup, then a timer sends the tab to another site: cancelled.
+    let b = base.to_string();
+    s.then(500, move |t| {
+        let o = t.new_tab(&format!("{b}/tu-refused.html"));
+        set_var("tu_a", json!(o));
+    });
+    s.then(2000, |t| {
+        click(t, var_u32("tu_a"), 200, 40);
+    });
+    s.then(2500, move |t| {
+        let nav = navs("tu=refused");
+        let v = verdicts("tu=ad");
+        let o = var_u32("tu_a");
+        check(
+            "redirect_after_a_refused_ad_popup_is_cancelled",
+            count(&nav, "DenyTabUnder") == 1
+                && count(&v, "DenyAd") == 1
+                && server_hits("tu=refused") == Some(0)
+                && find(t, o)["url"]
+                    .as_str()
+                    .is_some_and(|u| u.contains("tu-refused.html")),
+            json!({"navigations": nav, "verdicts": v, "hits": server_hits("tu=refused"),
+                   "url": find(t, o)["url"]}),
+        );
+    });
+    // A typed navigation of that same tab, right after: allowed.
+    let b = base.to_string();
+    s.then(300, move |t| {
+        t.navigate(
+            var_u32("tu_a"),
+            &format!(
+                "http://hop.other-site.example:{}/target.html?tu=typed",
+                port_of(&b)
+            ),
+        );
+    });
+    s.then(2000, |t| {
+        let nav = navs("tu=typed");
+        check(
+            "typed_navigation_right_after_a_refused_popup_is_allowed",
+            count(&nav, "DenyTabUnder") == 0
+                && nav.iter().any(|n| n == "Allow")
+                && find(t, var_u32("tu_a"))["url"]
+                    .as_str()
+                    .is_some_and(|u| u.contains("tu=typed")),
+            json!({"navigations": nav, "url": find(t, var_u32("tu_a"))["url"]}),
+        );
+        t.close(var_u32("tu_a"));
+    });
+    // The same redirect without a refused popup before it: allowed.
+    let b = base.to_string();
+    s.then(500, move |t| {
+        let o = t.new_tab(&format!("{b}/tu-plain.html"));
+        set_var("tu_b", json!(o));
+    });
+    s.then(3500, |t| {
+        let nav = navs("tu=plain");
+        check(
+            "cross_site_hop_without_a_refused_popup_is_allowed",
+            count(&nav, "DenyTabUnder") == 0
+                && find(t, var_u32("tu_b"))["url"]
+                    .as_str()
+                    .is_some_and(|u| u.contains("tu=plain")),
+            json!({"navigations": nav, "url": find(t, var_u32("tu_b"))["url"]}),
+        );
+        t.close(var_u32("tu_b"));
+    });
+    // A link the user clicks right after a refused ad popup: allowed.
+    let b = base.to_string();
+    s.then(500, move |t| {
+        let o = t.new_tab(&format!("{b}/tu-click.html"));
+        set_var("tu_c", json!(o));
+    });
+    s.then(2000, |t| {
+        click(t, var_u32("tu_c"), 200, 40);
+    });
+    s.then(700, |t| {
+        click(t, var_u32("tu_c"), 200, 140);
+    });
+    s.then(2000, |t| {
+        let nav = navs("tu=click");
+        let v = verdicts("tu=ad2");
+        check(
+            "link_the_user_clicks_right_after_a_refused_popup_is_allowed",
+            count(&v, "DenyAd") == 1
+                && count(&nav, "DenyTabUnder") == 0
+                && find(t, var_u32("tu_c"))["url"]
+                    .as_str()
+                    .is_some_and(|u| u.contains("tu=click")),
+            json!({"navigations": nav, "verdicts": v, "url": find(t, var_u32("tu_c"))["url"]}),
+        );
+        t.close(var_u32("tu_c"));
+    });
+    // A script sends the tab to a host the ad lists name: cancelled, with no popup before.
+    let b = base.to_string();
+    s.then(500, move |t| {
+        let o = t.new_tab(&format!("{b}/tu-adnav.html"));
+        set_var("tu_d", json!(o));
+    });
+    s.then(3500, |t| {
+        let nav = navs("tu=adnav");
+        check(
+            "script_navigation_to_an_ad_host_is_cancelled",
+            count(&nav, "DenyTabUnder") == 1
+                && server_hits("tu=adnav") == Some(0)
+                && find(t, var_u32("tu_d"))["url"]
+                    .as_str()
+                    .is_some_and(|u| u.contains("tu-adnav.html")),
+            json!({"navigations": nav, "hits": server_hits("tu=adnav"),
+                   "url": find(t, var_u32("tu_d"))["url"]}),
+        );
+        t.close(var_u32("tu_d"));
+    });
+}
+
+/// Decisions recorded for main-frame navigations to URLs containing `needle`.
+fn navs(needle: &str) -> Vec<String> {
+    rec(|r| {
+        r.navigations
+            .iter()
+            .filter(|n| n.1.contains(needle))
+            .map(|n| n.4.clone())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// The port of a `http://host:port` base URL.
+fn port_of(base: &str) -> String {
+    base.rsplit(':')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('/')
+        .to_string()
 }
 
 // ------------------------------------------------------------------ 2. tab strip

@@ -331,6 +331,15 @@ pub fn drop_bad_regex(list: &str) -> (std::borrow::Cow<'_, str>, usize) {
     (std::borrow::Cow::Owned(out), dropped)
 }
 
+/// Whether `url` is on another site (registrable domain) than the page `from_url`, by the
+/// engine's own third-party rule. False when either is not a web URL.
+pub fn is_cross_site(url: &str, from_url: &str) -> bool {
+    if !is_web_url(url) || !is_web_url(from_url) {
+        return false;
+    }
+    Request::new(url, from_url, "document", "get").is_ok_and(|r| r.is_third_party)
+}
+
 /// True for http, https, ws and wss URLs only.
 pub(crate) fn is_web_url(url: &str) -> bool {
     url::Url::parse(url)

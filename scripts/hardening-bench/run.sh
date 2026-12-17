@@ -27,7 +27,7 @@ else
   ENVV+=(CHIPPER_NO_ADLIST_FETCH=1)
 fi
 env HOME="$OUT/home" CHIPPER_SELFTEST=http://127.0.0.1:$PORT \
-  CHIPPER_SELFTEST_HOST_RULES="MAP *.test.example 127.0.0.1, MAP *.test.example. 127.0.0.1" \
+  CHIPPER_SELFTEST_HOST_RULES="MAP *.test.example 127.0.0.1, MAP *.test.example. 127.0.0.1, MAP *.other-site.example 127.0.0.1" \
   CHIPPER_PROFILE_DIR="$OUT/profile" CHIPPER_SELFTEST_SHOTS="$OUT/shots" "${ENVV[@]}" \
   "$APP" > "$OUT/selftest.out" 2> "$OUT/selftest.err" &
 AP=$!
