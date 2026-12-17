@@ -135,8 +135,11 @@ impl TabManager {
         let Some(win) = crate::mac::ns_window(&self.window) else {
             return false;
         };
-        let right = crate::mac::unify_title_bar(&win);
-        self.lights_inset = crate::chrome_layout::inset_for_buttons(right);
+        crate::mac::unify_title_bar(&win);
+        // The inset comes from the same geometry the buttons are placed with.
+        self.lights_inset = crate::chrome_layout::strip_inset_for(
+            crate::mac::light_size(&win).unwrap_or(crate::chrome_layout::FALLBACK_LIGHT),
+        );
         self.title_bar_unified = true;
         crate::selftest_hook!(on_title_bar_unified(self.lights_inset));
         self.sync_lights();

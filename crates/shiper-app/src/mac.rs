@@ -18,7 +18,9 @@ use objc2_app_kit::{
     NSUserInterfaceValidations, NSValidatedUserInterfaceItem, NSView, NSWindow, NSWindowStyleMask,
     NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSBundle, NSObjectNSThreadPerformAdditions, NSRect, ns_string};
+use objc2_foundation::{
+    NSBundle, NSObjectNSThreadPerformAdditions, NSPoint, NSRect, NSSize, NSString, ns_string,
+};
 use std::{cell::Cell, ptr};
 
 define_class! {
@@ -284,7 +286,210 @@ pub fn unify_title_bar(win: &NSWindow) -> Option<f64> {
     win.setStyleMask(win.styleMask() | NSWindowStyleMask::FullSizeContentView);
     win.setTitlebarAppearsTransparent(true);
     win.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+    place_lights(win);
+    watch_lights(win);
     lights_right_edge(win)
+}
+
+/// Size (width, height) of a traffic light, the largest of the three; `None` before the
+/// buttons exist.
+pub fn light_size(win: &NSWindow) -> Option<(f64, f64)> {
+    LIGHTS
+        .iter()
+        .filter_map(|&k| {
+            let b = light(win, k)?;
+            let bounds: NSRect = unsafe { msg_send![b, bounds] };
+            Some((bounds.size.width, bounds.size.height))
+        })
+        .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
+}
+
+fn set_frame_if_changed(view: &AnyObject, want: NSRect) {
+    let cur: NSRect = unsafe { msg_send![view, frame] };
+    if cur != want {
+        let _: () = unsafe { msg_send![view, setFrame: want] };
+    }
+}
+
+/// Puts the three traffic lights on the middle line of the tab row
+/// ([`crate::chrome_layout::lights_geometry`]). AppKit lays the buttons out in a title bar
+/// container about 28 pt tall at the top of the window; the container is made exactly one
+/// tab row tall (as Chrome and Electron do) and the buttons are moved inside it. AppKit
+/// resets all of this on resize, fullscreen, appearance and key changes: [`watch_lights`]
+/// calls this again then. A no-op in macOS fullscreen (the system owns the lights).
+/// Returns whether anything was placed.
+pub fn place_lights(win: &NSWindow) -> bool {
+    use crate::chrome_layout::{TAB_ROW_HEIGHT, lights_geometry};
+    if win.styleMask().contains(NSWindowStyleMask::FullScreen) {
+        return false;
+    }
+    let (Some(close), Some(size)) = (light(win, 0), light_size(win)) else {
+        return false;
+    };
+    let g = lights_geometry(size);
+    let row = TAB_ROW_HEIGHT as f64;
+    // SAFETY (all msg_send below): live AppKit views reached from the close button; nil
+    // checked at every step.
+    let tb: *mut AnyObject = unsafe { msg_send![close, superview] };
+    let Some(tb) = (unsafe { tb.as_ref() }) else {
+        return false;
+    };
+    let container: *mut AnyObject = unsafe { msg_send![tb, superview] };
+    let Some(container) = (unsafe { container.as_ref() }) else {
+        return false;
+    };
+    let frame_view: *mut AnyObject = unsafe { msg_send![container, superview] };
+    if let Some(fv) = unsafe { frame_view.as_ref() } {
+        let fb: NSRect = unsafe { msg_send![fv, bounds] };
+        let cf: NSRect = unsafe { msg_send![container, frame] };
+        set_frame_if_changed(
+            container,
+            NSRect::new(
+                NSPoint::new(cf.origin.x, fb.size.height - row),
+                NSSize::new(cf.size.width, row),
+            ),
+        );
+    }
+    let cb: NSRect = unsafe { msg_send![container, bounds] };
+    set_frame_if_changed(
+        tb,
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(cb.size.width, row)),
+    );
+    for (k, x) in LIGHTS.iter().zip(g.xs) {
+        if let Some(b) = light(win, *k) {
+            let f: NSRect = unsafe { msg_send![b, frame] };
+            if f.origin.x != x || f.origin.y != g.y_in_row {
+                let _: () = unsafe { msg_send![b, setFrameOrigin: NSPoint::new(x, g.y_in_row)] };
+            }
+        }
+    }
+    true
+}
+
+/// Vertical centre of the three lights measured down from the top of the window, and of
+/// each button separately (selftest).
+pub fn lights_centres_from_top(win: &NSWindow) -> Vec<f64> {
+    let wh = win.frame().size.height;
+    LIGHTS
+        .iter()
+        .filter_map(|&k| {
+            let b = light(win, k)?;
+            let bounds: NSRect = unsafe { msg_send![b, bounds] };
+            let r: NSRect =
+                unsafe { msg_send![b, convertRect: bounds, toView: std::ptr::null::<AnyObject>()] };
+            Some(wh - (r.origin.y + r.size.height / 2.0))
+        })
+        .collect()
+}
+
+thread_local! {
+    static LIGHTS_WATCH: std::cell::RefCell<Option<(Retained<LightsWatcher>, Retained<NSWindow>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+define_class! {
+    /// Receiver of the NSWindow / system notifications after which AppKit may have put the
+    /// traffic lights back at their default place.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    struct LightsWatcher;
+
+    impl LightsWatcher {
+        #[unsafe(method(relayout:))]
+        unsafe fn relayout(&self, _note: Option<&AnyObject>) {
+            reapply_lights();
+            // AppKit's own layout pass can run after the notification: once more next turn.
+            let _: () = unsafe {
+                msg_send![self, performSelector: sel!(settle:), withObject: ptr::null::<AnyObject>(), afterDelay: 0.0f64]
+            };
+        }
+
+        /// KVO on `effectiveAppearance` (theme change, ours or the system's).
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        unsafe fn observe(
+            &self,
+            _key: Option<&AnyObject>,
+            _object: Option<&AnyObject>,
+            _change: Option<&AnyObject>,
+            _context: *mut std::ffi::c_void,
+        ) {
+            reapply_lights();
+        }
+
+        #[unsafe(method(settle:))]
+        unsafe fn settle(&self, _o: Option<&AnyObject>) {
+            reapply_lights();
+        }
+    }
+
+    unsafe impl NSObjectProtocol for LightsWatcher {}
+}
+
+/// Re-places the lights now (the window being watched).
+pub fn reapply_lights() {
+    LIGHTS_WATCH.with(|w| {
+        if let Some((_, win)) = w.borrow().as_ref() {
+            place_lights(win);
+        }
+    });
+}
+
+/// Subscribes to everything after which AppKit may reset the lights: live resize and
+/// resize, fullscreen enter / exit, becoming key, screen / backing change, deminiaturize,
+/// and the system appearance change. Once per process.
+fn watch_lights(win: &NSWindow) {
+    if LIGHTS_WATCH.with(|w| w.borrow().is_some()) {
+        return;
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let this = LightsWatcher::alloc(mtm).set_ivars(());
+    let watcher: Retained<LightsWatcher> = unsafe { msg_send![super(this), init] };
+    let retained_win: Retained<NSWindow> = unsafe {
+        Retained::retain(win as *const NSWindow as *mut NSWindow).expect("window is not null")
+    };
+    let nc: Option<Retained<AnyObject>> = objc2::runtime::AnyClass::get(c"NSNotificationCenter")
+        .map(|c| unsafe { msg_send![c, defaultCenter] });
+    if let Some(nc) = nc {
+        for name in [
+            "NSWindowDidResizeNotification",
+            "NSWindowDidEndLiveResizeNotification",
+            "NSWindowDidEnterFullScreenNotification",
+            "NSWindowDidExitFullScreenNotification",
+            "NSWindowDidBecomeKeyNotification",
+            "NSWindowDidChangeScreenNotification",
+            "NSWindowDidChangeBackingPropertiesNotification",
+            "NSWindowDidDeminiaturizeNotification",
+            "NSWindowDidChangeOcclusionStateNotification",
+        ] {
+            let n = NSString::from_str(name);
+            let _: () = unsafe {
+                msg_send![&*nc, addObserver: &*watcher, selector: sel!(relayout:), name: &*n, object: win]
+            };
+        }
+    }
+    // Appearance changes (light / dark): KVO on the window and on the app.
+    let key = NSString::from_str("effectiveAppearance");
+    let app = NSApp(mtm);
+    for obj in [
+        win as *const NSWindow as *const AnyObject,
+        &*app as *const NSApplication as *const AnyObject,
+    ] {
+        let _: () = unsafe {
+            msg_send![obj, addObserver: &*watcher, forKeyPath: &*key, options: 0usize, context: ptr::null_mut::<std::ffi::c_void>()]
+        };
+    }
+    let dnc: Option<Retained<AnyObject>> =
+        objc2::runtime::AnyClass::get(c"NSDistributedNotificationCenter")
+            .map(|c| unsafe { msg_send![c, defaultCenter] });
+    if let Some(dnc) = dnc {
+        let n = NSString::from_str("AppleInterfaceThemeChangedNotification");
+        let _: () = unsafe {
+            msg_send![&*dnc, addObserver: &*watcher, selector: sel!(relayout:), name: &*n, object: ptr::null::<AnyObject>()]
+        };
+    }
+    LIGHTS_WATCH.with(|w| *w.borrow_mut() = Some((watcher, retained_win)));
 }
 
 /// Right edge of the rightmost standard button, in window coordinates.
