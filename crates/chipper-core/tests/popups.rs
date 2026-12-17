@@ -29,11 +29,10 @@ fn unlisted_url_opens_a_tab() {
 }
 
 #[test]
-fn about_blank_opens_a_tab() {
-    assert_eq!(
-        decide_open("about:blank", &pats(&["evil.com"])),
-        OpenDecision::OpenTab
-    );
+fn blank_targets_are_denied() {
+    for blank in ["about:blank", "", "  ", "ABOUT:BLANK", "about:blank#x"] {
+        assert_eq!(decide_open(blank, &[]), OpenDecision::Deny, "{blank:?}");
+    }
 }
 
 #[test]

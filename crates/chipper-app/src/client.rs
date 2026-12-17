@@ -285,7 +285,14 @@ wrap_life_span_handler! {
             // Applies to sub-frames (ad iframes) too: the source is the whole browser.
             if self.kind == Kind::Tab {
                 let (id, url) = (bid(&browser), text(target_url));
-                let _verdict = handlers::popup::on_popup(id, user_gesture != 0, url.clone());
+                // The opener page: the tab's top-level page, whichever frame called.
+                let opener = browser
+                    .as_ref()
+                    .and_then(|b| b.main_frame())
+                    .map(|f| CefString::from(&f.url()).to_string())
+                    .unwrap_or_default();
+                let _verdict =
+                    handlers::popup::on_popup(id, user_gesture != 0, url.clone(), &opener);
                 crate::selftest_hook!(on_popup(id, user_gesture != 0, &url, _verdict));
             }
             1

@@ -150,6 +150,23 @@ impl BlocklistService {
             )
         })
     }
+
+    /// Whether the ad engine's popup rules list `url`, a popup target or a top-level
+    /// navigation of a tab a page opened (`AdEngine::check_popup`, `opener_url` is the page
+    /// that opened it). Same panic handling as [`Self::should_block`]; on a panic the
+    /// answer is "not an ad" (the user's list still applies elsewhere).
+    pub fn ad_popup_blocked(&self, ads: Option<&AdEngine>, url: &str, opener_url: &str) -> bool {
+        let Some(engine) = ads else { return false };
+        guarded(
+            || engine.check_popup(url, opener_url),
+            || false,
+            || {
+                if crate::adblock_runtime::shared().discard(engine) {
+                    crate::adblock_runtime::rebuild_in_background();
+                }
+            },
+        )
+    }
 }
 
 /// Runs `primary`; if it panics, runs `on_panic` then `fallback`. If the fallback panics

@@ -158,3 +158,100 @@ fn object_types_are_mapped() {
     assert!(e.check("https://ads.example.com/a", SRC, "object_subrequest"));
     assert!(!e.check("https://ads.example.com/a", SRC, "script"));
 }
+
+// ------------------------------------------------------------------ popup engine
+
+const OPENER: &str = "https://stream.example/watch";
+
+#[test]
+fn popup_rules_are_effective_for_popup_targets() {
+    let e = AdEngine::from_rules("||omg10.com^$popup\n||example.org^$document\n");
+    assert!(e.check_popup("https://omg10.com/afu.php?zoneid=1", OPENER));
+    assert!(e.check_popup("https://sub.omg10.com/x", OPENER));
+    assert!(e.check_popup("https://example.org/", OPENER));
+    assert!(!e.check_popup("https://other.example/", OPENER));
+    assert!(!e.check_popup("https://notomg10.com/", OPENER));
+    // Non-web targets are not the engine's business (the policy denies them).
+    assert!(!e.check_popup("about:blank", OPENER));
+    assert!(!e.check_popup("javascript:alert(1)", OPENER));
+    assert!(!e.check_popup("", OPENER));
+}
+
+#[test]
+fn popup_rules_do_not_leak_into_the_subresource_engine() {
+    let e = AdEngine::from_rules("||omg10.com^$popup\n||example.org^$document\n");
+    // A page may load scripts and images from these hosts: only the popup / navigation is an ad.
+    assert!(!e.check("https://omg10.com/lib.js", OPENER, "script"));
+    assert!(!e.check("https://example.org/a.png", OPENER, "image"));
+    assert!(!e.check("https://omg10.com/", OPENER, "main_frame"));
+}
+
+#[test]
+fn plain_resource_rules_do_not_make_popups_blocked() {
+    let e = AdEngine::from_rules("||ads.example^\n||trk.example^$script\n/banner$image\n");
+    assert!(e.check("https://ads.example/x.js", OPENER, "script"));
+    assert!(!e.check_popup("https://ads.example/x", OPENER));
+    assert!(!e.check_popup("https://trk.example/x", OPENER));
+}
+
+#[test]
+fn popup_options_third_party_and_domain_use_the_opener() {
+    let e = AdEngine::from_rules(
+        "||tp.example^$popup,third-party\n||fp.example^$popup,~third-party\n||only.example^$popup,domain=stream.example|b.example\n||not.example^$popup,domain=~stream.example\n",
+    );
+    // third-party: the target's site differs from the opener's.
+    assert!(e.check_popup("https://tp.example/a", OPENER));
+    assert!(!e.check_popup("https://tp.example/a", "https://tp.example/page"));
+    assert!(!e.check_popup("https://fp.example/a", OPENER));
+    assert!(e.check_popup("https://fp.example/a", "https://fp.example/page"));
+    // $domain= is matched against the opener page.
+    assert!(e.check_popup("https://only.example/a", OPENER));
+    assert!(!e.check_popup("https://only.example/a", "https://news.example/"));
+    assert!(!e.check_popup("https://not.example/a", OPENER));
+    assert!(e.check_popup("https://not.example/a", "https://news.example/"));
+}
+
+#[test]
+fn popup_exception_rules_allow_the_popup() {
+    let e = AdEngine::from_rules("||ad.example^$popup\n@@||ad.example/ok^$popup\n");
+    assert!(e.check_popup("https://ad.example/x", OPENER));
+    assert!(!e.check_popup("https://ad.example/ok/x", OPENER));
+    let e =
+        AdEngine::from_rules("||ad.example^$popup\n@@||ad.example^$popup,domain=stream.example\n");
+    assert!(!e.check_popup("https://ad.example/x", OPENER));
+    assert!(e.check_popup("https://ad.example/x", "https://news.example/"));
+}
+
+#[test]
+fn popup_rules_rewrite_and_filter() {
+    use chipper_core::adblock::popup_rules;
+    let list =
+        "[Adblock Plus 2.0]\n! comment\n||omg10.com^$popup\n||a.example^$popup,third-party\n\
+||b.example^$document,domain=x.example\n||c.example^$all\n@@||d.example^$popup\n\
+||e.example^$script\n||f.example^$popup,script\n||g.example^$popup,csp=default-src 'none'\n\
+example.com##.banner\n||h.example^\n||i.example^$popup,redirect=noop.js\n";
+    let out = popup_rules(list);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "||omg10.com^$document",
+            "||a.example^$document,third-party",
+            "||b.example^$document,domain=x.example",
+            "||c.example^$document",
+            "@@||d.example^$document",
+        ]
+    );
+}
+
+#[test]
+fn serialized_engine_keeps_the_popup_engine() {
+    let e = AdEngine::from_rules("||omg10.com^$popup\n||ads.example^\n");
+    let r = AdEngine::from_serialized(&e.serialize()).unwrap();
+    assert!(r.check_popup("https://omg10.com/x", OPENER));
+    assert!(r.check("https://ads.example/x.js", OPENER, "script"));
+    // Truncated or foreign data is refused, never a panic.
+    let bytes = e.serialize();
+    assert!(AdEngine::from_serialized(&bytes[..bytes.len() / 2]).is_err());
+    assert!(AdEngine::from_serialized(&bytes[..10]).is_err());
+}

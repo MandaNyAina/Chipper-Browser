@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::sync::{Mutex, OnceLock};
 
 mod final_fix;
+mod hardening;
 mod home;
 mod task5;
 mod task6;
@@ -270,6 +271,10 @@ pub fn start() {
         later(3000, move || final_fix::start(&base));
         return;
     }
+    if std::env::var("CHIPPER_SELFTEST_ONLY").as_deref() == Ok("hardening") {
+        later(3000, move || hardening::start(&base));
+        return;
+    }
     if std::env::var("CHIPPER_SELFTEST_ONLY").as_deref() == Ok("home") {
         later(3000, move || home::start(&base));
         return;
@@ -517,7 +522,8 @@ pub fn start() {
     });
 
     // 4b. Popup abuse: a page calling window.open in a loop without a gesture opens
-    // nothing (one notice); 7 real clicks open exactly 5 tabs (cap 5 per 10 s).
+    // nothing (one notice); 7 real clicks within a few ms (one gesture burst) open
+    // exactly 1 tab (one popup per click, see handlers::popup_policy).
     let b4 = base.clone();
     at(27000, move |t| {
         set_var("count_before_loop", json!(t.snapshot().len()));
@@ -560,7 +566,7 @@ pub fn start() {
             }),
         );
         set_var("count_before_clicks", json!(tabs.len()));
-        // 7 real clicks, each a user gesture opening one popup.
+        // 7 real clicks back to back, each a user gesture opening one popup.
         if let Some(host) = t.browser(l).and_then(|x| x.host()) {
             let e = MouseEvent {
                 x: 200,
@@ -588,11 +594,16 @@ pub fn start() {
         })
         .unwrap_or_default();
         check(
-            "gesture_popups_capped_at_5_per_10s",
-            burst == 5
-                && tabs.len() == before + 5
+            "gesture_popups_one_per_click_burst",
+            burst == 1
+                && tabs.len() == before + 1
                 && verdicts.len() == 7
-                && verdicts.iter().filter(|v| *v == "Allow").count() == 5,
+                && verdicts.iter().filter(|v| *v == "Allow").count() == 1
+                && verdicts
+                    .iter()
+                    .filter(|v| v.starts_with("DenyOneAtATime"))
+                    .count()
+                    == 6,
             json!({"burst_tabs": burst, "tabs": tabs.len(), "before": before, "gesture_verdicts": verdicts}),
         );
     });

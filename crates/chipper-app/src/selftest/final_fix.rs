@@ -190,8 +190,8 @@ pub fn start(base: &str) {
         s.then(500, |t| {
             let p = tab_with(t, "short.html?d=600");
             check(
-                "a_popup_opens_in_the_foreground",
-                p.is_some() && t.active_id() == p,
+                "a_popup_opens_in_the_background",
+                p.is_some() && t.active_id() == Some(var_u32("a_opener")),
                 json!({"popup": p, "active": t.active_id()}),
             );
         });

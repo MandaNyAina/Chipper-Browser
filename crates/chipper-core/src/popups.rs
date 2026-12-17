@@ -13,13 +13,12 @@ pub enum OpenDecision {
 }
 
 /// Decides whether a popup/new-window request for `url` may open a tab, given the active
-/// blocklist `patterns`. Only http(s) URLs and exactly `about:blank` can open; every other
-/// scheme (`file:`, `data:`, `javascript:`, `chrome:`...) and anything that is not an absolute
-/// URL (including the empty string) is denied.
+/// blocklist `patterns`. Only http(s) URLs can open. Every other scheme (`file:`, `data:`,
+/// `javascript:`, `chrome:`...) and anything that is not an absolute URL is denied, and so
+/// is a blank target (the empty string and `about:blank`): our `window.open` returns `null`,
+/// so the page can never fill such a tab (ad scripts open `window.open('')` and then set
+/// `.location` on the result), and it would stay blank forever.
 pub fn decide_open(url: &str, patterns: &[String]) -> OpenDecision {
-    if url == "about:blank" {
-        return OpenDecision::OpenTab;
-    }
     let web = Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
     if !web || is_blocked_url(url, patterns) {
         OpenDecision::Deny

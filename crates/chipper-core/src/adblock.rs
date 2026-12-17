@@ -17,8 +17,20 @@ use thiserror::Error;
 pub struct DeserializeError(String);
 
 /// A compiled set of ad-blocking rules, safe to share between threads.
+///
+/// Two engines are built from the same lists:
+/// - `engine`: the lists as written, for sub-resources ([`AdEngine::check`]);
+/// - `popup`: only the rules that name `$popup` / `$document` (or `$all`), rewritten by
+///   [`popup_rules`], for popup targets and top-level navigations of popup tabs
+///   ([`AdEngine::check_popup`]).
+///
+/// Why a second engine: the `adblock` crate has no `popup` request type (its source says
+/// "TODO Could also include popup") and does not apply a `$popup` rule to anything, so
+/// EasyList's ~2 800 `$popup` rules and AdGuard Popups would otherwise never fire; and
+/// documents must stay out of `check` (the user navigating somewhere is not an ad).
 pub struct AdEngine {
     engine: Engine,
+    popup: Engine,
 }
 
 // The engine is shared across CEF IO threads; fail the build if that ever stops holding
@@ -35,28 +47,71 @@ impl AdEngine {
     /// Builds an engine from several list texts (e.g. EasyList + EasyPrivacy).
     pub fn from_filter_lists(lists: &[&str]) -> Self {
         let mut set = FilterSet::new(false);
+        let mut popup_set = FilterSet::new(false);
         for list in lists {
             // Parse results are intentionally ignored: invalid/unsupported lines are skipped
             // so one bad line in a downloaded list cannot disable the whole engine.
             set.add_filter_list((*list).to_owned(), ParseOptions::default());
+            popup_set.add_filter_list(popup_rules(list), ParseOptions::default());
         }
         Self {
             engine: Engine::new_with_filter_set(set),
+            popup: Engine::new_with_filter_set(popup_set),
         }
     }
 
     /// Restores an engine produced by [`AdEngine::serialize`].
     pub fn from_serialized(bytes: &[u8]) -> Result<Self, DeserializeError> {
-        let mut engine = Engine::default();
-        engine
-            .deserialize(bytes)
-            .map_err(|e| DeserializeError(format!("{e:?}")))?;
-        Ok(Self { engine })
+        let bad = |m: &str| DeserializeError(m.to_string());
+        let rest = bytes
+            .strip_prefix(MAGIC)
+            .ok_or_else(|| bad("unknown engine format"))?;
+        let (len, rest) = rest.split_at_checked(8).ok_or_else(|| bad("truncated"))?;
+        let len = u64::from_le_bytes(len.try_into().map_err(|_| bad("truncated"))?);
+        let len = usize::try_from(len).map_err(|_| bad("truncated"))?;
+        let (main, popup) = rest.split_at_checked(len).ok_or_else(|| bad("truncated"))?;
+        let load = |b: &[u8]| {
+            let mut e = Engine::default();
+            e.deserialize(b)
+                .map_err(|e| DeserializeError(format!("{e:?}")))?;
+            Ok::<_, DeserializeError>(e)
+        };
+        Ok(Self {
+            engine: load(main)?,
+            popup: load(popup)?,
+        })
     }
 
-    /// Serializes the compiled engine for on-disk caching.
+    /// Serializes both compiled engines for on-disk caching: [`MAGIC`], the length of the
+    /// main engine (u64, little endian), the main engine, then the popup engine.
     pub fn serialize(&self) -> Vec<u8> {
-        self.engine.serialize()
+        let main = self.engine.serialize();
+        let popup = self.popup.serialize();
+        let mut out = Vec::with_capacity(MAGIC.len() + 8 + main.len() + popup.len());
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&(main.len() as u64).to_le_bytes());
+        out.extend_from_slice(&main);
+        out.extend_from_slice(&popup);
+        out
+    }
+
+    /// Whether a popup / new-window target, or a top-level navigation of a tab a page
+    /// opened, is an ad: `url` is checked as a document, with the opener page as source (so
+    /// `$third-party` and `$domain=` work), against the popup engine only (see the type
+    /// doc). Never true for non-web URLs. An empty or non-web opener counts as first-party.
+    pub fn check_popup(&self, url: &str, opener_url: &str) -> bool {
+        if !is_web_url(url) {
+            return false;
+        }
+        let source = if is_web_url(opener_url) {
+            opener_url
+        } else {
+            url
+        };
+        match Request::new(url, source, "document", "get") {
+            Ok(req) => self.popup.check_network_request(&req).should_block(),
+            Err(_) => false,
+        }
     }
 
     /// Whether the request should be blocked. `resource_type` is a CEF-style name
@@ -90,6 +145,101 @@ impl AdEngine {
             Err(_) => false,
         }
     }
+}
+
+/// Prefix of a serialized [`AdEngine`] (format version 2: main + popup engine).
+const MAGIC: &[u8] = b"CHIPPER-ADENGINE-2\0";
+
+/// Option names (lowercase) that make a rule a popup / document rule.
+const POPUP_TYPES: [&str; 4] = ["popup", "document", "doc", "all"];
+/// Options kept as they are on a rewritten rule (they select who is concerned, not what).
+const KEPT_OPTIONS: [&str; 11] = [
+    "third-party",
+    "3p",
+    "~third-party",
+    "~3p",
+    "first-party",
+    "1p",
+    "~first-party",
+    "~1p",
+    "important",
+    "match-case",
+    "strict3p",
+];
+
+/// Rewrites the popup / document rules of a filter list for the popup engine; every other
+/// line is dropped.
+///
+/// A network rule is kept when its options contain `popup`, `document` (`doc`) or `all`.
+/// Those type options are replaced by a single `document` (the crate's only top-level
+/// type), and the other options are kept when they only restrict the context:
+/// `third-party` / `first-party` (and their `~` and `1p` / `3p` forms), `important`,
+/// `match-case` and `domain=...` / `denyallow=...`. A rule with any other option (a
+/// resource type such as `script`, `csp=`, `redirect=`, `removeparam`, `cookie`...) is
+/// dropped: it is not a pure popup rule. Exceptions (`@@`) are rewritten the same way, so
+/// `@@||site.example^$popup` still allows the popup. Cosmetic rules, comments and headers
+/// are dropped.
+///
+/// Example: `||omg10.com^$popup,third-party` becomes `||omg10.com^$document,third-party`.
+pub fn popup_rules(list: &str) -> String {
+    let mut out = String::new();
+    for line in list.lines() {
+        if let Some(rule) = rewrite_popup_rule(line.trim()) {
+            out.push_str(&rule);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn rewrite_popup_rule(line: &str) -> Option<String> {
+    if line.is_empty() || line.starts_with('!') || line.starts_with('[') {
+        return None;
+    }
+    // Cosmetic / scriptlet / HTML filtering rules (`##`, `#@#`, `#?#`, `#$#`, `#%#`, `$$`).
+    if [
+        "##", "#@#", "#?#", "#$#", "#%#", "#@$#", "#@%#", "#@?#", "$$", "$@$",
+    ]
+    .iter()
+    .any(|m| line.contains(m))
+    {
+        return None;
+    }
+    let (pattern, options) = line.rsplit_once('$')?;
+    // `$` inside a pattern (regex end anchor, `/x$/`) is not an options separator.
+    if pattern.is_empty() && !line.starts_with("@@") {
+        return None;
+    }
+    if options.is_empty()
+        || !options
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_~=|.,*:-/+".contains(&b))
+    {
+        return None;
+    }
+    let mut kept: Vec<&str> = Vec::new();
+    let mut popup = false;
+    for opt in options.split(',') {
+        let name = opt.split('=').next().unwrap_or(opt).to_ascii_lowercase();
+        if POPUP_TYPES.contains(&name.as_str()) && !opt.contains('=') {
+            popup = true;
+        } else if KEPT_OPTIONS.contains(&name.as_str())
+            || matches!(name.as_str(), "domain" | "from" | "denyallow") && opt.contains('=')
+        {
+            kept.push(opt);
+        } else {
+            return None;
+        }
+    }
+    if !popup {
+        return None;
+    }
+    let mut rule = format!("{pattern}$document");
+    for opt in kept {
+        rule.push(',');
+        rule.push_str(opt);
+    }
+    Some(rule)
 }
 
 /// True for http, https, ws and wss URLs only.

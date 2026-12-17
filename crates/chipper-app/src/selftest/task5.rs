@@ -200,11 +200,14 @@ pub fn start(base: &str) {
             "closed_before_popups",
             json!(rec(|r| r.closed.len()).unwrap_or(0)),
         );
-        for y in [45, 135, 225, 315] {
+        // One popup per click: the three first (two listed, one unlisted) now, the one that
+        // redirects to a listed host once the popup gap (2 s) has passed.
+        for y in [45, 135, 225] {
             click(t, pp, 300, y, 0);
         }
     });
-    at(11500, |t| {
+    at(10300, |t| click(t, var_u32("pp"), 300, 315, 0));
+    at(12300, |t| {
         let src = var("pp_bid").as_i64().unwrap_or(-2) as i32;
         let tabs = t.snapshot();
         let verdicts: Vec<Value> = rec(|r| {
@@ -265,7 +268,7 @@ pub fn start(base: &str) {
         t.activate(pp);
         set_var("pp_url", find(t, pp)["url"].clone());
     });
-    at(12500, |t| click(t, var_u32("pp"), 300, 405, 0));
+    at(12600, |t| click(t, var_u32("pp"), 300, 405, 0));
     at(14500, |t| {
         let pp = var_u32("pp");
         let tab = find(t, pp);

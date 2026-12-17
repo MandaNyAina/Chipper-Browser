@@ -53,7 +53,7 @@ pub struct TabManager {
     /// Tabs opened by a page (popup, `target=_blank`, middle click) that the user has not
     /// navigated themselves yet, with the tab that opened them. A blocked navigation closes
     /// such a tab even if it already loaded (pop-under through an intermediate page).
-    untouched_popups: HashMap<TabId, Option<TabId>>,
+    untouched_popups: HashMap<TabId, PopupTab>,
     /// HTML / OS fullscreen state of the window.
     fs: Controller,
     /// "Press Esc to exit full screen": state (pure) and the native overlay it drives.
@@ -69,6 +69,15 @@ pub struct TabManager {
     lights_inset: i32,
     /// `mac::unify_title_bar` succeeded (the NSWindow exists).
     title_bar_unified: bool,
+}
+
+/// A tab a page opened.
+struct PopupTab {
+    /// The tab that opened it, if that tab still exists when it is closed.
+    opener: Option<TabId>,
+    /// The page that opened it (the source of the ad engine's `$third-party` / `$domain`
+    /// rules for the tab's navigations).
+    opener_url: String,
 }
 
 /// The notice shown when a navigation to `url` is refused.
@@ -194,15 +203,43 @@ impl TabManager {
         self.create_tab(&url)
     }
 
-    /// Opens a tab for a popup request of the page shown by browser `opener_browser`. The
-    /// tab counts as an untouched popup until the user navigates it themselves.
+    /// Opens a tab for a popup request of the page shown by browser `opener_browser`, in
+    /// the BACKGROUND: it takes neither the focus nor the active tab (a page's popup is
+    /// never what the user was looking at). The tab counts as an untouched popup until the
+    /// user navigates it themselves. Returns 0 if nothing was opened.
     pub fn new_popup_tab(&mut self, url: &str, opener_browser: i32) -> TabId {
         let opener = self.id_for_browser(opener_browser);
-        let id = self.new_tab(url);
+        let opener_url = opener
+            .and_then(|o| self.list.get(o))
+            .map(|t| t.url.clone())
+            .unwrap_or_default();
+        let url = resolve_input(url);
+        let d = navigation_decision(&url, |u| service().is_listed(u));
+        if d != NavDecision::Allow {
+            self.notice(&blocked_notice(&url, d));
+            return 0;
+        }
+        let id = self.create_tab_for(&url, false, false);
         if id != 0 {
-            self.untouched_popups.insert(id, opener);
+            self.untouched_popups
+                .insert(id, PopupTab { opener, opener_url });
         }
         id
+    }
+
+    /// A main-frame navigation of tab `browser_id` started (`on_before_browse`). A tab a
+    /// page opened that the user has not driven yet is closed if the ad engine's popup
+    /// rules list the address (a pop-under hopping into an ad).
+    pub fn on_popup_navigation(&mut self, browser_id: i32, url: &str) {
+        let Some(id) = self.id_for_browser(browser_id) else {
+            return;
+        };
+        let Some(p) = self.untouched_popups.get(&id) else {
+            return;
+        };
+        if crate::handlers::popup::is_ad_popup(url, &p.opener_url) {
+            self.close(id);
+        }
     }
 
     /// Opens a tab on the home page (`chipper://home`) and activates it: what every new tab
@@ -210,15 +247,16 @@ impl TabManager {
     /// The browser is registered for the page as soon as it exists
     /// ([`ShellBrowserViewDelegate`]'s `on_browser_created`), before its first navigation.
     pub fn new_home_tab(&mut self) -> TabId {
-        self.create_tab_for(HOME_URL, true)
+        self.create_tab_for(HOME_URL, true, true)
     }
 
     /// Creates and activates a tab on an already checked URL.
     fn create_tab(&mut self, url: &str) -> TabId {
-        self.create_tab_for(url, false)
+        self.create_tab_for(url, false, true)
     }
 
-    fn create_tab_for(&mut self, url: &str, home: bool) -> TabId {
+    /// Creates a tab; `activate`: show it (else it opens in the background).
+    fn create_tab_for(&mut self, url: &str, home: bool, activate: bool) -> TabId {
         let mut client = self.client.clone();
         let mut delegate = ShellBrowserViewDelegate::new(0, home);
         // Every tab uses the tab request context (its handler also covers service and
@@ -249,7 +287,11 @@ impl TabManager {
         self.content.add_child_view(Some(&mut View::from(&view)));
         view.set_visible(0);
         let id = self.list.add(view, url);
-        self.activate(id);
+        if activate {
+            self.activate(id);
+        } else {
+            self.broadcast();
+        }
         id
     }
 
@@ -391,7 +433,7 @@ impl TabManager {
         };
         self.loaded.remove(&id);
         let was_active = self.list.active_id() == Some(id);
-        let opener = self.untouched_popups.remove(&id).flatten();
+        let opener = self.untouched_popups.remove(&id).and_then(|p| p.opener);
         if self.pending_blocklist == Some(id) {
             self.pending_blocklist = None;
         }

@@ -291,7 +291,7 @@ fn fetch_probe(t: &TabManager, id: u32, url: &str, tag: &str) {
 }
 
 /// Requests the bench server saw whose path contains `needle` (its `/hits` log).
-fn server_hits(needle: &str) -> Option<usize> {
+pub(super) fn server_hits(needle: &str) -> Option<usize> {
     use std::io::{Read, Write};
     let addr = super::base()?.strip_prefix("http://")?.to_string();
     let mut s = std::net::TcpStream::connect(&addr).ok()?;

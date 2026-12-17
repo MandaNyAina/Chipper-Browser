@@ -8,6 +8,8 @@
 //!   allowance our own code armed (`crate::internal_pages`). A cancelled main-frame
 //!   navigation goes to `TabManager::on_navigation_blocked` (closes a tab that never
 //!   loaded anything, else shows a notice and restores the real URL).
+//! - a main-frame navigation of a tab a page opened (and the user has not driven yet) is
+//!   also checked against the ad engine's popup rules (`TabManager::on_popup_navigation`).
 //! - `RequestHandler::on_open_urlfrom_tab` (middle / Cmd+click): treated like a popup.
 //! - `ResourceRequestHandler::on_before_resource_load` (IO thread): every http(s)
 //!   request (page, sub-frames, workers, redirects) goes through
@@ -129,6 +131,13 @@ wrap_request_handler! {
             }
             crate::selftest_hook!(on_tab_navigation(id, &url, main, is_redirect != 0, d));
             if d == NavDecision::Allow {
+                if main {
+                    // A tab a page opened (and the user has not driven yet) may not land
+                    // on an ad: closed, as for a listed host. Decided by the tab manager,
+                    // which knows which tabs those are.
+                    let target = url.clone();
+                    tabs_task(move |t| t.on_popup_navigation(id, &target));
+                }
                 if let Some(router) = &self.router {
                     // Cancels pending bridge queries of a page that navigates away.
                     router.on_before_browse(browser.map(|b| b.clone()), frame.map(|f| f.clone()));
@@ -161,7 +170,12 @@ wrap_request_handler! {
                 return 0; // navigate in place (on_before_browse still applies)
             }
             let url = target_url.map(|s| s.to_string()).unwrap_or_default();
-            let _verdict = popup::on_popup(bid(&browser), user_gesture != 0, url.clone());
+            let opener = browser
+                .as_ref()
+                .and_then(|b| b.main_frame())
+                .map(|f| string(&f.url()))
+                .unwrap_or_default();
+            let _verdict = popup::on_popup(bid(&browser), user_gesture != 0, url.clone(), &opener);
             crate::selftest_hook!(on_popup(bid(&browser), user_gesture != 0, &url, _verdict));
             1
         }
