@@ -23,6 +23,9 @@ fn port(base: &str) -> String {
 fn click(t: &TabManager, id: u32, x: i32, y: i32, modifiers: u32) {
     if let Some(host) = t.browser(id).and_then(|b| b.host()) {
         let e = MouseEvent { x, y, modifiers };
+        // A synthetic click stands for a real one: it counts as a user input event
+        // (the real ones are counted in mac.rs, which these CEF calls do not reach).
+        crate::input::note();
         host.send_mouse_move_event(Some(&e), 0);
         host.send_mouse_click_event(Some(&e), MouseButtonType::LEFT, 0, 1);
         host.send_mouse_click_event(Some(&e), MouseButtonType::LEFT, 1, 1);

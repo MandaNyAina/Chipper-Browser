@@ -493,6 +493,7 @@ pub fn start() {
                 modifiers: 0,
             };
             host.send_mouse_move_event(Some(&e), 0);
+            crate::input::note(); // a synthetic click counts as a user input event
             host.send_mouse_click_event(Some(&e), MouseButtonType::LEFT, 0, 1);
             host.send_mouse_click_event(Some(&e), MouseButtonType::LEFT, 1, 1);
         }
@@ -522,8 +523,9 @@ pub fn start() {
     });
 
     // 4b. Popup abuse: a page calling window.open in a loop without a gesture opens
-    // nothing (one notice); 7 real clicks within a few ms (one gesture burst) open
-    // exactly 1 tab (one popup per click, see handlers::popup_policy).
+    // nothing (one notice); 7 separate user clicks within a few ms each open their own tab
+    // (one popup per input event, see handlers::popup_policy; a script burst after ONE
+    // click is checked in selftest/hardening.rs).
     let b4 = base.clone();
     at(27000, move |t| {
         set_var("count_before_loop", json!(t.snapshot().len()));
@@ -566,7 +568,7 @@ pub fn start() {
             }),
         );
         set_var("count_before_clicks", json!(tabs.len()));
-        // 7 real clicks back to back, each a user gesture opening one popup.
+        // 7 separate clicks back to back, each one user gesture opening one popup.
         if let Some(host) = t.browser(l).and_then(|x| x.host()) {
             let e = MouseEvent {
                 x: 200,
@@ -575,6 +577,7 @@ pub fn start() {
             };
             host.send_mouse_move_event(Some(&e), 0);
             for _ in 0..7 {
+                crate::input::note(); // each is a separate user click
                 host.send_mouse_click_event(Some(&e), MouseButtonType::LEFT, 0, 1);
                 host.send_mouse_click_event(Some(&e), MouseButtonType::LEFT, 1, 1);
             }
@@ -594,16 +597,11 @@ pub fn start() {
         })
         .unwrap_or_default();
         check(
-            "gesture_popups_one_per_click_burst",
-            burst == 1
-                && tabs.len() == before + 1
+            "separate_user_clicks_each_open_a_tab",
+            burst == 7
+                && tabs.len() == before + 7
                 && verdicts.len() == 7
-                && verdicts.iter().filter(|v| *v == "Allow").count() == 1
-                && verdicts
-                    .iter()
-                    .filter(|v| v.starts_with("DenyOneAtATime"))
-                    .count()
-                    == 6,
+                && verdicts.iter().all(|v| v == "Allow"),
             json!({"burst_tabs": burst, "tabs": tabs.len(), "before": before, "gesture_verdicts": verdicts}),
         );
     });

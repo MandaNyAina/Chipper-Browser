@@ -14,7 +14,7 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSApp, NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSEvent,
+    NSApp, NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSEvent, NSEventType,
     NSUserInterfaceValidations, NSValidatedUserInterfaceItem, NSView, NSWindow, NSWindowStyleMask,
     NSWindowTitleVisibility,
 };
@@ -116,6 +116,15 @@ define_class!(
     impl SimpleApplication {
         #[unsafe(method(sendEvent:))]
         unsafe fn send_event(&self, event: &NSEvent) {
+            // Real user input, for "one popup per click" (crate::input).
+            let kind = event.r#type();
+            if kind == NSEventType::LeftMouseDown
+                || kind == NSEventType::RightMouseDown
+                || kind == NSEventType::OtherMouseDown
+                || (kind == NSEventType::KeyDown && !event.isARepeat())
+            {
+                crate::input::note();
+            }
             let was_sending_event = self.is_handling_send_event();
             if !was_sending_event {
                 self.set_handling_send_event(true);

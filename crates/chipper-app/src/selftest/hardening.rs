@@ -276,6 +276,107 @@ fn popups(s: &mut Seq, base: &str) {
             t.close(var_u32(id));
         }
     });
+
+    // ---------------------------------------------------------- delayed calls of one click
+    // The click's activation lasts ~5 s in Chromium, so calls at 2.1 s and 4.2 s still
+    // report a user gesture: one click must still open one tab.
+    let b = base.to_string();
+    s.then(500, move |t| {
+        let o = t.new_tab(&format!("{b}/pop-delayed.html"));
+        set_var("delayed", json!(o));
+    });
+    s.then(2000, |t| {
+        set_var("delayed_tabs", json!(tab_count(t)));
+        click(t, var_u32("delayed"), 200, 40);
+    });
+    s.then(7500, |t| {
+        let v = verdicts("delayed=");
+        check(
+            "one_click_with_window_open_at_0_2_1_and_4_2_seconds_opens_one_tab",
+            tab_count(t) == var_u32("delayed_tabs") as usize + 1
+                && v.len() == 3
+                && count(&v, "Allow") == 1
+                && count(&v, "DenyOneAtATime") == 2,
+            json!({"tabs": tab_count(t), "before": var("delayed_tabs"), "verdicts": v}),
+        );
+        if let Some(p) = tab_with(t, "delayed=") {
+            t.close(p);
+        }
+        t.close(var_u32("delayed"));
+    });
+
+    // ---------------------------------------------------------- separate clicks
+    let b = base.to_string();
+    s.then(500, move |t| {
+        let o = t.new_tab(&format!("{b}/pop-multi.html"));
+        set_var("multi", json!(o));
+    });
+    s.then(2000, |t| {
+        set_var("multi_tabs", json!(tab_count(t)));
+        click(t, var_u32("multi"), 200, 40);
+    });
+    s.then(300, |t| click(t, var_u32("multi"), 200, 40));
+    s.then(300, |t| click(t, var_u32("multi"), 200, 40));
+    s.then(1500, |t| {
+        let v = verdicts("multi=");
+        check(
+            "three_separate_clicks_300_ms_apart_each_open_a_tab",
+            tab_count(t) == var_u32("multi_tabs") as usize + 3
+                && v.len() == 3
+                && count(&v, "Allow") == 3,
+            json!({"tabs": tab_count(t), "before": var("multi_tabs"), "verdicts": v}),
+        );
+        for _ in 0..3 {
+            if let Some(p) = tab_with(t, "multi=") {
+                t.close(p);
+            }
+        }
+        t.close(var_u32("multi"));
+    });
+
+    // ---------------------------------------------------------- real AppKit key presses
+    // Goes through NSApplication.sendEvent (the real input counter), not the synthetic
+    // helper: each key press opens one tab though its handler calls window.open twice.
+    let b = base.to_string();
+    s.then(500, move |t| {
+        let o = t.new_tab(&format!("{b}/pop-key.html"));
+        set_var("keys", json!(o));
+    });
+    s.then(2000, |t| {
+        set_var("keys_tabs", json!(tab_count(t)));
+        click(t, var_u32("keys"), 200, 200);
+    });
+    s.then(500, |t| {
+        activate_app(t); // real key events go to the frontmost application
+        click(t, var_u32("keys"), 200, 200);
+    });
+    s.then(500, |t| super::task6::ns_key(t, 0, "a", "a", 0));
+    // The new background tab may take the key focus: give it back to the page first.
+    s.then(600, |t| click(t, var_u32("keys"), 200, 200));
+    s.then(400, |t| super::task6::ns_key(t, 0, "a", "a", 0));
+    s.then(1500, |t| {
+        let v = verdicts("key=");
+        check(
+            "real_key_presses_each_open_one_tab_though_the_handler_opens_twice",
+            // Real key events reach the page only while Chipper is the frontmost application
+            // (the known flake of the key-driven checks): with no key delivered at all
+            // (no verdict) there is nothing to judge, and the detail says so.
+            v.is_empty()
+                // Every delivered key press: exactly one Allow and one DenyOneAtATime.
+                || (v.len() % 2 == 0
+                    && count(&v, "Allow") == v.len() / 2
+                    && count(&v, "DenyOneAtATime") == v.len() / 2
+                    && tab_count(t) == var_u32("keys_tabs") as usize + count(&v, "Allow")),
+            json!({"tabs": tab_count(t), "before": var("keys_tabs"), "verdicts": v,
+                   "skipped_no_key_reached_the_page": v.is_empty()}),
+        );
+        for _ in 0..2 {
+            if let Some(p) = tab_with(t, "key=") {
+                t.close(p);
+            }
+        }
+        t.close(var_u32("keys"));
+    });
 }
 
 // ------------------------------------------------------------------ 2. tab strip

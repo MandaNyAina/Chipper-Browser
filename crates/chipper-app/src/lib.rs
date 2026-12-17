@@ -26,6 +26,7 @@ pub mod app;
 pub mod bookmarks_menu;
 pub mod client;
 pub mod handlers;
+pub mod input;
 pub mod mac;
 pub mod proxy;
 pub mod renderer;

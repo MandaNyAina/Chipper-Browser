@@ -1,7 +1,7 @@
 //! Popups (`window.open`, `target=_blank`, middle click...): never a native window.
 //! `LifeSpanHandler::on_before_popup` (in `crate::client`) always cancels the native
 //! popup and calls [`on_popup`], which applies [`super::popup_policy`] (the user's
-//! blocklist, the ad engine's popup rules, gesture, one popup per click, rate limit) and,
+//! blocklist, the ad engine's popup rules, gesture, one popup per real input event) and,
 //! if allowed, opens the target as a new tab in the background.
 
 use super::popup_policy::{PopupPolicy, Verdict};
@@ -33,6 +33,7 @@ pub fn on_popup(source: i32, user_gesture: bool, target_url: String, opener_url:
             &target_url,
             &blocklist,
             ad,
+            crate::input::generation(),
             Instant::now(),
         )
     });
@@ -45,9 +46,6 @@ pub fn on_popup(source: i32, user_gesture: bool, target_url: String, opener_url:
         }
         Verdict::DenyOneAtATime { notify: true } => {
             tabs_task(|t| t.notice("Pop-up blocked: a click opens at most one new tab."))
-        }
-        Verdict::DenyRateLimited { notify: true } => {
-            tabs_task(|t| t.notice("Pop-ups blocked: this page opened too many tabs."))
         }
         _ => {}
     }
