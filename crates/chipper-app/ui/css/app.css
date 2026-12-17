@@ -10,7 +10,7 @@ body {
 body {
   background: var(--chrome-strip);
   color: var(--p-ink);
-  font: 400 var(--t-ui) / 1.3 var(--font-sans);
+  font: var(--w-regular) var(--t-ui) / 1.3 var(--font-sans);
   font-optical-sizing: auto;
   -webkit-font-smoothing: antialiased;
   user-select: none;
@@ -252,11 +252,12 @@ input {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  letter-spacing: -0.005em;
+  letter-spacing: 0;
 }
 
+/* The one medium weight of the tab strip: the active tab's title. */
 .tab.active .tab-title {
-  font-weight: 500;
+  font-weight: var(--w-medium);
 }
 
 .tab-close {
@@ -421,8 +422,8 @@ input {
   outline: none;
   background: transparent;
   color: var(--p-ink);
-  font: 400 14px / 1 var(--font-sans);
-  letter-spacing: -0.005em;
+  font: var(--w-regular) 14px / 1 var(--font-sans);
+  letter-spacing: 0;
   caret-color: var(--p-accent);
   user-select: text;
 }

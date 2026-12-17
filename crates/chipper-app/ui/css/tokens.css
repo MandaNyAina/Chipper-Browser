@@ -1,28 +1,16 @@
 /* Chipper design tokens: one system for the toolbar and the internal pages.
-   Palettes (dealt, kept as printed): light "mint-pink-accounts", dark "blue-black-cornflower"
-   (follows the system theme). Type "instrument": Instrument Sans + DM Mono, embedded below.
-   Radius "soft". Derived tokens (field, danger, warn, hover, press, line) were checked for
-   WCAG AA in both themes: text 4.5:1, interface parts and the focus ring 3:1. */
+   Palettes (dealt, kept as printed except the muted ink, see below): light "mint-pink-accounts",
+   dark "blue-black-cornflower" (follows the system theme). Type: Nunito (variable, embedded
+   below; the only font of the UI). Radius "soft". Derived tokens (field, danger, warn, hover,
+   press, line) were checked for WCAG AA in both themes: text 4.5:1, interface parts and the
+   focus ring 3:1. Nunito is thin and round, so its regular weight is the default of every
+   text and the muted ink was darkened (light) / lightened (dark) a little instead of
+   reaching for a heavier weight: muted on the hovered tab strip is now 4.9:1 (was 4.1:1). */
 
 @font-face {
-  font-family: "Instrument Sans";
-  src: url("../fonts/InstrumentSans-Variable.woff2") format("woff2");
-  font-weight: 400 700;
-  font-stretch: 75% 100%;
-  font-style: normal;
-  font-display: block;
-}
-@font-face {
-  font-family: "DM Mono";
-  src: url("../fonts/DMMono-Regular.woff2") format("woff2");
-  font-weight: 400;
-  font-style: normal;
-  font-display: block;
-}
-@font-face {
-  font-family: "DM Mono";
-  src: url("../fonts/DMMono-Medium.woff2") format("woff2");
-  font-weight: 500;
+  font-family: "Nunito";
+  src: url("../fonts/Nunito-Variable.woff2") format("woff2");
+  font-weight: 200 1000;
   font-style: normal;
   font-display: block;
 }
@@ -34,7 +22,7 @@
   --p-bg: #f8f8f8;
   --p-surface: #eeeeee;
   --p-ink: #0a0a0a;
-  --p-muted: #6a6a6a;
+  --p-muted: #5e5e5e;
   --p-accent: #1f6b3a;
   --p-accent-ink: #ffffff;
 
@@ -63,9 +51,22 @@
     0 3px 8px rgb(10 10 10 / 0.08);
 
   /* type */
-  --font-sans: "Instrument Sans", system-ui, -apple-system, sans-serif;
-  --font-mono: "DM Mono", ui-monospace, "SF Mono", Menlo, monospace;
-  --track-display: -0.028em;
+  --font-sans: "Nunito", system-ui, -apple-system, sans-serif;
+  /* Weight scale (Nunito, 200-1000 axis; only these four are used, nothing above 700):
+       --w-regular 400  everything that is read: body, inactive tab titles, the address
+                        text, input text, list rows, helper text, notices
+       --w-medium  500  the active tab title and small chips / tags only
+       --w-semibold 600 buttons and section labels only
+       --w-bold    700  page headings only (home wordmark and heading, blocklist h1)
+     Never 500 / 600 on running text. */
+  --w-regular: 400;
+  --w-medium: 500;
+  --w-semibold: 600;
+  --w-bold: 700;
+  /* Nunito's letterforms are wide and round: headings are tightened a little, small
+     uppercase labels (if any) opened up, running text keeps its natural spacing. */
+  --track-display: -0.01em;
+  --track-label: 0.04em;
   --t-display: 32px;
   --t-body: 16px;
   --t-ui: 13px;
@@ -110,7 +111,7 @@
     --p-bg: #0a0d14;
     --p-surface: #131824;
     --p-ink: #e9edf3;
-    --p-muted: #8891a1;
+    --p-muted: #98a1b0;
     --p-accent: #5ab9fc;
     --p-accent-ink: #0a0d14;
 

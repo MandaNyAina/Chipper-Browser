@@ -29,9 +29,7 @@ pub const BLOCKLIST_HOST: &str = crate::blocklist_auth::BLOCKLIST_HOST;
 
 const TOKENS_CSS: &[u8] = include_bytes!("../ui/css/tokens.css");
 const ICONS_SVG: &[u8] = include_bytes!("../ui/icons.svg");
-const FONT_SANS: &[u8] = include_bytes!("../ui/fonts/InstrumentSans-Variable.woff2");
-const FONT_MONO: &[u8] = include_bytes!("../ui/fonts/DMMono-Regular.woff2");
-const FONT_MONO_MEDIUM: &[u8] = include_bytes!("../ui/fonts/DMMono-Medium.woff2");
+const FONT_NUNITO: &[u8] = include_bytes!("../ui/fonts/Nunito-Variable.woff2");
 
 /// Toolbar files: URL path (under `chipper://ui`) -> contents.
 const UI_FILES: &[(&str, &[u8])] = &[
@@ -40,9 +38,7 @@ const UI_FILES: &[(&str, &[u8])] = &[
     ("/css/app.css", include_bytes!("../ui/css/app.css")),
     ("/css/tokens.css", TOKENS_CSS),
     ("/icons.svg", ICONS_SVG),
-    ("/fonts/InstrumentSans-Variable.woff2", FONT_SANS),
-    ("/fonts/DMMono-Regular.woff2", FONT_MONO),
-    ("/fonts/DMMono-Medium.woff2", FONT_MONO_MEDIUM),
+    ("/fonts/Nunito-Variable.woff2", FONT_NUNITO),
 ];
 
 /// Blocklist page files: URL path (under `chipper://blocklist`) -> contents. The page
@@ -56,9 +52,7 @@ const BLOCKLIST_FILES: &[(&str, &[u8])] = &[
     ),
     ("/css/tokens.css", TOKENS_CSS),
     ("/icons.svg", ICONS_SVG),
-    ("/fonts/InstrumentSans-Variable.woff2", FONT_SANS),
-    ("/fonts/DMMono-Regular.woff2", FONT_MONO),
-    ("/fonts/DMMono-Medium.woff2", FONT_MONO_MEDIUM),
+    ("/fonts/Nunito-Variable.woff2", FONT_NUNITO),
 ];
 
 /// MIME type from a path's extension.
@@ -128,15 +122,13 @@ mod tests {
             lookup("chipper://ui/icons.svg").unwrap().mime,
             "image/svg+xml"
         );
-        for f in [
-            "InstrumentSans-Variable.woff2",
-            "DMMono-Regular.woff2",
-            "DMMono-Medium.woff2",
-        ] {
-            for host in ["ui", "blocklist"] {
-                let a = lookup(&format!("chipper://{host}/fonts/{f}")).unwrap();
-                assert_eq!(a.mime, "font/woff2", "{host} {f}");
-                assert_eq!(&a.bytes[..4], b"wOF2", "{host} {f}");
+        for host in ["ui", "blocklist"] {
+            let a = lookup(&format!("chipper://{host}/fonts/Nunito-Variable.woff2")).unwrap();
+            assert_eq!(a.mime, "font/woff2", "{host}");
+            assert_eq!(&a.bytes[..4], b"wOF2", "{host}");
+            // The retired fonts are gone.
+            for old in ["InstrumentSans-Variable", "DMMono-Regular", "DMMono-Medium"] {
+                assert_eq!(lookup(&format!("chipper://{host}/fonts/{old}.woff2")), None);
             }
         }
     }
@@ -213,7 +205,7 @@ mod tests {
 
     #[test]
     fn mime_types() {
-        assert_eq!(mime_for("/fonts/InstrumentSans.woff2"), "font/woff2");
+        assert_eq!(mime_for("/fonts/Nunito-Variable.woff2"), "font/woff2");
         assert_eq!(mime_for("/a.svg"), "image/svg+xml");
         assert_eq!(mime_for("/a.json"), "application/json");
         assert_eq!(mime_for("/noext"), "application/octet-stream");
