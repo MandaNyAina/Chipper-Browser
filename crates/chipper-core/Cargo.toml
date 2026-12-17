@@ -15,5 +15,9 @@ serde_json = "1"
 # based third-party detection) and `full-regex-handling`.
 adblock = { version = "0.13.7", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 
+# Same crate adblock compiles its regex rules with: used to check each regex rule on its
+# own (see adblock::drop_bad_regex).
+regex = "1"
+
 [dev-dependencies]
 tempfile = "3"

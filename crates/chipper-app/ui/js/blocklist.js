@@ -24,6 +24,7 @@ const els = {
   empty: $("#empty"),
   adLists: $("#ad-lists"),
   adStarter: $("#ad-starter"),
+  adDropped: $("#ad-dropped"),
 };
 
 let state = {
@@ -186,6 +187,12 @@ function renderAdLists() {
     }),
   );
   els.adStarter.hidden = !info.starter;
+  const dropped = Number(info.droppedRules) || 0;
+  els.adDropped.hidden = dropped === 0;
+  els.adDropped.textContent =
+    dropped === 1
+      ? "1 rule of these lists cannot be used by this browser's engine (it needs a feature the engine lacks) and was left out."
+      : dropped + " rules of these lists cannot be used by this browser's engine (they need a feature the engine lacks) and were left out.";
 }
 
 function render() {

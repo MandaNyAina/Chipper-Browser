@@ -31,6 +31,8 @@ pub struct DeserializeError(String);
 pub struct AdEngine {
     engine: Engine,
     popup: Engine,
+    /// Regex rules left out because they do not compile (see [`drop_bad_regex`]).
+    dropped_regex: usize,
 }
 
 // The engine is shared across CEF IO threads; fail the build if that ever stops holding
@@ -48,16 +50,28 @@ impl AdEngine {
     pub fn from_filter_lists(lists: &[&str]) -> Self {
         let mut set = FilterSet::new(false);
         let mut popup_set = FilterSet::new(false);
+        let mut dropped_regex = 0;
         for list in lists {
+            // Regex rules that cannot compile (lookahead, backreferences) are removed
+            // first: the crate fuses the regex rules of an engine into one set, and one
+            // that fails to compile silently disables the others grouped with it.
+            let (list, dropped) = drop_bad_regex(list);
+            dropped_regex += dropped;
             // Parse results are intentionally ignored: invalid/unsupported lines are skipped
             // so one bad line in a downloaded list cannot disable the whole engine.
-            set.add_filter_list((*list).to_owned(), ParseOptions::default());
-            popup_set.add_filter_list(popup_rules(list), ParseOptions::default());
+            set.add_filter_list(list.to_string(), ParseOptions::default());
+            popup_set.add_filter_list(popup_rules(&list), ParseOptions::default());
         }
         Self {
             engine: Engine::new_with_filter_set(set),
             popup: Engine::new_with_filter_set(popup_set),
+            dropped_regex,
         }
+    }
+
+    /// How many regex rules were left out of this engine because they do not compile.
+    pub fn dropped_regex(&self) -> usize {
+        self.dropped_regex
     }
 
     /// Restores an engine produced by [`AdEngine::serialize`].
@@ -66,6 +80,8 @@ impl AdEngine {
         let rest = bytes
             .strip_prefix(MAGIC)
             .ok_or_else(|| bad("unknown engine format"))?;
+        let (dropped, rest) = rest.split_at_checked(8).ok_or_else(|| bad("truncated"))?;
+        let dropped_regex = u64::from_le_bytes(dropped.try_into().map_err(|_| bad("truncated"))?);
         let (len, rest) = rest.split_at_checked(8).ok_or_else(|| bad("truncated"))?;
         let len = u64::from_le_bytes(len.try_into().map_err(|_| bad("truncated"))?);
         let len = usize::try_from(len).map_err(|_| bad("truncated"))?;
@@ -79,6 +95,7 @@ impl AdEngine {
         Ok(Self {
             engine: load(main)?,
             popup: load(popup)?,
+            dropped_regex: usize::try_from(dropped_regex).unwrap_or(usize::MAX),
         })
     }
 
@@ -87,8 +104,9 @@ impl AdEngine {
     pub fn serialize(&self) -> Vec<u8> {
         let main = self.engine.serialize();
         let popup = self.popup.serialize();
-        let mut out = Vec::with_capacity(MAGIC.len() + 8 + main.len() + popup.len());
+        let mut out = Vec::with_capacity(MAGIC.len() + 16 + main.len() + popup.len());
         out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&(self.dropped_regex as u64).to_le_bytes());
         out.extend_from_slice(&(main.len() as u64).to_le_bytes());
         out.extend_from_slice(&main);
         out.extend_from_slice(&popup);
@@ -147,8 +165,9 @@ impl AdEngine {
     }
 }
 
-/// Prefix of a serialized [`AdEngine`] (format version 2: main + popup engine).
-const MAGIC: &[u8] = b"CHIPPER-ADENGINE-2\0";
+/// Prefix of a serialized [`AdEngine`] (format version 3: u64 count of dropped regex rules,
+/// u64 length of the main engine, main engine, popup engine).
+const MAGIC: &[u8] = b"CHIPPER-ADENGINE-3\0";
 
 /// Option names (lowercase) that make a rule a popup / document rule.
 const POPUP_TYPES: [&str; 4] = ["popup", "document", "doc", "all"];
@@ -240,6 +259,51 @@ fn rewrite_popup_rule(line: &str) -> Option<String> {
         rule.push_str(opt);
     }
     Some(rule)
+}
+
+/// The regex of a `/regex/` network rule (`@@` and `$options` allowed), if `line` is one.
+fn regex_of_rule(line: &str) -> Option<&str> {
+    let l = line.strip_prefix("@@").unwrap_or(line);
+    if !l.starts_with('/') || l.contains("##") || l.contains("#@#") || l.contains("#?#") {
+        return None;
+    }
+    let body = if l.len() >= 3 && l.ends_with('/') {
+        l
+    } else {
+        let (p, _opts) = l.rsplit_once("/$")?;
+        &l[..p.len() + 1]
+    };
+    (body.len() >= 3).then(|| &body[1..body.len() - 1])
+}
+
+/// Removes the regex rules of `list` that the `regex` crate cannot compile (lookahead
+/// `(?=`, `(?!`, lookbehind, backreferences: about 20 in the AdGuard lists, among them the
+/// fss.lol loader rule) and returns the list plus how many were removed. Checked one by one
+/// BEFORE the engine is built: with the optimised engine one rule that fails to compile
+/// takes down the whole regex set it is grouped with, silently disabling the others.
+/// Returns the list unchanged (no copy) when every regex rule compiles.
+///
+/// Option: those rules could still be matched with `fancy-regex` (lookaround and
+/// backreferences) as a small second-stage matcher, blocking only, without changing the
+/// engine's structure; not done here.
+pub fn drop_bad_regex(list: &str) -> (std::borrow::Cow<'_, str>, usize) {
+    let bad = |line: &str| {
+        regex_of_rule(line.trim_end()).is_some_and(|re| regex::Regex::new(re).is_err())
+    };
+    if !list.lines().any(bad) {
+        return (std::borrow::Cow::Borrowed(list), 0);
+    }
+    let mut out = String::with_capacity(list.len());
+    let mut dropped = 0;
+    for line in list.lines() {
+        if bad(line) {
+            dropped += 1;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    (std::borrow::Cow::Owned(out), dropped)
 }
 
 /// True for http, https, ws and wss URLs only.

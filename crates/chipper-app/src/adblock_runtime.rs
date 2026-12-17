@@ -382,7 +382,19 @@ pub fn lists_json() -> serde_json::Value {
     serde_json::json!({
         "starter": STARTER.load(Ordering::Relaxed),
         "lists": list_status(),
+        // Regex rules of the lists that cannot compile and were left out of the engine.
+        "droppedRules": current().map_or(0, |e| e.dropped_regex()),
     })
+}
+
+/// One log line when regex rules were left out of a freshly built or loaded engine.
+fn log_dropped(e: &AdEngine) {
+    if e.dropped_regex() > 0 {
+        info(format!(
+            "{} regex rule(s) of the lists cannot be compiled (lookahead or backreference) and were left out",
+            e.dropped_regex()
+        ));
+    }
 }
 
 fn secs(t: SystemTime) -> Option<u64> {
@@ -629,6 +641,7 @@ fn load_cache(paths: &CachePaths, engine: &SharedEngine) -> bool {
                 .map_err(|e| e.to_string())
         }) {
             Ok(e) => {
+                log_dropped(&e);
                 engine.swap(e);
                 engine.set_built(Built::FromCache);
                 STARTER.store(false, Ordering::Relaxed);
@@ -651,6 +664,7 @@ fn load_cache(paths: &CachePaths, engine: &SharedEngine) -> bool {
         }
     };
     let built = AdEngine::from_rules(&text);
+    log_dropped(&built);
     if let Err(e) = write_atomic(&paths.engine, &built.serialize()) {
         eprintln!("{TAG} cannot write {}: {e}", paths.engine.display());
     }
@@ -784,6 +798,7 @@ pub fn refresh_with(
         return (outcome, statuses);
     }
     let built = AdEngine::from_rules(&joined);
+    log_dropped(&built);
     // lists.txt first: its mtime is the download time; engine.bin is only a faster copy.
     if let Err(e) = write_atomic(&paths.lists, joined.as_bytes()) {
         eprintln!("{TAG} cannot write {}: {e}", paths.lists.display());

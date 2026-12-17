@@ -741,6 +741,7 @@ fn filter_lists(s: &mut Seq, base: &str) {
                 && res["adguardBase"] == "blocked"
                 && res["adguardTracking"] == "blocked"
                 && res["easylist"] == "blocked"
+                && res["regex"] == "blocked"
                 && res["control"] == "loaded",
             res,
         );
@@ -781,6 +782,27 @@ fn filter_lists(s: &mut Seq, base: &str) {
                 && tag("easyprivacy").as_deref() == Some("Active")
                 && tag("adguard-french").as_deref() == Some("Failed"),
             rows,
+        );
+    });
+    // R1: the lookahead rule of the fixture list cannot compile; it is dropped and counted,
+    // and the page says so.
+    s.then(300, |t| {
+        super::js_in_tab(
+            t,
+            var_u32("bl"),
+            "const d=document.getElementById('ad-dropped');document.title='DRP:'+(d.hidden?'hidden':d.textContent)",
+        );
+    });
+    s.then(500, |t| {
+        let title = find(t, var_u32("bl"))["title"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        let dropped = crate::adblock_runtime::current().map_or(0, |e| e.dropped_regex());
+        check(
+            "lists_uncompilable_regex_rule_is_dropped_counted_and_shown",
+            dropped == 1 && title.starts_with("DRP:1 rule of these lists"),
+            json!({"dropped": dropped, "page": title}),
         );
     });
     for dark in [false, true] {

@@ -255,3 +255,56 @@ fn serialized_engine_keeps_the_popup_engine() {
     assert!(AdEngine::from_serialized(&bytes[..bytes.len() / 2]).is_err());
     assert!(AdEngine::from_serialized(&bytes[..10]).is_err());
 }
+
+// ---- R1: regex rules that do not compile must not disable the others
+
+const LOADER_LOOKAHEAD: &str = r"/^https:\/\/(?:[0-9a-z]+\.){1,2}(?:cfd|rest)\/[a-z](?=[a-z]*[0-9A-Z])[0-9A-Za-z]{10,27}\/(?:\d{6}|[A-Za-z]{5})$/$script,3p,match-case";
+const LOADER_SIMPLE: &str = r"/https?:\/\/[a-z0-9]{10,25}\.[a-z0-9]{10,20}\.cfd\/[a-zA-Z0-9]{10,25}\/[a-zA-Z0-9]{1,5}$/$script,match-case";
+
+#[test]
+fn a_lookahead_rule_does_not_disable_the_regex_rules_next_to_it() {
+    let list = format!(
+        "{LOADER_LOOKAHEAD}\n{LOADER_SIMPLE}\n/banner[0-9]+\\.gif/\n/^(?!.*(mega\\.co\\.nz)).*adtrack/\n||plain.example^\n"
+    );
+    let e = AdEngine::from_rules(&list);
+    // The two rules that cannot compile (lookahead, negative lookahead) are reported...
+    assert_eq!(e.dropped_regex(), 2);
+    // ...and every other rule, regex or not, still blocks.
+    let src = "https://fss.lol/";
+    assert!(e.check(
+        "https://abcdefghij12.abcdefghijk12.cfd/aBcDeFgHiJk/xY12",
+        src,
+        "script"
+    ));
+    assert!(e.check("https://cdn.example/banner42.gif", src, "image"));
+    assert!(e.check("https://plain.example/a.js", src, "script"));
+    assert!(!e.check("https://clean.example/a.js", src, "script"));
+}
+
+#[test]
+fn a_list_with_only_good_regex_rules_reports_none_and_is_not_copied() {
+    let list = "/banner[0-9]+\\.gif/\n@@/okbanner[0-9]+/$image\n||a.example^\n";
+    let (out, n) = chipper_core::adblock::drop_bad_regex(list);
+    assert_eq!(n, 0);
+    assert!(matches!(out, std::borrow::Cow::Borrowed(_)));
+}
+
+#[test]
+fn dropped_rules_are_counted_across_lists_and_survive_serialization() {
+    let a = "/(?=x)y/\n||one.example^\n";
+    let b = "@@/(a)\\1/$image\n/x(?<=y)/\n||two.example^\n";
+    let e = AdEngine::from_filter_lists(&[a, b]);
+    assert_eq!(e.dropped_regex(), 3);
+    let r = AdEngine::from_serialized(&e.serialize()).unwrap();
+    assert_eq!(r.dropped_regex(), 3);
+    assert!(r.check("https://two.example/x.js", SRC, "script"));
+}
+
+#[test]
+fn non_regex_lines_are_never_touched() {
+    // `/path/` rules that are valid regexes, option lines and cosmetic lines stay.
+    let list = "||ads.example.com/ads/$script\n/ads/banner/*\nexample.org##.ad\n! (?= comment\n";
+    let (out, n) = chipper_core::adblock::drop_bad_regex(list);
+    assert_eq!(n, 0);
+    assert_eq!(out, list);
+}

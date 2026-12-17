@@ -1,5 +1,7 @@
 ![Adblock Plus 2.0]
 ! Title: fixture adguard-base (written for the bench, not a real list)
+/^https?:\/\/lookfix(?=[a-z]*x)[a-z]*\.test\.example\//$script
+/https?:\/\/regexfix[0-9]+\.test\.example[:\/]/$script
 ||agfix.test.example^$third-party
 ||agpopfix.test.example^$popup,third-party
 example.org##.ad-banner
