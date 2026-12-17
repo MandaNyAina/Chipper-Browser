@@ -363,7 +363,7 @@ fn popups(s: &mut Seq, base: &str) {
             // (no verdict) there is nothing to judge, and the detail says so.
             v.is_empty()
                 // Every delivered key press: exactly one Allow and one DenyOneAtATime.
-                || (v.len() % 2 == 0
+                || (v.len().is_multiple_of(2)
                     && count(&v, "Allow") == v.len() / 2
                     && count(&v, "DenyOneAtATime") == v.len() / 2
                     && tab_count(t) == var_u32("keys_tabs") as usize + count(&v, "Allow")),
