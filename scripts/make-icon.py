@@ -6,7 +6,8 @@
 Needs Pillow (python3 -m pip install Pillow) plus macOS `sips` and `iconutil`.
 
 Inputs (the user's logo; originals kept pixel-for-pixel in the repo):
-  crates/chipper-app/ui/img/logo-dark-bg.jpg       logo on the dark navy square (1024x1024)
+  scripts/icon-source.jpg                          bird + shield on dark navy, no words (1024x1024)
+  crates/chipper-app/ui/img/logo-dark-bg.jpg       full logo on the dark navy square (UI only)
   crates/chipper-app/ui/img/logo-transparent.png   same logo, transparent background
 
 Outputs:
@@ -21,7 +22,7 @@ Icon: macOS template. 1024x1024 transparent canvas, the navy artwork scaled to 8
 (100 px margin) and cut to a continuous rounded square (corner extent ~185 px, curvature
 easing in like a superellipse, not a plain circular arc), with a soft drop shadow.
 Sizes up to 64 px are cut from a tighter crop of the same artwork so the bird/shield stay
-readable.
+readable. The artwork is cropped around the (centred) mark so it fills the tile.
 """
 import os
 import shutil
@@ -33,14 +34,16 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IMG = os.path.join(ROOT, "crates/chipper-app/ui/img")
-SRC_JPG = os.path.join(IMG, "logo-dark-bg.jpg")
+SRC_JPG = os.path.join(ROOT, "scripts/icon-source.jpg")  # mark only, no words
 SRC_PNG = os.path.join(IMG, "logo-transparent.png")
 MARK = os.path.join(IMG, "logo-mark.png")
 ICON_PNG = os.path.join(ROOT, "assets/icon-1024.png")
 ICNS = os.path.join(ROOT, "crates/chipper-app/resources/mac/Chipper Browser.icns")
 
 CANVAS, ART = 1024, 824
-SMALL_CROP = (150, 140, 874, 864)  # 724 px of the 1024 source (about 1.4x zoom)
+# The mark spans ~480 px of the 1024 source: crop around it so it fills the tile.
+BIG_CROP = (145, 162, 845, 862)  # 700 px
+SMALL_CROP = (175, 192, 815, 832)  # 640 px: tighter for the sizes up to 64 px
 CORNER = 185.0  # radius of the macOS template at 1024
 SS = 4  # supersampling for the mask
 # (name, pixel size) pairs of an .iconset
@@ -127,9 +130,8 @@ def main():
         if not os.path.isfile(p):
             sys.exit(f"missing {p}")
     build_mark().save(MARK, optimize=True)
-    icon = build_icon()
-    # At 64 px and below the full logo is a few pixels wide: those sizes zoom in on the
-    # bird, shield and words (still the same artwork, just a tighter crop).
+    icon = build_icon(BIG_CROP)
+    # At 64 px and below the mark is only a few pixels wide: those sizes zoom in a bit more.
     small = build_icon(SMALL_CROP)
     os.makedirs(os.path.dirname(ICON_PNG), exist_ok=True)
     icon.save(ICON_PNG, optimize=True)
