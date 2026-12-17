@@ -13,6 +13,8 @@ use std::time::Instant;
 thread_local! {
     // UI thread only; borrowed briefly, never across a CEF call.
     static POLICY: RefCell<PopupPolicy> = RefCell::new(PopupPolicy::new());
+    // The link under the mouse, per browser (UI thread).
+    static HOVER: RefCell<std::collections::HashMap<i32, String>> = RefCell::new(Default::default());
     static GUARD: RefCell<TabUnderGuard> = RefCell::new(TabUnderGuard::new());
 }
 
@@ -55,6 +57,37 @@ pub fn tab_under_blocked(
     }
 }
 
+/// Records the link under the mouse in browser `source` (`DisplayHandler::on_status_message`).
+pub fn note_hover(source: i32, url: String) {
+    HOVER.with(|h| {
+        let mut h = h.borrow_mut();
+        if url.is_empty() {
+            h.remove(&source);
+        } else {
+            h.insert(source, url);
+        }
+    });
+}
+
+/// Whether `target` is the link the user has the mouse on, and a real click or key press
+/// started this request (`user_gesture`): a link the user clicked, not a script's
+/// `window.open`. Links the user clicks are never ad popups for the popup engine.
+fn is_user_clicked_link(source: i32, user_gesture: bool, target: &str) -> bool {
+    user_gesture
+        && HOVER.with(|h| {
+            h.borrow()
+                .get(&source)
+                .is_some_and(|hover| same_url(hover, target))
+        })
+}
+
+fn same_url(a: &str, b: &str) -> bool {
+    match (url::Url::parse(a), url::Url::parse(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
 /// Whether the ad engine's popup rules list `url`, opened from the page `opener_url`.
 pub fn is_ad_popup(url: &str, opener_url: &str) -> bool {
     let ads = crate::adblock_runtime::current();
@@ -66,7 +99,8 @@ pub fn is_ad_popup(url: &str, opener_url: &str) -> bool {
 pub fn on_popup(source: i32, user_gesture: bool, target_url: String, opener_url: &str) -> Verdict {
     // The live user's list: a listed target never opens (silently). Same for an ad.
     let blocklist = crate::blocklist_service::service().snapshot();
-    let ad = is_ad_popup(&target_url, opener_url);
+    let ad = !is_user_clicked_link(source, user_gesture, &target_url)
+        && is_ad_popup(&target_url, opener_url);
     let verdict = POLICY.with(|p| {
         p.borrow_mut().decide(
             source,
@@ -103,4 +137,28 @@ pub fn on_popup(source: i32, user_gesture: bool, target_url: String, opener_url:
 pub fn forget(source: i32) {
     POLICY.with(|p| p.borrow_mut().forget(source));
     GUARD.with(|g| g.borrow_mut().forget(source));
+    HOVER.with(|h| h.borrow_mut().remove(&source));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hovered_link_with_a_gesture_is_a_user_clicked_link() {
+        let url = "http://ads.example:80/go?a=1";
+        note_hover(7, "http://ads.example/go?a=1".into());
+        assert!(is_user_clicked_link(7, true, url));
+        // No gesture: not a click. Another target (a script's window.open): not the link.
+        assert!(!is_user_clicked_link(7, false, url));
+        assert!(!is_user_clicked_link(7, true, "http://ads.example/other"));
+        // Another browser's hover does not count; leaving the link clears it.
+        assert!(!is_user_clicked_link(8, true, url));
+        note_hover(7, String::new());
+        assert!(!is_user_clicked_link(7, true, url));
+        // Closing the browser forgets it.
+        note_hover(7, url.into());
+        forget(7);
+        assert!(!is_user_clicked_link(7, true, url));
+    }
 }

@@ -155,17 +155,27 @@ fn popups(s: &mut Seq, base: &str) {
             .flat_map(|n| verdicts(n))
             .collect();
         let link = verdicts("ad=link");
-        let hits = server_hits("ad=");
+        let hits: usize = ["ad=popup", "ad=document", "ad=agpop"]
+            .iter()
+            .map(|n| server_hits(n).unwrap_or(99))
+            .sum();
+        // Script-opened popups to listed hosts open nothing; the target=_blank link the
+        // user clicked opens its tab (links the user clicks are never ad popups).
+        let link_tab = tab_with(t, "ad=link");
         check(
-            "popups_to_hosts_a_fixture_rule_lists_open_nothing",
-            tab_count(t) == var_u32("ads_tabs") as usize
+            "script_popups_to_listed_hosts_open_nothing_but_a_clicked_link_opens",
+            tab_count(t) == var_u32("ads_tabs") as usize + 1
                 && v.len() == 3
                 && count(&v, "DenyAd") == 3
-                && count(&link, "DenyAd") == 1
-                && hits == Some(0),
+                && count(&link, "Allow") == 1
+                && link_tab.is_some()
+                && hits == 0,
             json!({"tabs": tab_count(t), "before": var("ads_tabs"), "verdicts": v,
                    "link": link, "server_hits_for_ad_urls": hits}),
         );
+        if let Some(p) = link_tab {
+            t.close(p);
+        }
         // A clean popup right after (the ads did not use up the budget) opens one tab.
         click(t, var_u32("ads"), 200, 280);
     });

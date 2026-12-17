@@ -190,6 +190,14 @@ wrap_display_handler! {
             }
         }
 
+        fn on_status_message(&self, browser: Option<&mut Browser>, value: Option<&CefString>) {
+            // The URL of the link under the mouse (empty when none): what lets a popup
+            // for a link the user clicked be told from a script's `window.open`.
+            if self.kind == Kind::Tab {
+                handlers::popup::note_hover(bid(&browser), text(value));
+            }
+        }
+
         fn on_fullscreen_mode_change(&self, browser: Option<&mut Browser>, fullscreen: i32) {
             // Alloy: the page's fullscreen stays inside the window (the OS window is not
             // touched); the TabManager hides the toolbar. The toolbar never goes fullscreen.
