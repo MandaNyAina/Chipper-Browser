@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { extractTotal } from "./amount";
+import { ruleAllows, ruleFor } from "./agent-policy";
+import type { ActionFacts } from "./agent-types";
+import { extractTotal, readTotal } from "./amount";
 
 describe("extractTotal", () => {
   it.each([
@@ -73,5 +75,60 @@ describe("extractTotal", () => {
     ["a word holding total", "Totally free: $5"],
   ])("finds nothing with %s", (_name, text) => {
     expect(extractTotal(text)).toBeNull();
+  });
+});
+
+describe("readTotal", () => {
+  it.each<readonly [string, string | null]>([
+    ["a page that could not be read", null],
+    ["two different totals", "Total: 10,00 EUR\nTotal: 900,00 EUR"],
+    ["a total in an unknown currency", "Total: ¥500"],
+    ["a total without its amount", "Order total\nsee below"],
+    ["a total followed by another sum", "Total: $5\nShipping: $20"],
+    ["another name of the total, alone", "Amount due: $20"],
+    ["another name of the total, in French", "Montant dû"],
+    ["another name that disagrees", "Total: $20\nTo pay: $30"],
+  ])("does not know the total of %s", (_name, text) => {
+    expect(readTotal(text)).toEqual({ total: null, totalUnknown: true });
+  });
+
+  it.each<readonly [string, string]>([
+    ["an empty page", ""],
+    ["a page without a label", "Shoes 49,90 €\nAdd to cart"],
+    ["a page with only a subtotal", "Subtotal: $40\nSous-total : 40 €"],
+    ["a word holding total", "Totally free: $5"],
+  ])("sees no total on %s", (_name, text) => {
+    expect(readTotal(text)).toEqual({ total: null, totalUnknown: false });
+  });
+
+  it("gives a total that is clear", () => {
+    expect(readTotal("Total: $20\nAmount due: $20")).toEqual({ total: { value: 20, currency: "USD" }, totalUnknown: false });
+  });
+
+  it("two different totals on a page allow no rule without a maximum", () => {
+    const step = (text: string | null): ActionFacts => ({
+      kind: "click",
+      pageUrl: "https://shop.example.com/step2",
+      targetUrl: null,
+      element: {
+        role: "button", name: "Continue", tag: "button", inputType: "submit", href: null,
+        inForm: true, searchField: false, secret: false, expandable: false, unique: true,
+      },
+      key: null,
+      visitedOrigins: [],
+      taintedOrigins: [],
+      accounts: [],
+      modelFlaggedSensitive: false,
+      allowLoopback: false,
+      ...readTotal(text),
+    });
+    const rule = ruleFor(step("Your address"), "form-submit", null);
+    if (rule === null) {
+      throw new Error("expected a rule");
+    }
+    for (const text of ["Total: 10,00 EUR\nTotal: 900,00 EUR", null]) {
+      expect(ruleFor(step(text), "form-submit", null)).toBeNull();
+      expect(ruleAllows(rule, step(text), "form-submit")).toBe(false);
+    }
   });
 });

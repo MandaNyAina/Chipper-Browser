@@ -92,19 +92,44 @@ function isPlainTotal(rest: string): boolean {
   return /^[\p{L}\p{M} :()*.,']*$/u.test(text) && plainWords(text).every((word) => TOTAL_WORDS.has(word));
 }
 
-/** The page's total, or `null` unless exactly one amount is shown as the total. */
-export function extractTotal(pageText: string): Amount | null {
-  const lines = pageText
+/** The lines of a page, without the empty ones. */
+function linesOf(pageText: string): string[] {
+  return pageText
     .split(/[\r\n]+/u)
     .map((line) => line.replace(/\s+/gu, " ").trim())
     .filter((line) => line !== "");
+}
+
+/** Which names of the total a line holds, a subtotal left out. */
+function labelsOf(line: string): { readonly saysTotal: boolean; readonly competes: boolean } {
+  const words = plainWords(line.replace(SUBTOTAL, " "));
+  return { saysTotal: words.includes("total"), competes: COMPETING.test(words.join(" ")) };
+}
+
+/**
+ * The total for the policy. `totalUnknown`: the page could not be read (`null`), or it speaks of a
+ * total that cannot be told for sure. That is not the same as a page that shows none.
+ */
+export function readTotal(pageText: string | null): { total: Amount | null; totalUnknown: boolean } {
+  if (pageText === null) {
+    return { total: null, totalUnknown: true };
+  }
+  const total = extractTotal(pageText);
+  const isNamed = linesOf(pageText).some((line) => {
+    const { saysTotal, competes } = labelsOf(line);
+    return saysTotal || competes;
+  });
+  return { total, totalUnknown: total === null && isNamed };
+}
+
+/** The page's total, or `null` unless exactly one amount is shown as the total. */
+export function extractTotal(pageText: string): Amount | null {
+  const lines = linesOf(pageText);
   let found: Amount | null = null;
   let named = false;
   for (const [index, raw] of lines.entries()) {
     const line = raw.replace(SUBTOTAL, " ");
-    const words = plainWords(line);
-    const saysTotal = words.includes("total");
-    const competes = COMPETING.test(words.join(" "));
+    const { saysTotal, competes } = labelsOf(raw);
     if (!saysTotal && !competes) {
       continue;
     }
