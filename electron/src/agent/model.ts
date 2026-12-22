@@ -10,7 +10,7 @@ import { ChatOpenAI } from "@langchain/openai";
 import { ChatOpenRouter } from "@langchain/openrouter";
 import { FakeToolCallingModel } from "langchain";
 import { z } from "zod";
-import type { ProviderId } from "../shared/agent-config";
+import type { ProviderSecrets, ProviderId } from "../shared/agent-config";
 import type { RunConfig } from "../shared/agent-protocol";
 
 /** Few enough that an unreachable server is reported within seconds. */
@@ -33,11 +33,7 @@ export function createModel({ settings, secrets }: RunConfig): BaseChatModel {
     case "openrouter":
       return new ChatOpenRouter({ ...common, apiKey, baseURL: "https://openrouter.ai/api/v1" });
     case "bedrock":
-      return new ChatBedrockConverse({
-        ...common,
-        region: settings.region ?? "",
-        credentials: { accessKeyId: secrets.accessKeyId ?? "", secretAccessKey: secrets.secretAccessKey ?? "" },
-      });
+      return bedrockModel(common, settings.region ?? "", secrets);
     case "ollama":
       return new ChatOllama({ ...common, baseUrl: settings.baseUrl ?? "" });
   }
@@ -95,14 +91,46 @@ export function adaptImages(provider: ProviderId, messages: BaseMessage[]): Base
   return out;
 }
 
-/** Removes the variables that make LangChain send every conversation to a tracing service. */
+/** The DNS suffix of the region's partition. The isolated (`us-iso*`) ones are not served: they fail closed. */
+function awsDomain(region: string): string {
+  if (region.startsWith("cn-")) {
+    return "amazonaws.com.cn";
+  }
+  return region.startsWith("eusc-") ? "amazonaws.eu" : "amazonaws.com";
+}
+
+/**
+ * Bedrock's library and the AWS SDK read endpoints, a bearer token and the signing method from the
+ * environment and from `~/.aws/config`. Each is pinned here, so that only the configured keys are
+ * used, against AWS.
+ */
+function bedrockModel(common: { model: string; maxRetries: number }, region: string, secrets: ProviderSecrets): ChatBedrockConverse {
+  return new ChatBedrockConverse({
+    ...common,
+    region,
+    endpointHost: `bedrock-runtime.${region}.${awsDomain(region)}`,
+    credentials: { accessKeyId: secrets.accessKeyId ?? "", secretAccessKey: secrets.secretAccessKey ?? "" },
+    // Empty, not absent: absent is read from AWS_BEARER_TOKEN_BEDROCK and replaces the keys.
+    bedrockBearerToken: "",
+    clientOptions: { authSchemePreference: ["sigv4"], useFipsEndpoint: false, useDualstackEndpoint: false },
+  });
+}
+
+/**
+ * Removes the variables through which the provider libraries would take an address, a credential,
+ * extra headers or debug logging of the conversations. Proxy variables are kept: they are the
+ * user's network setup, and TLS still protects the request.
+ */
 export function scrubEnvironment(env: Record<string, string | undefined>): void {
   for (const name of Object.keys(env)) {
-    if (/^(LANGSMITH|LANGCHAIN)_/u.test(name)) {
+    if (/^(ANTHROPIC|OPENAI|OPENROUTER|OLLAMA|AWS|BEDROCK|LANGCHAIN|LANGSMITH)_/u.test(name) || name === "NODE_TLS_REJECT_UNAUTHORIZED") {
       // eslint-disable-next-line @typescript-eslint/no-dynamic-delete -- `process.env` cannot be rebuilt.
       delete env[name];
     }
   }
+  // The AWS SDK also reads these two files of the home folder.
+  env.AWS_CONFIG_FILE = "/dev/null";
+  env.AWS_SHARED_CREDENTIALS_FILE = "/dev/null";
 }
 
 const SCRIPT = z.object({

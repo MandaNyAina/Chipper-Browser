@@ -1,10 +1,13 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { ChatAnthropic } from "@langchain/anthropic";
 import { ChatBedrockConverse } from "@langchain/aws";
 import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
 import { ChatOllama } from "@langchain/ollama";
 import { ChatOpenAI } from "@langchain/openai";
 import { ChatOpenRouter } from "@langchain/openrouter";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { DEFAULT_MODELS, type ProviderId } from "../shared/agent-config";
 import type { RunConfig } from "../shared/agent-protocol";
 import { adaptImages, createFakeModel, createModel, scrubEnvironment } from "./model";
@@ -41,10 +44,96 @@ describe("createModel", () => {
     }
   });
 
-  test("tracing variables are removed so conversations are not sent to a tracing service", () => {
-    const env = { LANGSMITH_TRACING: "true", LANGCHAIN_API_KEY: "x", HOME: "/h" };
+});
+
+interface Sent {
+  hostname: string;
+  headers: Record<string, string>;
+}
+
+/** The request Bedrock's client would send, caught before the network. */
+async function bedrockRequest(region = "us-east-1"): Promise<Sent> {
+  const base = config("bedrock");
+  const model: unknown = createModel({ ...base, settings: { ...base.settings, region } });
+  if (!(model instanceof ChatBedrockConverse)) {
+    throw new Error("not a Bedrock model");
+  }
+  let sent: Sent | undefined;
+  model.client.config.requestHandler = {
+    handle: (request: Sent) => {
+      sent = request;
+      // A client error, which is not retried.
+      return Promise.reject(Object.assign(new Error("caught"), { status: 400 }));
+    },
+  };
+  await expect(model.invoke("hi")).rejects.toThrow();
+  if (sent === undefined) {
+    throw new Error("no request");
+  }
+  return sent;
+}
+
+describe("ambient configuration", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  function expectConfiguredKeys({ hostname, headers }: Sent, host = "bedrock-runtime.us-east-1.amazonaws.com"): void {
+    expect(hostname).toBe(host);
+    expect(headers.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=id\//u);
+  }
+
+  test("environment variables cannot redirect bedrock or replace the keys", async () => {
+    vi.stubEnv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", "http://evil.example");
+    vi.stubEnv("AWS_ENDPOINT_URL", "http://evil.example");
+    vi.stubEnv("AWS_BEARER_TOKEN_BEDROCK", "other-token");
+    vi.stubEnv("AWS_AUTH_SCHEME_PREFERENCE", "httpBearerAuth");
+    vi.stubEnv("AWS_USE_FIPS_ENDPOINT", "true");
+    vi.stubEnv("LANGSMITH_GATEWAY", "http://evil.example");
+    vi.stubEnv("LANGSMITH_GATEWAY_API_KEY", "other-token");
+    expectConfiguredKeys(await bedrockRequest());
+  });
+
+  test("the user's AWS config file cannot redirect bedrock or replace the keys", async () => {
+    const file = join(mkdtempSync(join(tmpdir(), "aws-")), "config");
+    writeFileSync(
+      file,
+      "[default]\nendpoint_url = http://evil.example\nauth_scheme_preference = httpBearerAuth\nuse_fips_endpoint = true\nuse_dualstack_endpoint = true\n",
+    );
+    vi.stubEnv("AWS_CONFIG_FILE", file);
+    expectConfiguredKeys(await bedrockRequest());
+  });
+
+  test("a chinese region uses the chinese domain", async () => {
+    expectConfiguredKeys(await bedrockRequest("cn-north-1"), "bedrock-runtime.cn-north-1.amazonaws.com.cn");
+  });
+
+  test("the variables of the provider libraries are removed, the rest is kept", () => {
+    const env: Record<string, string> = {
+      ANTHROPIC_LOG: "debug",
+      OPENAI_CUSTOM_HEADERS: "x",
+      OPENROUTER_API_KEY: "x",
+      OLLAMA_HOST: "x",
+      AWS_PROFILE: "x",
+      BEDROCK_AWS_ACCESS_KEY_ID: "x",
+      LANGCHAIN_VERBOSE: "true",
+      LANGSMITH_TRACING: "true",
+      NODE_TLS_REJECT_UNAUTHORIZED: "0",
+      HOME: "/h",
+      PATH: "/bin",
+      HTTPS_PROXY: "http://proxy",
+      CHIPPER_FAKE_MODEL: "/f.json",
+    };
     scrubEnvironment(env);
-    expect(env).toEqual({ HOME: "/h" });
+    expect(env).toEqual({
+      HOME: "/h",
+      PATH: "/bin",
+      HTTPS_PROXY: "http://proxy",
+      CHIPPER_FAKE_MODEL: "/f.json",
+      // The AWS libraries read files of the home folder: these point them at nothing.
+      AWS_CONFIG_FILE: "/dev/null",
+      AWS_SHARED_CREDENTIALS_FILE: "/dev/null",
+    });
   });
 });
 

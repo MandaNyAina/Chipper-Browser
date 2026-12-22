@@ -6,7 +6,7 @@ import { describe, expect, test } from "vitest";
 import type { ProviderId } from "../shared/agent-config";
 import { type AgentToMain, type MainToAgent, parseAgentToMain, type RunConfig } from "../shared/agent-protocol";
 import { createModel } from "./model";
-import { type Port, serveAgent } from "./run";
+import { type Port, serveAgent, TEST_TIMEOUT_MS } from "./run";
 
 const skillsDir = join(__dirname, "../../skills");
 
@@ -107,10 +107,10 @@ function config(provider: ProviderId = "anthropic", baseUrl: string | null = nul
   };
 }
 
-function serve(turns: Turn[]): { port: MemoryPort; model: ScriptedModel } {
+function serve(turns: Turn[], testTimeoutMs?: number): { port: MemoryPort; model: ScriptedModel } {
   const port = new MemoryPort();
   const model = new ScriptedModel(turns);
-  serveAgent(port, { createModel: () => model });
+  serveAgent(port, { createModel: () => model, ...(testTimeoutMs === undefined ? {} : { testTimeoutMs }) });
   return { port, model };
 }
 
@@ -350,6 +350,17 @@ describe("test message", () => {
   test("is an error when the model does not call tools", async () => {
     const port = check(["pong"]);
     expect((await port.waitFor("error")).message).toContain("tool");
+  });
+
+  test("gives up on a model that never answers", async () => {
+    const { port, model } = serve([], 30);
+    model._generate = () => new Promise<ChatResult>(() => undefined);
+    port.send({ type: "test", runId: "t", config: config(), skillsDir });
+    expect((await port.waitFor("error")).message).toBe("The model did not answer in time. Check the model name and your connection.");
+  });
+
+  test("waits 30 seconds by default", () => {
+    expect(TEST_TIMEOUT_MS).toBe(30_000);
   });
 
   test("is an error when the skills cannot be read", async () => {

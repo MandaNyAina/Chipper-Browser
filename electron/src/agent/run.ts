@@ -22,6 +22,8 @@ export interface Port {
 
 interface Deps {
   createModel: (config: RunConfig) => BaseChatModel;
+  /** Defaults to {@link TEST_TIMEOUT_MS}. */
+  testTimeoutMs?: number;
 }
 
 type Start = Extract<MainToAgent, { type: "start" }>;
@@ -32,6 +34,8 @@ interface Run {
   readonly calls: Calls;
 }
 
+/** How long the `test` of the settings page waits for the model. */
+export const TEST_TIMEOUT_MS = 30_000;
 const RECURSION_LIMIT = 250;
 const SKILLS = ["browser", "report"];
 const MAX_ERROR_CHARS = 500;
@@ -164,6 +168,26 @@ async function runTask(deps: Deps, start: Start, run: Run, post: (message: Agent
   post(done(start.runId, result.messages.at(-1)?.text ?? ""));
 }
 
+/**
+ * `work`, abandoned after `ms`. The signal stops the request; the race also ends one whose library
+ * ignores the signal.
+ */
+async function withDeadline<T>(ms: number, stop: AbortSignal, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const deadline = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error("The model did not answer in time. Check the model name and your connection."));
+      deadline.abort();
+    }, ms);
+  });
+  try {
+    return await Promise.race([work(AbortSignal.any([stop, deadline.signal])), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Checks that the skills are there and that the model answers with a tool call. */
 async function runTest(deps: Deps, test: Test, run: Run, post: (message: AgentToMain) => void): Promise<void> {
   try {
@@ -173,10 +197,13 @@ async function runTest(deps: Deps, test: Test, run: Run, post: (message: AgentTo
   }
   const ping = tool(() => "pong", { name: "ping", description: "Checks the connection.", schema: z.object({}) });
   const model = deps.createModel(test.config);
-  if (model.bindTools === undefined) {
+  const withTools = model.bindTools?.([ping]);
+  if (withTools === undefined) {
     throw new Error("This model cannot use tools.");
   }
-  const answer = await model.bindTools([ping]).invoke("Call the ping tool.", { signal: run.controller.signal });
+  const answer = await withDeadline(deps.testTimeoutMs ?? TEST_TIMEOUT_MS, run.controller.signal, (signal) =>
+    withTools.invoke("Call the ping tool.", { signal }),
+  );
   if (!AIMessage.isInstance(answer) || answer.tool_calls?.some((call) => call.name === "ping") !== true) {
     throw new Error("The model answered without calling the tool. Choose a model that supports tools.");
   }
