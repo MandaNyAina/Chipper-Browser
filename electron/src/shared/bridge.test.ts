@@ -147,3 +147,21 @@ describe("who may send what", () => {
     expect(opTabId({ op: "history.clear" })).toBeNull();
   });
 });
+
+describe("parseMessage against hostile JSON", () => {
+  it("does not let a __proto__ or constructor key change the op or pollute Object.prototype", () => {
+    const op = parseMessage('{"op":"tab.reload","id":3,"__proto__":{"op":"blocklist.add","polluted":true},"constructor":{"prototype":{"polluted":true}}}');
+    expect(op).toEqual({ op: "tab.reload", id: 3 });
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it("refuses numbers JSON cannot carry and numbers that are not whole tab ids", () => {
+    for (const raw of ['{"op":"tab.close","id":NaN}', '{"op":"tab.close","id":Infinity}', '{"op":"tab.close","id":-0.5}', '{"op":"tab.close","id":1e999}']) {
+      expect(() => parseMessage(raw), raw).toThrow(BridgeError);
+    }
+  });
+
+  it("refuses an oversized message by its length before encoding it", () => {
+    expect(refusal(" ".repeat(MAX_MESSAGE_BYTES + 1))).toBe("message too large");
+  });
+});

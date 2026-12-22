@@ -15,7 +15,7 @@ export class DownloadError extends Error {
 }
 
 /** The part of `fetch` we use (also what `electron.net.fetch` provides). */
-export type FetchFunction = (url: string, init?: { signal?: AbortSignal; credentials?: "omit" }) => Promise<Response>;
+export type FetchFunction = (url: string, init?: { signal?: AbortSignal; credentials?: "omit"; referrerPolicy?: "no-referrer" }) => Promise<Response>;
 
 /** Limits of one download. */
 export interface DownloadLimits {
@@ -23,6 +23,12 @@ export interface DownloadLimits {
   readonly maxBytes: number;
   /** Time allowed for the whole download (headers and body), in milliseconds. */
   readonly timeoutMs: number;
+  /**
+   * Whether the URL the answer finally came from is acceptable. A redirect is followed by the
+   * fetch itself, so this is how a hop to `http:` or to a local address is noticed: the body
+   * is then dropped unread.
+   */
+  readonly acceptFinalUrl?: (url: string) => boolean;
 }
 
 /** Downloads `url` (no credentials) and returns the body, or throws {@link DownloadError}. */
@@ -32,7 +38,12 @@ export async function fetchCapped(fetchImpl: FetchFunction, url: string, limits:
     controller.abort();
   }, limits.timeoutMs);
   try {
-    const response = await fetchImpl(url, { credentials: "omit", signal: controller.signal });
+    // No cookies and no Referer: a download (a list, an icon) says nothing about the user.
+    const response = await fetchImpl(url, { credentials: "omit", referrerPolicy: "no-referrer", signal: controller.signal });
+    if (response.url !== "" && limits.acceptFinalUrl?.(response.url) === false) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new DownloadError("the download was redirected somewhere not allowed");
+    }
     if (!response.ok) {
       throw new DownloadError(`the server answered ${String(response.status)}`);
     }

@@ -3,7 +3,8 @@
  * of the active tab. Also the one place that knows the layout and talks to the toolbar.
  */
 
-import { BaseWindow, WebContentsView, type Rectangle } from "electron";
+import { BaseWindow, WebContentsView, app, type Rectangle } from "electron";
+import { viewPreferences } from "./web-preferences";
 
 /** Height used until the toolbar page tells us its real one, in pixels. */
 const FALLBACK_TOOLBAR_HEIGHT = 88;
@@ -43,7 +44,7 @@ export class AppWindow implements TabHost {
       backgroundColor: "#ffffff",
     });
     this.toolbar = new WebContentsView({
-      webPreferences: { preload: preloadPath, sandbox: true, contextIsolation: true, nodeIntegration: false },
+      webPreferences: viewPreferences({ preload: preloadPath, devTools: !app.isPackaged }),
     });
     this.window.contentView.addChildView(this.toolbar);
     this.toolbarLoaded = new Promise((resolve) => {

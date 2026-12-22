@@ -46,13 +46,37 @@ export function pngDataUrl(png: Uint8Array): string | null {
   return `data:image/png;base64,${Buffer.from(png).toString("base64")}`;
 }
 
+/**
+ * Whether a host is one the main process may be sent to for an icon: a public name. IP
+ * literals (v4 and v6), `localhost`, single-label names and the usual local suffixes are
+ * refused, so a page cannot make the browser probe the user's router or intranet (the icon
+ * request leaves the browser's own network position, with no page origin to restrict it).
+ */
+export function isPublicIconHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/u, "");
+  if (host === "" || host.startsWith("[") || /^[0-9.]+$/u.test(host) || /^0x[0-9a-f]+$/iu.test(host)) {
+    return false;
+  }
+  if (!host.includes(".")) {
+    return false;
+  }
+  return !["localhost", "local", "internal", "lan", "home", "corp", "intranet", "localdomain"].some(
+    (suffix) => host === suffix || host.endsWith(`.${suffix}`),
+  );
+}
+
+/** Whether `url` (the place an icon request finally landed) may be used. */
+export function isAcceptableIconUrl(url: string): boolean {
+  return isFetchableIcon(url);
+}
+
 function isFetchableIcon(url: string): boolean {
   if (new TextEncoder().encode(url).length > MAX_ICON_URL_BYTES) {
     return false;
   }
   try {
     const parsed = new URL(url);
-    return parsed.protocol === "https:" && parsed.hostname !== "" && parsed.username === "" && parsed.password === "";
+    return parsed.protocol === "https:" && isPublicIconHost(parsed.hostname) && parsed.username === "" && parsed.password === "";
   } catch {
     return false;
   }

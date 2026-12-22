@@ -6,11 +6,12 @@
  * the popup policy of `shared/popups`; the pages themselves only get what the policy allows.
  */
 
-import { WebContentsView, type WebContents } from "electron";
+import { WebContentsView, app, type WebContents } from "electron";
 import { resolveInput } from "../shared/address";
 import { iconCandidates } from "../shared/favicon";
 import { INITIAL_FULLSCREEN, reduceFullscreen, type FullscreenEvent } from "../shared/fullscreen";
 import { LruCache } from "../shared/lru";
+import { clipText } from "../shared/text";
 import { PopupPolicy } from "../shared/popup-policy";
 import { closeOnBlockedNavigation, tabToActivateAfterClose } from "../shared/popups";
 import type { AdEngine } from "./ad-engine";
@@ -18,6 +19,7 @@ import { fetchIcon } from "./favicon-fetch";
 import type { BookmarkStore } from "./stores/bookmark-store";
 import type { BlocklistStore } from "./stores/blocklist-store";
 import type { HistoryStore } from "./stores/history-store";
+import { viewPreferences } from "./web-preferences";
 import type { TabHost } from "./window";
 
 /** The new-tab page. */
@@ -27,6 +29,8 @@ export const HISTORY_URL = "chipper://history/";
 /** The blocklist page. */
 export const BLOCKLIST_URL = "chipper://blocklist/";
 
+/** Longest tab title sent to the toolbar, in characters: a page controls its title. */
+const MAX_TITLE_CHARS = 500;
 /** A click or key press keeps its transient user activation for about this long. */
 const GESTURE_WINDOW_MS = 5000;
 /** Icons kept by URL, so a site's icon is downloaded once, not for every tab and navigation. */
@@ -139,13 +143,7 @@ export class TabManager {
   create(options: CreateOptions = {}): number {
     const id = this.nextId++;
     const view = new WebContentsView({
-      webPreferences: {
-        preload: this.deps.preloadPath,
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-        spellcheck: false,
-      },
+      webPreferences: viewPreferences({ preload: this.deps.preloadPath, devTools: !app.isPackaged }),
     });
     const openerId = options.openerId ?? null;
     const tab: Tab = {
@@ -329,7 +327,7 @@ export class TabManager {
     const url = contents.getURL();
     return {
       id: tab.id,
-      title: contents.getTitle(),
+      title: clipText(contents.getTitle(), MAX_TITLE_CHARS),
       url,
       active: tab.id === this.active,
       loading: contents.isLoading(),

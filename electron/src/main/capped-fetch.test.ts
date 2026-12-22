@@ -63,3 +63,29 @@ describe("fetchCapped", () => {
     expect((failure as Error).message).not.toContain("secret.example");
   });
 });
+
+describe("fetchCapped privacy and redirects", () => {
+  it("sends no credentials and no referrer", async () => {
+    let init: Parameters<FetchFunction>[1];
+    await fetchCapped(
+      (_url, options) => {
+        init = options;
+        return Promise.resolve(new Response("x"));
+      },
+      "https://a.example/",
+      limits,
+    );
+    expect(init).toMatchObject({ credentials: "omit", referrerPolicy: "no-referrer" });
+  });
+
+  it("drops an answer that came from a place the caller does not accept (a redirect)", async () => {
+    const redirected = (): Response => {
+      const response = new Response("secret");
+      Object.defineProperty(response, "url", { value: "http://192.168.0.1/admin" });
+      return response;
+    };
+    await expect(
+      fetchCapped(answer(redirected), "https://a.example/", { ...limits, acceptFinalUrl: (url) => url.startsWith("https://") }),
+    ).rejects.toThrow("redirected");
+  });
+});

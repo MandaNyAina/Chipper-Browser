@@ -248,7 +248,12 @@ export class AdEngine {
     if (!url.startsWith("https://")) {
       throw new DownloadError("ad lists are downloaded over HTTPS only");
     }
-    const bytes = await fetchCapped(this.fetchImpl, url, { maxBytes: MAX_LIST_BYTES, timeoutMs: LIST_TIMEOUT_MS });
+    const bytes = await fetchCapped(this.fetchImpl, url, {
+      maxBytes: MAX_LIST_BYTES,
+      timeoutMs: LIST_TIMEOUT_MS,
+      // A redirect to plain HTTP would hand the lists to anyone on the path.
+      acceptFinalUrl: (final) => final.startsWith("https://"),
+    });
     return {
       text: () => Promise.resolve(bytes.toString("utf8")),
       arrayBuffer: () => Promise.resolve(new Uint8Array(bytes).buffer),

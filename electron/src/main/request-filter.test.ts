@@ -66,8 +66,8 @@ describe("RequestFilter", () => {
     }
   });
 
-  it("answers a request whose URL does not parse by letting Chromium refuse it", () => {
-    expect(setup({ listed: () => true }).run(details("not a url"))).toBe(false);
+  it("cancels a request whose URL does not parse, since the blocklist cannot judge it", () => {
+    expect(setup().run(details("not a url"))).toBe(true);
   });
 
   it("cancels, rather than hangs, when the blocklist throws", () => {

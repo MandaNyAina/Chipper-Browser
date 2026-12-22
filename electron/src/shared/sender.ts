@@ -39,7 +39,8 @@ export function classifySender(facts: FrameFacts): Sender | null {
     return null;
   }
   if (facts.isToolbar) {
-    return url.hostname === "ui" ? "toolbar" : null;
+    // Only the toolbar document itself: not another file of `ui/` loaded in the toolbar view.
+    return url.hostname === "ui" && (url.pathname === "/" || url.pathname === "/index.html") ? "toolbar" : null;
   }
   return url.pathname === "/" ? (PAGE_SENDERS[url.hostname] ?? null) : null;
 }

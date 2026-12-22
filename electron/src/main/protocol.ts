@@ -32,7 +32,7 @@ const MIME: Readonly<Record<string, string>> = {
 };
 
 /** No inline script, no network, no framing: our pages only load their own files. */
-const CSP = [
+export const CSP = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self'",
@@ -42,14 +42,35 @@ const CSP = [
   "base-uri 'none'",
   "form-action 'none'",
   "frame-ancestors 'none'",
+  "object-src 'none'",
 ].join("; ");
+
+/**
+ * Whether a request for one of our files comes from a web page. Our own pages never send an
+ * `http(s)` `Referer` or `Origin` (Chromium sends no referrer from a non-web page), so one
+ * means a website is embedding or probing our assets, which would also tell it this is
+ * Chipper Browser. A page can hide its referrer, so this is one layer; the CSP and the
+ * response headers below are the others.
+ */
+export function fromWebPage(headers: { get(name: string): string | null }): boolean {
+  for (const name of ["referer", "origin"]) {
+    const value = headers.get(name);
+    if (value !== null && /^https?:/iu.test(value.trim())) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Declares the scheme. Must run before the `ready` event, once.
  */
 export function registerChipperScheme(): void {
   protocol.registerSchemesAsPrivileged([
-    { scheme: "chipper", privileges: { standard: true, secure: true, supportFetchAPI: true } },
+    // Minimal privileges: our pages use no fetch() (they talk through the bridge), so the scheme
+    // is not fetchable; it is not CORS-enabled, bypasses no CSP, and has no service workers,
+    // streaming or code cache.
+    { scheme: "chipper", privileges: { standard: true, secure: true } },
   ]);
 }
 
@@ -89,23 +110,38 @@ export function resolveAsset(url: URL, known: ReadonlySet<string>): string | nul
   return known.has(file) ? file : null;
 }
 
+/** The headers of a served file. Pure, so the security headers are pinned by a test. */
+export function responseHeaders(type: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    "content-type": type,
+    "x-content-type-options": "nosniff",
+    "cache-control": "no-store",
+    // Not framed, not read cross-origin, no referrer leaves our pages, no popup shares a
+    // browsing context group with them.
+    "x-frame-options": "DENY",
+    "cross-origin-resource-policy": "same-origin",
+    "cross-origin-opener-policy": "same-origin",
+    "referrer-policy": "no-referrer",
+  };
+  if (type.startsWith("text/html")) {
+    headers["content-security-policy"] = CSP;
+  }
+  return headers;
+}
+
 /** Starts serving `chipper://` from `uiRoot`. Call after `app.whenReady()`. */
 export async function serveChipperScheme(uiRoot: string): Promise<void> {
   const known: ReadonlySet<string> = new Set(await listFiles(uiRoot));
   protocol.handle("chipper", async (request) => {
+    if (fromWebPage(request.headers)) {
+      return new Response("Forbidden", { status: 403, headers: { "x-content-type-options": "nosniff" } });
+    }
     const file = resolveAsset(new URL(request.url), known);
     if (file === null) {
       return new Response("Not found", { status: 404 });
     }
     const type = MIME[extname(file)] ?? "application/octet-stream";
-    const headers: Record<string, string> = {
-      "content-type": type,
-      "x-content-type-options": "nosniff",
-      "cache-control": "no-store",
-    };
-    if (type.startsWith("text/html")) {
-      headers["content-security-policy"] = CSP;
-    }
+    const headers = responseHeaders(type);
     try {
       return new Response(new Uint8Array(await readFile(join(uiRoot, file))), { headers });
     } catch {

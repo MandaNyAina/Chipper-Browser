@@ -11,6 +11,8 @@ import { browserUserAgent } from "../shared/user-agent";
 import { AdEngine } from "./ad-engine";
 import { describeError, errorCode } from "./fs-util";
 import { BridgeHandler, type BridgeReply } from "./bridge-handler";
+import { denyPermissions, refuseCertificates, refuseDownloads, type PolicySession } from "./permissions";
+import { guardContents } from "./web-contents-policy";
 import { registerChipperScheme, serveChipperScheme } from "./protocol";
 import { RequestFilter } from "./request-filter";
 import { BlocklistStore } from "./stores/blocklist-store";
@@ -19,14 +21,21 @@ import { HistoryStore } from "./stores/history-store";
 import { HISTORY_URL, TabManager } from "./tab-manager";
 import { AppWindow } from "./window";
 
-/** What a page may be allowed to ask for. Camera, microphone and screen capture never are. */
-const ALLOWED_PERMISSIONS: ReadonlySet<string> = new Set(["fullscreen", "clipboard-sanitized-write"]);
-
 const log = (message: string): void => {
   process.stderr.write(`[chipper] ${message}\n`);
 };
 
+// Every renderer runs in the OS sandbox, whatever a view asks for in its own preferences.
+app.enableSandbox();
 registerChipperScheme();
+refuseCertificates(app);
+// Rules for every web contents (no <webview>, no navigation to files or external protocols,
+// a still toolbar). Installed before `ready` so the first view is covered. The toolbar is
+// known only once the window exists, hence the late lookup.
+let toolbarId: number | null = null;
+app.on("web-contents-created", (_event, contents) => {
+  guardContents(contents, (id) => id === toolbarId);
+});
 
 // Sites serve their players to browsers, not to "Electron": send what a Chrome would. Set on
 // the app, not on the session: a session override leaves out-of-process iframes (where video
@@ -53,15 +62,6 @@ function profileDirectory(): string {
 }
 
 app.setPath("userData", profileDirectory());
-
-function denyPermissions(): void {
-  const { defaultSession } = session;
-  defaultSession.setPermissionRequestHandler((_contents, permission, respond) => {
-    respond(ALLOWED_PERMISSIONS.has(permission));
-  });
-  defaultSession.setPermissionCheckHandler((_contents, permission) => ALLOWED_PERMISSIONS.has(permission));
-  defaultSession.setDevicePermissionHandler(() => false);
-}
 
 function installMenu(tabs: TabManager, appWindow: AppWindow): void {
   const withActive = (action: (id: number) => void) => (): void => {
@@ -139,11 +139,15 @@ async function main(): Promise<void> {
     log(`bookmarks: the file could not be read, edits are refused (${errorCode(bookmarks.lockedCause)})`);
   }
 
-  denyPermissions();
+  denyPermissions(session.defaultSession as unknown as PolicySession);
   await serveChipperScheme(join(__dirname, "..", "..", "ui"));
 
   const preloadPath = join(__dirname, "..", "preload", "preload.js");
   const appWindow = new AppWindow(preloadPath);
+  toolbarId = appWindow.toolbar.webContents.id;
+  refuseDownloads(session.defaultSession as unknown as PolicySession, (text) => {
+    appWindow.emit({ type: "notice", text });
+  });
   focusWindow = () => {
     appWindow.focus();
   };
@@ -176,7 +180,10 @@ async function main(): Promise<void> {
       return reject;
     }
     const isToolbar = event.sender.id === appWindow.toolbar.webContents.id;
-    const sender = classifySender({ isToolbar, frameUrl: frame.url, isMainFrame: frame === event.sender.mainFrame });
+    // A subframe has a parent: only the top frame of the view may speak, and it must also be the
+    // view's current main frame (not a frame left over from an earlier page).
+    const isMainFrame = frame.parent === null && frame === event.sender.mainFrame;
+    const sender = classifySender({ isToolbar, frameUrl: frame.url, isMainFrame });
     const tabId = isToolbar ? null : tabs.idOfWebContents(event.sender.id);
     if (sender === null || (!isToolbar && tabId === null)) {
       return reject;

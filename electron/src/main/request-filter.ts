@@ -4,7 +4,7 @@
  * `blob:`...) is never blocked here.
  *
  * Ported from `chipper-core::decision` and `chipper-app::handlers::request`. A request that
- * does not parse is let through to Chromium, which rejects it itself.
+ * does not parse is cancelled (fail closed).
  */
 
 import type { OnBeforeRequestListenerDetails, WebRequest } from "electron";
@@ -48,7 +48,9 @@ export class RequestFilter {
     try {
       url = new URL(details.url);
     } catch {
-      return false;
+      // Fail closed: a URL we cannot read is a URL the blocklist cannot judge, and a hostile
+      // page could pick a spelling the two parsers disagree on.
+      return true;
     }
     if (!WEB_PROTOCOLS.has(url.protocol)) {
       return false;

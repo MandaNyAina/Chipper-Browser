@@ -1,7 +1,7 @@
 /** Downloads a page's icon and turns it into the small PNG data URL the tab strip shows. */
 
 import { nativeImage, net } from "electron";
-import { pngDataUrl } from "../shared/favicon";
+import { isAcceptableIconUrl, pngDataUrl } from "../shared/favicon";
 import { fetchCapped } from "./capped-fetch";
 
 /** Largest favicon downloaded, in bytes. */
@@ -18,6 +18,7 @@ export async function fetchIcon(url: string): Promise<string | null> {
     const bytes = await fetchCapped((target, init) => net.fetch(target, init), url, {
       maxBytes: MAX_FAVICON_BYTES,
       timeoutMs: FAVICON_TIMEOUT_MS,
+      acceptFinalUrl: isAcceptableIconUrl,
     });
     const image = nativeImage.createFromBuffer(bytes);
     if (image.isEmpty()) {

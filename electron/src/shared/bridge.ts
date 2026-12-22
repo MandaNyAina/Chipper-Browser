@@ -117,7 +117,8 @@ const utf8Length = (text: string): number => new TextEncoder().encode(text).leng
 
 /** Parses one message. Unknown fields are ignored. Throws only {@link BridgeError}. */
 export function parseMessage(raw: string): Op {
-  if (utf8Length(raw) > MAX_MESSAGE_BYTES) {
+  // A UTF-16 length over the cap is over it in bytes too: refuse before encoding a huge string.
+  if (raw.length > MAX_MESSAGE_BYTES || utf8Length(raw) > MAX_MESSAGE_BYTES) {
     throw new BridgeError("message too large");
   }
   let root: unknown;

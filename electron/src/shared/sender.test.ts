@@ -42,4 +42,9 @@ describe("classifySender", () => {
     expect(tab("")).toBeNull();
     expect(tab("not a url")).toBeNull();
   });
+
+  it("the toolbar view is trusted only on the toolbar document, not on another file of ui/", () => {
+    expect(classifySender({ isToolbar: true, frameUrl: "chipper://ui/history.html", isMainFrame: true })).toBeNull();
+    expect(classifySender({ isToolbar: true, frameUrl: "chipper://ui/js/app.js", isMainFrame: true })).toBeNull();
+  });
 });

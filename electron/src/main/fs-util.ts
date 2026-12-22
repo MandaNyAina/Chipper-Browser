@@ -25,6 +25,14 @@ export class InvalidTextError extends Error {
   }
 }
 
+/** Raised when a path that must hold a file names something else (a FIFO, a device...). */
+export class NotRegularFileError extends Error {
+  constructor() {
+    super("not a regular file");
+    this.name = "NotRegularFileError";
+  }
+}
+
 function isNotFound(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
@@ -57,7 +65,9 @@ export function describeError(error: unknown): string {
 export async function readCappedBuffer(path: string, maxBytes: number): Promise<Buffer | null> {
   let handle;
   try {
-    handle = await open(path, "r");
+    // O_NOFOLLOW: a symlink planted in the profile folder (to a device, a huge file or another
+    // user's file) is refused (ELOOP), and the store locks instead of reading it.
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   } catch (error) {
     if (isNotFound(error)) {
       return null;
@@ -65,7 +75,12 @@ export async function readCappedBuffer(path: string, maxBytes: number): Promise<
     throw error;
   }
   try {
-    if ((await handle.stat()).size > maxBytes) {
+    const info = await handle.stat();
+    if (!info.isFile()) {
+      // A FIFO or device has no honest size: reading it could block or never end.
+      throw new NotRegularFileError();
+    }
+    if (info.size > maxBytes) {
       throw new FileTooLargeError(maxBytes);
     }
     const data = await handle.readFile();
@@ -102,7 +117,8 @@ export async function readCapped(path: string, maxBytes: number): Promise<string
 export async function writeAtomic(path: string, data: string | Uint8Array): Promise<void> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const temp = `${path}.${String(process.pid)}.${String(Date.now())}.tmp`;
-  const handle = await open(temp, "w", 0o600);
+  // "wx" = O_CREAT | O_EXCL: never follows a symlink planted at the predictable temporary name.
+  const handle = await open(temp, "wx", 0o600);
   try {
     try {
       await handle.writeFile(data);

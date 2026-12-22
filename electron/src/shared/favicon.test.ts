@@ -57,3 +57,29 @@ describe("pngDataUrl", () => {
     expect(pngDataUrl(big)).toBeNull();
   });
 });
+
+describe("icon hosts", () => {
+  it("never fetches from an IP literal, localhost, a single-label name or a local suffix", () => {
+    for (const url of [
+      "https://127.0.0.1/i.png",
+      "https://192.168.1.1/i.png",
+      "https://169.254.169.254/latest/meta-data",
+      "https://0x7f.1/i.png",
+      "https://2130706433/i.png",
+      "https://[::1]/i.png",
+      "https://[fd00::1]/i.png",
+      "https://localhost/i.png",
+      "https://app.localhost/i.png",
+      "https://router/i.png",
+      "https://printer.local/i.png",
+      "https://wiki.corp/i.png",
+      "https://x.internal./i.png",
+    ]) {
+      expect(iconCandidates([url], none), url).toEqual([]);
+    }
+  });
+
+  it("still takes an ordinary public host, with a port", () => {
+    expect(iconCandidates(["https://cdn.example.com:8443/i.png"], none)).toEqual(["https://cdn.example.com:8443/i.png"]);
+  });
+});
