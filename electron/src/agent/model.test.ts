@@ -3,14 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ChatAnthropic } from "@langchain/anthropic";
 import { ChatBedrockConverse } from "@langchain/aws";
-import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
+import { AIMessage, type BaseMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
 import { ChatOllama } from "@langchain/ollama";
 import { ChatOpenAI } from "@langchain/openai";
 import { ChatOpenRouter } from "@langchain/openrouter";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { DEFAULT_MODELS, type ProviderId } from "../shared/agent-config";
 import type { RunConfig } from "../shared/agent-protocol";
-import { adaptImages, createFakeModel, createModel, scrubEnvironment } from "./model";
+import { adaptMessages, createFakeModel, createModel, scrubEnvironment } from "./model";
 
 function config(provider: ProviderId): RunConfig {
   return {
@@ -45,6 +45,27 @@ describe("createModel", () => {
   });
 
 });
+
+/** The body of the request a provider's library sends, caught before the network. */
+async function bodySent(provider: ProviderId, messages: BaseMessage[]): Promise<string> {
+  let body = "";
+  vi.stubGlobal("fetch", async (input: unknown, init?: RequestInit) => {
+    body = await new Response(input instanceof Request ? input.body : init?.body).text();
+    // A client error, which is not retried.
+    return new Response("{}", { status: 400 });
+  });
+  try {
+    await createModel(config(provider)).invoke(messages).catch((error: unknown) => {
+      // The library refused the messages itself.
+      if (body === "") {
+        throw error;
+      }
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  return body;
+}
 
 interface Sent {
   hostname: string;
@@ -137,7 +158,7 @@ describe("ambient configuration", () => {
   });
 });
 
-describe("adaptImages", () => {
+describe("adaptMessages", () => {
   const image = { type: "image", data: "aGVsbG8=", mimeType: "image/png" };
   const url = { type: "image_url", image_url: { url: "data:image/png;base64,aGVsbG8=" } };
   const messages = [
@@ -148,20 +169,41 @@ describe("adaptImages", () => {
   ];
 
   test("leaves the image block where the provider reads it", () => {
-    expect(adaptImages("anthropic", messages)).toBe(messages);
-    expect(adaptImages("openai", messages)).toBe(messages);
+    expect(adaptMessages("anthropic", messages)).toBe(messages);
+    expect(adaptMessages("openai", messages)).toBe(messages);
   });
 
   test("gives bedrock a data address, which its converter reads as an image", () => {
-    expect(adaptImages("bedrock", messages)[2]?.content).toEqual([url]);
+    expect(adaptMessages("bedrock", messages)[2]?.content).toEqual([url]);
   });
 
   test("moves the image after the tool results for openrouter, whose tool results hold text only", () => {
-    const adapted = adaptImages("openrouter", messages);
+    const adapted = adaptMessages("openrouter", messages);
     expect(adapted.map((m) => m.type)).toEqual(["human", "ai", "tool", "tool", "human"]);
     expect(adapted[2]?.text).toContain("Screenshot");
     expect(adapted[4]?.content).toEqual([url]);
     expect(messages[2]?.content).toEqual([image]);
+  });
+});
+
+describe("a skill read by the agent", () => {
+  // `read_file` answers with a list of text blocks, not with a string.
+  const messages = [
+    new HumanMessage("hi"),
+    new AIMessage({ content: "", tool_calls: [{ id: "call_1", name: "read_file", args: {} }] }),
+    new ToolMessage({ tool_call_id: "call_1", name: "read_file", content: [{ type: "text", text: "Observe," }, { type: "text", text: "act, verify" }] }),
+  ];
+
+  test.each(["anthropic", "openai", "openrouter", "ollama"] as const)("is sent to %s", async (provider) => {
+    const body = await bodySent(provider, adaptMessages(provider, messages));
+    expect(body).toContain("Observe,");
+    expect(body).toContain("act, verify");
+  });
+
+  test("is one text for ollama, whose library refuses blocks", () => {
+    const adapted = adaptMessages("ollama", messages);
+    expect(adapted[2]).toMatchObject({ content: "Observe,\nact, verify", tool_call_id: "call_1", name: "read_file" });
+    expect(messages[2]?.content).toHaveLength(2);
   });
 });
 

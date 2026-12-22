@@ -53,11 +53,18 @@ const dataUrl = ({ data, mimeType }: Image): { type: "image_url"; image_url: { u
   image_url: { url: `data:${mimeType};base64,${data}` },
 });
 
+const isText = (block: unknown): block is { text: string } =>
+  typeof block === "object" && block !== null && "text" in block && typeof block.text === "string";
+
 /**
- * The messages with screenshots in the shape the provider's library turns into an image. Bedrock's
- * sends the standard block as base64 text; OpenRouter only takes images in a user message.
+ * The messages with tool results in the shape the provider's library reads. Bedrock's sends the
+ * standard image block as base64 text; OpenRouter only takes images in a user message; Ollama's
+ * refuses a list of blocks, which is what `read_file` gives for a skill.
  */
-export function adaptImages(provider: ProviderId, messages: BaseMessage[]): BaseMessage[] {
+export function adaptMessages(provider: ProviderId, messages: BaseMessage[]): BaseMessage[] {
+  if (provider === "ollama") {
+    return messages.map((message) => (ToolMessage.isInstance(message) && Array.isArray(message.content) ? withContent(message, textOf(message.content)) : message));
+  }
   if (provider !== "bedrock" && provider !== "openrouter") {
     return messages;
   }
@@ -85,10 +92,20 @@ export function adaptImages(provider: ProviderId, messages: BaseMessage[]): Base
       moved.push(...images.map(dataUrl));
       content = "Screenshot attached below.";
     }
-    out.push(new ToolMessage({ content, tool_call_id: message.tool_call_id, ...(message.name === undefined ? {} : { name: message.name }) }));
+    out.push(withContent(message, content));
   }
   flush();
   return out;
+}
+
+const textOf = (blocks: readonly unknown[]): string =>
+  blocks
+    .filter(isText)
+    .map(({ text }) => text)
+    .join("\n");
+
+function withContent({ tool_call_id, name }: ToolMessage, content: ToolMessage["content"]): ToolMessage {
+  return new ToolMessage({ content, tool_call_id, ...(name === undefined ? {} : { name }) });
 }
 
 /** The DNS suffix of the region's partition. The isolated (`us-iso*`) ones are not served: they fail closed. */

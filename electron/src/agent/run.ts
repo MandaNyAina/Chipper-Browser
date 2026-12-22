@@ -11,7 +11,7 @@ import { createMiddleware, tool } from "langchain";
 import { z } from "zod";
 import { type ProviderId, supportsVision } from "../shared/agent-config";
 import { type AgentToMain, type MainToAgent, parseAgentToMain, type RunConfig } from "../shared/agent-protocol";
-import { adaptImages } from "./model";
+import { adaptMessages } from "./model";
 import { browserTools, Calls } from "./tools";
 
 /** The channel to the main process. */
@@ -97,7 +97,7 @@ function createAgent(model: BaseChatModel, start: Start, calls: Calls) {
     systemPrompt: systemPrompt(start.memory),
     middleware: [
       onlyTools(new Set([...tools.map((t) => t.name), "read_file", "ls"])),
-      screenshotShape(start.config.settings.provider),
+      providerShape(start.config.settings.provider),
     ],
     // What the library offloads by itself (long histories and results) stays in memory.
     backend: new CompositeBackend(new ReadOnlyBackend({ rootDir: start.skillsDir, virtualMode: true }), {
@@ -109,11 +109,11 @@ function createAgent(model: BaseChatModel, start: Start, calls: Calls) {
   });
 }
 
-/** Puts screenshots in the shape the provider reads. Only the request changes, not the history. */
-function screenshotShape(provider: ProviderId) {
+/** Puts tool results in the shape the provider reads. Only the request changes, not the history. */
+function providerShape(provider: ProviderId) {
   return createMiddleware({
-    name: "ChipperScreenshotShape",
-    wrapModelCall: (request, handler) => handler({ ...request, messages: adaptImages(provider, request.messages) }),
+    name: "ChipperProviderShape",
+    wrapModelCall: (request, handler) => handler({ ...request, messages: adaptMessages(provider, request.messages) }),
   });
 }
 
