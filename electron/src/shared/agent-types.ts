@@ -41,6 +41,11 @@ export interface ActionFacts {
   readonly modelFlaggedSensitive: boolean;
   /** The total shown on the page, `null` when it cannot be read without ambiguity. */
   readonly total: Amount | null;
+  /**
+   * The text of the page could not be read whole, so nothing says that no money is involved:
+   * no "Always" without a maximum then, and none with one applies.
+   */
+  readonly totalUnknown: boolean;
   /** Tests only: lets the agent reach pages served on this computer. */
   readonly allowLoopback: boolean;
 }

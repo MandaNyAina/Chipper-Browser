@@ -53,6 +53,8 @@ const OPERATION_MS = 20_000;
 const FRAME_ANSWER_MS = 3000;
 /** Left to clean the page up when an operation ran out of time. */
 const CLEANUP_MS = 2000;
+/** Longest wait for the process of a page to end. */
+const CRASH_MS = 5000;
 /** More frames than this, and the page is not read whole. */
 const MAX_FRAMES = 200;
 /** A page that opens more dialogs than this holds the browser, not the user's attention. */
@@ -99,7 +101,7 @@ export class FrameTracker {
     });
   }
 
-  /** Settles when a page that had to be ended is gone: one loaded before would go with it. */
+  /** Settles when a page that had to be ended is gone, or after a while: one loaded before would go with it. */
   get ended(): Promise<void> {
     return this.crashed;
   }
@@ -169,6 +171,17 @@ export class FrameTracker {
         this.abandon(started); // Tried again, and reported, by `frames`.
       });
     }
+  }
+
+  /** Bounded: every later operation waits for this. */
+  private async waitForEnd(ending: Promise<void>): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, CRASH_MS);
+    });
+    // A failure is not told here: the next operation finds out what the page is worth.
+    await Promise.race([ending.catch(() => undefined), timeout]);
+    clearTimeout(timer);
   }
 
   private stopWaiting(): void {
@@ -398,7 +411,7 @@ export class FrameTracker {
         this.pageDialogs++;
         if (this.pageDialogs > MAX_DIALOGS) {
           if (this.pageDialogs === MAX_DIALOGS + 1) {
-            this.crashed = this.crash().catch(() => undefined);
+            this.crashed = this.waitForEnd(this.crash());
             this.stopWaiting();
           }
           break;

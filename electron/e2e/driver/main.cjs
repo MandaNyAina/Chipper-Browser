@@ -106,7 +106,7 @@ async function run() {
   const verdict = ({ element, frameUrl }) =>
     decide({
       kind: "click", pageUrl: frameUrl, targetUrl: element.href, element, key: null, visitedOrigins: [], taintedOrigins: [],
-      accounts: [], modelFlaggedSensitive: false, total: null, allowLoopback: true,
+      accounts: [], modelFlaggedSensitive: false, total: null, totalUnknown: false, allowLoopback: true,
     }).verdict;
 
   await contents.loadURL("about:blank");
@@ -302,12 +302,15 @@ async function run() {
 
   // --- Totals
   await visit("/closed");
-  check("no total next to a closed shadow root", (await inspect("Pay")).pageText === "");
+  check("no total next to a closed shadow root", (await inspect("Pay")).pageText === null);
   for (const name of totals) {
     await visit(`/total${name}`);
     const { pageText } = await inspect("Pay");
-    const total = extractTotal(pageText);
+    const total = pageText === null ? null : extractTotal(pageText);
     check(`the total of "${name}"`, name === "Plain" || name === "Ordinary" ? total?.value === 10 : total === null, pageText);
+    if (name === "Counter" || name === "Secret") {
+      check(`"${name}" is unreadable, not empty`, pageText === null, pageText);
+    }
   }
 
   // --- Approvals
@@ -360,7 +363,7 @@ async function run() {
   check("frames that hang do not hold the page", page.startsWith("(a part") && Date.now() - start < 8000, [page, Date.now() - start]);
   start = Date.now();
   const beside = await inspect("Ok");
-  check("nothing is unique then, and nothing is clicked", !beside.element.unique && beside.pageText === "" && /nothing was done/.test(await refusal(driver.click(ref("Ok"), beside.token))) && Date.now() - start < 20_000, Date.now() - start);
+  check("nothing is unique then, and nothing is clicked", !beside.element.unique && beside.pageText === null && /nothing was done/.test(await refusal(driver.click(ref("Ok"), beside.token))) && Date.now() - start < 20_000, Date.now() - start);
 
   server.close();
 }

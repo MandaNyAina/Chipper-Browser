@@ -34,6 +34,7 @@ function facts(over: Partial<ActionFacts> = {}): ActionFacts {
     accounts: ["admin.shopify.com"],
     modelFlaggedSensitive: false,
     total: null,
+    totalUnknown: false,
     allowLoopback: false,
     ...over,
   };
@@ -410,6 +411,7 @@ describe("remembered rules", () => {
   });
 
   it.each<[string, ActionFacts]>([
+    ["a page whose total could not be read", { ...save, totalUnknown: true }],
     ["a page showing a total", { ...save, total: { value: 5, currency: "EUR" } }],
     ["a checkout page", button("Continue", { pageUrl: `${BLOG}/checkout/2` })],
     ["a payment page", button("Continue", { pageUrl: `${BLOG}/a?step=payment` })],
@@ -466,11 +468,37 @@ describe("remembered rules", () => {
     expect(ruleFor(buy, "purchase", { value: 5, currency: "" })).toBeNull();
   });
 
+  it("no rule without a maximum is made or used on a page whose total could not be read", () => {
+    const steps: readonly [ActionFacts, AskReason][] = [
+      [button("Continue", {}, SUBMIT), "form-submit"],
+      [button("Continue"), "unknown-control"],
+      [button("Confirm"), "write"],
+    ];
+    for (const [step, reason] of steps) {
+      const rule = ruleFor(step, reason, null);
+      if (rule === null) {
+        throw new Error("expected a rule");
+      }
+      const unread = { ...step, totalUnknown: true };
+      expect(ruleAllows(rule, step, reason)).toBe(true);
+      expect(ruleAllows(rule, unread, reason)).toBe(false);
+      expect(ruleFor(unread, reason, null)).toBeNull();
+    }
+  });
+
+  it("an unreadable total changes no decision", () => {
+    for (const f of [button("Buy"), button("Save"), button("Go", {}, SUBMIT), button("Go"), link(`${BLOG}/a`), open(`${BLOG}/a`), field()]) {
+      expect(decide({ ...f, totalUnknown: true })).toEqual(decide(f));
+    }
+  });
+
   it("a purchase rule asks when the total is higher, unreadable or in another currency", () => {
     expect(allows(buy, buy)).toBe(true);
     expect(allows(buy, { ...buy, total: { value: 49.99, currency: "EUR" } })).toBe(true);
     expect(allows(buy, { ...buy, total: { value: 50.01, currency: "EUR" } })).toBe(false);
     expect(allows(buy, { ...buy, total: null })).toBe(false);
+    expect(allows(buy, { ...buy, totalUnknown: true })).toBe(false);
+    expect(allows(buy, { ...buy, total: null, totalUnknown: true })).toBe(false);
     expect(allows(buy, { ...buy, total: { value: 50, currency: "USD" } })).toBe(false);
     expect(allows(buy, { ...buy, total: { value: NaN, currency: "EUR" } })).toBe(false);
     expect(allows(buy, { ...buy, total: { value: -5, currency: "EUR" } })).toBe(false);

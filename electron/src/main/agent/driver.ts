@@ -23,10 +23,11 @@ export interface Inspected {
   /** Where it is in its document, and which of its lookalikes it is: `120,340 (1 of 2)`. */
   readonly position: string;
   /**
-   * The text of the whole page, frames included, to read a total from. Empty when it could not
-   * be read whole, or would hold a secret: a second total may be in what is missing.
+   * The text of the whole page, frames included, to read a total from. `null` when it could not be
+   * read whole, or would hold a secret: a total may be in what is missing, which is not the same as
+   * a page that shows none (`ActionFacts.totalUnknown`).
    */
-  readonly pageText: string;
+  readonly pageText: string | null;
   /**
    * The address of the document the element is in. In a frame of another site, what is typed or
    * clicked goes there, not to the site of the tab.
@@ -681,7 +682,7 @@ export class CdpDriver implements BrowserDriver {
         unique: complete && trees.complete && node !== undefined && twins.length === 1,
       },
       position: `${place} (${String(index)} of ${String(twins.length)})`,
-      pageText: isWhole ? read.text : "",
+      pageText: isWhole ? read.text : null,
       frameUrl,
       token,
     };

@@ -397,6 +397,7 @@ function mayPay(facts: ActionFacts, { page, links }: Destination): boolean {
   const label = facts.element?.name ?? "";
   return (
     facts.total !== null ||
+    facts.totalUnknown ||
     names(PURCHASE, label, false) ||
     readings(label).some((words) => words.some((word) => ACCOUNT_LISTS.has(word))) ||
     [page, ...links].some((url) => url !== null && isPaymentAddress(url, facts))
@@ -476,7 +477,7 @@ export function ruleAllows(rule: ApprovalRule, facts: ActionFacts, reason: AskRe
   }
   const { maxAmount } = rule;
   const { total } = facts;
-  if (maxAmount === null || total === null) {
+  if (maxAmount === null || total === null || facts.totalUnknown) {
     return false;
   }
   return total.currency === maxAmount.currency && total.value >= 0 && total.value <= maxAmount.value;

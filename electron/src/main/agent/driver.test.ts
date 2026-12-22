@@ -189,6 +189,7 @@ describe("CdpDriver", () => {
   let driver: CdpDriver;
   const loaded: string[] = [];
   let crashes = 0;
+  let crashed: Promise<void>;
 
   function add(id: number, name: string, more: Partial<FakeElement> = {}, frame = port.main): FakeElement {
     const element: FakeElement = { role: "button", name, facts: BUTTON, box: [10, 20, 100, 40], ...more };
@@ -211,6 +212,7 @@ describe("CdpDriver", () => {
 
   beforeEach(() => {
     port = new FakePort();
+    crashed = Promise.resolve();
     driver = new CdpDriver(port, {
       load: (url) => {
         loaded.push(url);
@@ -220,7 +222,7 @@ describe("CdpDriver", () => {
       title: () => "Title",
       crash: () => {
         crashes++;
-        return Promise.resolve();
+        return crashed;
       },
     });
   });
@@ -387,6 +389,24 @@ describe("CdpDriver", () => {
     expect(crashes).toBe(1);
   });
 
+  it("does not wait for ever for a page that would not end", async () => {
+    vi.useFakeTimers();
+    add(5, "Details");
+    const first = driver.snapshot();
+    await vi.advanceTimersByTimeAsync(0);
+    await first;
+    crashed = new Promise(() => undefined);
+    for (let i = 0; i < 30; i++) {
+      port.emit("Page.javascriptDialogOpening", { type: "alert" });
+    }
+    let text = "";
+    void driver.snapshot().then((read) => {
+      text = read;
+    });
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(text).toContain("Details");
+  });
+
   it("runs one operation at a time", async () => {
     add(5, "Details");
     await driver.snapshot();
@@ -403,7 +423,7 @@ describe("CdpDriver", () => {
     expect(inspected?.element.name).not.toContain("Buy");
     const facts = {
       kind: "click", pageUrl: "https://main.example/", targetUrl: null, element: inspected?.element ?? null, key: null, visitedOrigins: [],
-      taintedOrigins: [], accounts: [], modelFlaggedSensitive: false, total: null, allowLoopback: false,
+      taintedOrigins: [], accounts: [], modelFlaggedSensitive: false, total: null, totalUnknown: true, allowLoopback: false,
     } as const;
     expect(decide(facts).verdict).toBe("ask");
   });
@@ -499,7 +519,7 @@ describe("CdpDriver", () => {
     expect(await driver.inspect("e1")).toMatchObject({ element: { unique: false }, position: "1,2 (1 of 2)" });
     frame.elements.clear();
     port.failing.add("s1:Page.getFrameTree");
-    expect(await driver.inspect("e1")).toMatchObject({ element: { unique: false }, pageText: "" });
+    expect(await driver.inspect("e1")).toMatchObject({ element: { unique: false }, pageText: null });
   });
 
   it("types text without any key press", async () => {
