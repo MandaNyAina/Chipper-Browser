@@ -22,13 +22,14 @@
 
 ## Pourquoi Chipper ?
 
-La plupart des navigateurs veulent être tout à la fois : synchronisation, comptes, assistants, boutiques d'extensions, mesures d'usage.
+La plupart des navigateurs veulent être tout à la fois : synchronisation, comptes, boutiques d'extensions, mesures d'usage.
 Chipper prend le chemin inverse. C'est un navigateur **qui bloque ce que vous lui dites de bloquer**, qui **refuse par défaut** tout ce qui touche à votre machine, et qui **ne parle à personne** en dehors des sites que vous visitez.
 
 - 🛡️ **Votre propre liste de blocage**, éditable depuis le navigateur, prioritaire sur tout le reste.
 - 🚫 **Bloqueur de publicités et de traqueurs** actif dès le premier chargement, popups comprises.
 - 🔒 **Refus par défaut** : caméra, micro, capture d'écran, géolocalisation, notifications, téléchargements… tout est refusé sans poser de question.
 - 🎬 **Lecture vidéo complète** : H.264, AAC et HLS fonctionnent (c'est la raison d'être de la version Electron, voir plus bas).
+- 🤖 **Un agent, si vous le voulez** : il travaille dans un onglet avec le modèle de votre choix, et demande avant d'envoyer, d'acheter ou de supprimer. Sans fournisseur configuré, il n'existe pas.
 - 🙈 **Ni compte, ni synchronisation, ni télémétrie, ni gestionnaire de mots de passe.**
 
 ## Ce que ça donne
@@ -44,7 +45,8 @@ Chipper prend le chemin inverse. C'est un navigateur **qui bloque ce que vous lu
 | **Liste de blocage** (`chipper://blocklist`) | Un motif par ligne : un hôte (il couvre ses sous-domaines) ou un hôte avec chemin. Vous pouvez coller une URL complète, elle est normalisée. Chaque motif a son interrupteur. Les onglets qui affichent un site désormais listé sont fermés. |
 | **Bloqueur de pub** | Moteur [Ghostery](https://github.com/ghostery/adblocker) (publicités et traqueurs). Les listes sont téléchargées à l'exécution, jamais embarquées, mises en cache et rafraîchies une fois par jour. En cas d'erreur du moteur, la requête est **bloquée** (jamais autorisée « par défaut »). |
 | **Popups** | Aucune fenêtre native ne s'ouvre jamais. Une popup autorisée devient un onglet **en arrière-plan**, à condition qu'elle vienne d'un vrai geste de l'utilisateur, qu'elle soit en http(s), qu'elle ne soit ni dans votre liste ni une publicité, et dans la limite d'une popup par action réelle. |
-| **Accueil** (`chipper://home`) | Une seule zone de texte et un sélecteur **Search \| Ask** : chercher sur le web (DuckDuckGo) ou poser la question à Claude. Le texte n'est envoyé que lorsque vous validez. |
+| **Accueil** (`chipper://home`) | Une seule zone de texte et un sélecteur **Search \| Ask** : chercher sur le web (DuckDuckGo) ou poser la question. **Ask** lance l'agent si un fournisseur est configuré, sinon ouvre claude.ai. Le texte n'est envoyé que lorsque vous validez. |
+| **Agent** (`chipper://settings`, `⌘⇧A`) | Une demande en langage courant, exécutée étape par étape dans un onglet à part, avec rapports en Markdown. Voir [plus bas](#lagent). |
 | **Onglets, favoris, historique** | Étoile des favoris, page d'historique (`chipper://history`) effaçable, favicons. Tout reste en local. |
 | **Plein écran correct** | Le plein écran d'une vidéo ne vous fait pas sortir de votre propre plein écran macOS, et inversement. |
 
@@ -56,6 +58,7 @@ Chipper prend le chemin inverse. C'est un navigateur **qui bloque ce que vous lu
 | `⌘L` | Aller à la barre d'adresse |
 | `⌘R`, `⌘[`, `⌘]` | Recharger, précédent, suivant |
 | `⌘Y` | Historique |
+| `⌘⇧A` | Ouvrir ou fermer le panneau de l'agent |
 | `⌃⌘F` | Plein écran |
 
 ## Vie privée : ce qui sort de votre Mac
@@ -68,9 +71,44 @@ Rien d'autre que ceci, et c'est tout :
 | Les listes de filtres | Les serveurs de Ghostery (HTTPS, une fois par jour) | Le bloqueur de pub |
 | Les noms de domaine visités | Cloudflare (DNS chiffré, repli sur le résolveur du système) | Certains résolveurs ne savent pas résoudre les hôtes des lecteurs vidéo |
 | L'icône d'un site que vous visitez | L'hôte de ce site, sans cookie ni référent, hôtes publics en HTTPS seulement | Afficher le favicon |
-| Votre question, quand vous validez « Ask » | claude.ai | Poser la question |
+| Votre demande, quand vous validez « Ask » sans fournisseur configuré | claude.ai | Poser la question |
+| Avec l'agent : votre demande **et le contenu des pages qu'il lit** (texte, parfois captures d'écran), la conversation, ses notes et vos réponses à ses questions | Le fournisseur que vous avez choisi : Anthropic, OpenAI, Amazon Bedrock ou OpenRouter. Avec Ollama sur votre Mac, tout reste sur la machine ; si vous donnez l'adresse d'un autre ordinateur, tout part vers lui | Faire travailler le modèle |
 
 L'historique, les favoris et la liste de blocage ne quittent **jamais** la machine. Si vous ne voulez pas du DNS chiffré, c'est une seule ligne à retirer dans `electron/src/main/main.ts`.
+
+## L'agent
+
+« Cherche des informations sur l'IA et fais un rapport » : l'agent ouvre un onglet, cherche, lit, clique et écrit, pendant que vous continuez à naviguer. Le panneau de droite montre chaque étape, et un bouton **Stop** l'arrête.
+
+**Le configurer.** Ouvrez `chipper://settings` (l'engrenage du panneau), choisissez Anthropic, OpenAI, Amazon Bedrock, OpenRouter ou Ollama, donnez la clé (ou l'adresse du serveur Ollama), puis **Test**. La clé est chiffrée avec le trousseau de macOS et n'est plus jamais affichée. Une seule clé est gardée : enregistrer un autre fournisseur efface la précédente.
+
+**Ce qu'il fait seul** : lire, faire défiler, suivre un lien, remplir un champ, lancer une recherche.
+
+**Ce qu'il demande d'abord** : envoyer un formulaire, acheter, publier, supprimer, utiliser un bouton qu'il ne reconnaît pas, retenir une note pour plus tard. Vous répondez **Yes**, **No** ou **Always**. « Always » vaut pour ce bouton sur cette page, avec un montant maximum pour un achat, et se révoque dans les réglages. Sans réponse, rien ne se passe.
+
+**Ce qu'il ne fait jamais** : lire ou remplir un mot de passe ou un numéro de carte reconnu comme tel, ouvrir `localhost`, votre réseau privé, un fichier ou une page `chipper://`, agir dans vos propres onglets. Pour une connexion, il vous passe la main.
+
+**Mes comptes.** L'agent partage vos sessions connectées. Listez dans les réglages les sites où sont vos données (par exemple `admin.shopify.com`) : dès qu'il en a lu un, tout ce qui part vers un autre site demande votre accord, jusqu'à la fin de la conversation.
+
+Les conversations, les notes et les rapports restent dans `agent/`, dans le dossier de l'application, en clair mais lisibles par votre seul compte macOS. Les conversations se suppriment depuis le panneau.
+
+### Limites à connaître
+
+La décision de demander est prise par le navigateur, pas par le modèle : une page piégée peut tromper le modèle, pas supprimer la question. Mais cette protection a des trous, et il vaut mieux les connaître :
+
+- **Seuls les comptes listés sont protégés** contre la fuite de données. Un site absent de « Mes comptes » est traité comme une page publique. Un compte ajouté pendant une tâche ne compte, pour les pages déjà lues, qu'à partir de la demande suivante.
+- **Saisie enregistrée à la frappe.** Certaines pages enregistrent ou envoient ce qu'on tape sans bouton d'envoi. L'agent remplit un champ sans demander : rien ne peut alors l'arrêter. Chaque saisie apparaît dans les étapes.
+- **Un site peut mentir sur ses boutons.** Un lien ou un onglet au libellé anodin qui supprime quelque chose passe sans question.
+- **Un site peut mentir sur son total.** Le montant maximum d'un « Always » se compare au total affiché par la page, pas à celui qui sera débité.
+- **« Always » ne regarde pas le contenu.** Accordé à un bouton « Send », il couvre tous les envois suivants par ce bouton sur cette page, quel que soit le texte.
+- **Une adresse peut transporter des données.** Avant la lecture d'un compte listé, le modèle peut glisser une information dans le chemin d'une adresse, ou dans les paramètres d'un site déjà visité. Après, une redirection ouverte sur le site du compte peut encore faire sortir de l'information.
+- **Réseau privé.** Le refus porte sur l'adresse écrite : un nom de domaine public qui pointe vers une machine de votre réseau n'est pas reconnu.
+- **Stop n'annule pas l'action en cours.** Un clic déjà parti peut aboutir : vérifiez sur le site.
+- **Le résultat peut être faux.** Le modèle se trompe, et une page peut l'influencer. Relisez un rapport avant de vous en servir.
+- **Ne tapez jamais de mot de passe dans une réponse à l'agent** : elle est envoyée au fournisseur. Connectez-vous dans son onglet.
+- **Pages non prises en charge.** Les boîtes de dialogue d'une page (« Êtes-vous sûr ? ») sont fermées d'office dans l'onglet de l'agent, donc une action qui en dépend échoue. Ni téléchargement ni envoi de fichier.
+- **Une tâche à la fois**, 50 actions au plus par tâche.
+- **Ollama** : pas de captures d'écran, et un petit modèle peut échouer là où un grand réussit.
 
 ## Sécurité
 
@@ -106,9 +144,11 @@ npm start            # compile et lance
 npm test             # tests unitaires (vitest)
 npm run typecheck    # tsc --noEmit, mode strict
 npm run lint         # eslint, règles strictes avec types
+npm run e2e:agent    # l'agent de bout en bout : vraie application, pages locales, modèle scripté
+npm run e2e:packaged # l'agent dans l'application empaquetée (après npm run package)
 ```
 
-Les données de l'application vivent dans `~/Library/Application Support/Chipper/` : `blocklist.txt`, `bookmarks.json`, `history.json`, le cache des listes de pub et le profil Chromium. Supprimer ce dossier remet le navigateur à zéro.
+Les données de l'application vivent dans `~/Library/Application Support/Chipper/` : `blocklist.txt`, `bookmarks.json`, `history.json`, `agent/` (réglages, clé chiffrée, autorisations, conversations, notes et rapports de l'agent), le cache des listes de pub et le profil Chromium. Supprimer ce dossier remet le navigateur à zéro.
 
 ## Architecture
 
@@ -118,8 +158,10 @@ electron/
 │                 motifs de blocage, politique des popups, plein écran, pont, DNS…
 ├─ src/main/      processus principal : fenêtre, onglets, schéma chipper://,
 │                 filtre de requêtes (liste perso, puis moteur de pub), magasins
+├─ src/agent/     processus de l'agent : modèle et outils, sans accès aux onglets
 ├─ src/preload/   donne `window.cefQuery` aux pages chipper:// uniquement
-└─ ui/            barre d'outils et pages internes (accueil, blocage, historique)
+├─ skills/        consignes fournies à l'agent : navigateur, rapport
+└─ ui/            barre d'outils et pages internes (accueil, blocage, historique, agent, réglages)
 ```
 
 La règle du dépôt : **toute décision se prend dans `src/shared/`**, en fonctions pures avec des tests, et le processus principal ne fait que la brancher sur Electron. Le détail des choix, des mesures et de ce qui n'est pas fait est dans [`electron/README.md`](electron/README.md).
@@ -133,6 +175,7 @@ Chipper a d'abord été écrit en **Rust sur CEF** (le dossier [`crates/`](crate
 Chipper est un projet personnel, utilisable au quotidien mais jeune. Ce qui n'est pas fait ou pas parfait :
 
 - **Pas encore porté** depuis la version Rust : la liste de suggestions de la barre d'adresse, la règle « tab-under » (redirection d'onglet par une pub) et le filtrage cosmétique. Le blocage est réseau seulement.
+- **Agent** : testé avec un modèle scripté et des pages locales, pas encore avec un vrai fournisseur.
 - **Téléchargements refusés** en bloc : il n'y a pas encore de confirmation.
 - **Lecteurs vidéo** : Vidzy, Uqload, Filmoon et Dood sont testés et lisent ; **Voe ne démarre pas** (cause pas encore trouvée) et Dood peut demander une vérification Cloudflare.
 - **Distribution** : signature ad hoc, pas de notarisation, chiffrement des cookies désactivé (il déclencherait une demande de trousseau à chaque build).

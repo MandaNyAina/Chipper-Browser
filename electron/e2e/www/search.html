@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Local search</title>
+<h1>Local search</h1>
+<form action="/search.html"><input type="search" name="q" aria-label="Search"></form>
+<p id="results" hidden><a href="/article.html">What artificial intelligence is</a></p>
+<script>
+  // The result only exists for a real query.
+  document.getElementById("results").hidden = !new URLSearchParams(location.search).get("q");
+</script>
+</html>

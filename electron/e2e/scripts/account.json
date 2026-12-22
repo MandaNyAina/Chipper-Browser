@@ -1,0 +1,8 @@
+{
+  "toolCalls": [
+    [{ "id": "1", "name": "open_url", "args": { "url": "{SITE}/account.html" } }],
+    [{ "id": "2", "name": "read_text", "args": {} }],
+    [{ "id": "3", "name": "open_url", "args": { "url": "{OTHER}/article.html" } }]
+  ],
+  "text": "The other site was not opened."
+}

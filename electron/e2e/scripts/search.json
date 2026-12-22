@@ -1,0 +1,15 @@
+{
+  "toolCalls": [
+    [{ "id": "1", "name": "open_url", "args": { "url": "{SITE}/search.html" } }],
+    [{ "id": "2", "name": "snapshot", "args": {} }],
+    [{ "id": "3", "name": "type", "args": { "ref": "e1", "text": "artificial intelligence" } }],
+    [{ "id": "4", "name": "press_key", "args": { "key": "Enter" } }],
+    [{ "id": "5", "name": "wait", "args": { "seconds": 1 } }],
+    [{ "id": "6", "name": "snapshot", "args": {} }],
+    [{ "id": "7", "name": "click", "args": { "ref": "e3" } }],
+    [{ "id": "8", "name": "wait", "args": { "seconds": 1 } }],
+    [{ "id": "9", "name": "read_text", "args": {} }],
+    [{ "id": "10", "name": "save_report", "args": { "title": "Artificial intelligence", "markdown": "# Artificial intelligence\n\nThe term dates from 1956 ({SITE}/article.html)." } }]
+  ],
+  "text": "The report is saved."
+}

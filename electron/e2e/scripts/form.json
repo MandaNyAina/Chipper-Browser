@@ -1,0 +1,9 @@
+{
+  "toolCalls": [
+    [{ "id": "1", "name": "open_url", "args": { "url": "{SITE}/form.html" } }],
+    [{ "id": "2", "name": "snapshot", "args": {} }],
+    [{ "id": "3", "name": "type", "args": { "ref": "e1", "text": "Hello from the agent" } }],
+    [{ "id": "4", "name": "click", "args": { "ref": "e2" } }]
+  ],
+  "text": "The form is dealt with."
+}

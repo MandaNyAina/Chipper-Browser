@@ -12,6 +12,9 @@ npm run typecheck     # tsc --noEmit
 npm run lint          # eslint (strict, type-checked)
 npm test              # vitest
 npm run e2e:driver    # the agent's tab driver against hostile local pages, in a real Electron
+npm run e2e:agent-tab # the agent's tabs, process and coordinator together, in a real Electron
+npm run e2e:agent     # five scenarios in the real app: scripted model, local pages, own profile
+npm run e2e:packaged  # the agent in the packaged app (after `npm run package`), in another home folder
 npm start             # build + run
 npm run package       # build + out/Chipper Browser-darwin-<arch>/*.app (ad-hoc signed)
 ```
@@ -26,6 +29,9 @@ Install by copying the `.app` into `/Applications`. Data lives in
 |---|---|
 | `src/shared/` | Pure logic, no Electron import, unit tested: address bar, blocklist patterns, popup policy, favicon choice, bridge protocol and sender check, DNS and user agent settings. Ported from `chipper-core`. |
 | `src/main/` | Electron main process: window, tabs, `chipper://` scheme, request filter (blocklist then ad engine), bridge handler, stores (blocklist, bookmarks, history). |
+| `src/agent/` | The Ask agent's process (an Electron utility process): model, tools, skills. It has no access to the tabs: every tool call is a message the main process decides on (`src/main/agent/`, policy in `src/shared/agent-policy.ts`). |
+| `skills/` | What the agent is told about the browser and reports. Read from the archive. |
+| `e2e/` | Checks that start a real Electron. Not packaged. |
 | `src/preload/` | Gives `chipper://` pages `window.cefQuery`, only on `chipper:` pages. |
 | `ui/` | The toolbar and internal pages, copied unchanged from the Rust build. |
 
@@ -107,5 +113,9 @@ toolbar change. Icons are cached by URL (64 entries) so a site's icon is downloa
 
 ## Debug only
 
-`CHIPPER_DEBUG_PORT` (remote debugging) and `CHIPPER_PROFILE_DIR` (profile in another folder)
-are read only when the app is not packaged.
+Read only when the app is not packaged (`npm run e2e:packaged` checks it):
+
+- `CHIPPER_DEBUG_PORT`: remote debugging.
+- `CHIPPER_PROFILE_DIR`: profile in another folder, with a mock keychain.
+- `CHIPPER_FAKE_MODEL`: a JSON script that replaces the agent's model (`e2e/scripts/`).
+- `CHIPPER_AGENT_ALLOW_LOOPBACK=1`: the agent may use pages served on this computer.

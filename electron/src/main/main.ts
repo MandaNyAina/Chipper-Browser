@@ -256,8 +256,8 @@ async function main(): Promise<void> {
     approvals,
     files: agentFiles,
     skillsDir: join(__dirname, "..", "..", "skills"),
-    // Debug builds only: lets a manual check use pages served on this computer.
-    allowLoopback: !app.isPackaged && process.env.CHIPPER_ALLOW_LOOPBACK === "1",
+    // Unpackaged only: lets the end-to-end scenarios use pages served on this computer.
+    allowLoopback: !app.isPackaged && process.env.CHIPPER_AGENT_ALLOW_LOOPBACK === "1",
     changed: tellAgentState,
   });
   const setPanel = (open: boolean): void => {
