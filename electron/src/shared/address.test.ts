@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isSearchUrl, resolveInput, searchUrl } from "./address";
+import { resolveInput, searchUrl } from "./address";
 
 describe("resolveInput", () => {
   it("an empty or blank input is about:blank", () => {
@@ -56,10 +56,5 @@ describe("resolveInput", () => {
 describe("search helpers", () => {
   it("searchUrl encodes like encodeURIComponent", () => {
     expect(searchUrl("a&b=c é")).toBe("https://duckduckgo.com/?q=a%26b%3Dc%20%C3%A9");
-  });
-
-  it("isSearchUrl recognises what searchUrl makes and nothing else", () => {
-    expect(isSearchUrl(searchUrl("x"))).toBe(true);
-    expect(isSearchUrl("https://example.com/?q=x")).toBe(false);
   });
 });

@@ -9,6 +9,7 @@ import { secureDnsOptions } from "../shared/dns";
 import { classifySender } from "../shared/sender";
 import { browserUserAgent } from "../shared/user-agent";
 import { AdEngine } from "./ad-engine";
+import { describeError, errorCode } from "./fs-util";
 import { BridgeHandler, type BridgeReply } from "./bridge-handler";
 import { registerChipperScheme, serveChipperScheme } from "./protocol";
 import { RequestFilter } from "./request-filter";
@@ -94,11 +95,17 @@ function installMenu(tabs: TabManager, appWindow: AppWindow): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+/** Brings the existing window forward when the app is launched a second time. */
+let focusWindow: (() => void) | null = null;
+
 async function main(): Promise<void> {
   if (!app.requestSingleInstanceLock()) {
     app.quit();
     return;
   }
+  app.on("second-instance", () => {
+    focusWindow?.();
+  });
   await app.whenReady();
   // Some system resolvers cannot resolve the hosts streaming players use (see shared/dns.ts).
   const dns = secureDnsOptions();
@@ -106,8 +113,6 @@ async function main(): Promise<void> {
 
   const profile = profileDirectory();
   const blocklist = new BlocklistStore(join(profile, "blocklist.txt"));
-  // The blocklist is read before any page can load: until it is, nothing could be blocked.
-  await blocklist.load();
   const isListed = (url: string): boolean => {
     try {
       return blocklist.isBlocked(new URL(url));
@@ -116,21 +121,32 @@ async function main(): Promise<void> {
     }
   };
   const bookmarks = new BookmarkStore(join(profile, "bookmarks.json"));
-  const history = new HistoryStore(join(profile, "history.json"), isListed, () => {
-    log("history: the file could not be read or saved");
+  const history = new HistoryStore(join(profile, "history.json"), isListed, (error) => {
+    log(`history: the file could not be read or saved (${errorCode(error)})`);
   });
-  await Promise.all([bookmarks.load().catch(() => { log("bookmarks: the file could not be read"); }), history.load()]);
-
-  const ads = new AdEngine(join(profile, "ad-lists.bin"), () => {
-    log("ad lists: could not be loaded or matched");
+  const ads = new AdEngine(join(profile, "ad-lists.bin"), (error) => {
+    log(`ad lists: ${describeError(error)}`);
   });
-  void ads.start();
+  // Everything is read before any page can load: until then nothing could be blocked. The
+  // history is read after the blocklist (it drops entries the blocklist lists); the ad engine
+  // waits for its cache only (a few ms), its download goes on in the background and, until it
+  // ends, the engine refuses web requests (it is fail closed while loading).
+  await Promise.all([blocklist.load().then(() => history.load()), bookmarks.load(), ads.start()]);
+  if (blocklist.lockedReason !== null) {
+    log(`blocklist: the file could not be read, edits are refused (${errorCode(blocklist.lockedCause)})`);
+  }
+  if (bookmarks.lockedReason !== null) {
+    log(`bookmarks: the file could not be read, edits are refused (${errorCode(bookmarks.lockedCause)})`);
+  }
 
   denyPermissions();
   await serveChipperScheme(join(__dirname, "..", "..", "ui"));
 
   const preloadPath = join(__dirname, "..", "preload", "preload.js");
   const appWindow = new AppWindow(preloadPath);
+  focusWindow = () => {
+    appWindow.focus();
+  };
   const tabs = new TabManager({
     host: appWindow,
     preloadPath,
@@ -175,6 +191,8 @@ async function main(): Promise<void> {
   app.on("before-quit", (event) => {
     if (!flushed) {
       event.preventDefault();
+      ads.stop();
+      blocklist.dispose();
       void history.flush().finally(() => {
         flushed = true;
         app.quit();
@@ -187,6 +205,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  log(`startup failed (${error instanceof Error ? error.name : "unknown"})`);
+  log(`startup failed (${describeError(error)})`);
   app.exit(1);
 });

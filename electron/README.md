@@ -50,9 +50,53 @@ Install by copying the `.app` into `/Applications`. Data lives in
 - The user agent is Chrome's (`Chrome/<major>.0.0.0`, no Electron or app token), set on the app
   so out-of-process iframes (where players live) get it too.
 
+## Ad engine: timing, cost and failure policy
+
+- Start: `ads.start()` reads the cache (a few ms) and runs in parallel with the other stores;
+  the first tab is created after it, so a normal start never sees a blocked window.
+- While the engine has no lists (first run, no cache) it **refuses every web request and
+  popup** (as the Rust app does). After 5 s (`LOAD_TIMEOUT_MS`) it gives up waiting, logs a
+  warning, shows "failed" on the blocklist page and runs with the user's blocklist only; a
+  download that ends later still replaces that state.
+- A stale cache (over a day old) is used at once and refreshed in the background. A failed
+  refresh keeps the current engine and retries with a growing delay (1 min doubling, at most
+  6 h); a successful one swaps the engine and is repeated daily.
+- Downloads: HTTPS only, 30 s and 32 MiB per list, body counted while read; the cache file is
+  read with a 64 MiB cap and written atomically (0600).
+- Cost, measured once with `node scripts/measure-ad-engine.mjs` (Apple silicon, Ghostery "ads
+  and tracking", 5.6 MiB of rules): download about 2.0 s (network, not CPU), **compile 358 ms**
+  (blocks the main process once a day, at most), serialize 9 ms, **cache load 7 ms** (every
+  start), match 2.7 us per request. The compile is not moved to a worker: 0.36 s a day is not
+  worth a second process, and nothing heavy is on the request path (a match is a lookup).
+- Request path: `RequestFilter` parses the URL once for the blocklist; the ad engine's
+  `fromElectronDetails` parses it again (tldts). Passing the parsed host to
+  `Request.fromRawDetails` would still need the registrable domain, so the second parse is
+  kept: removing it would mean re-implementing the engine's request type mapping. Not changed.
+
+## Fullscreen
+
+`src/shared/fullscreen.ts` (pure, truth-table tested) decides: an HTML fullscreen (video) enters
+OS fullscreen only if the window was not in it, and leaves it only in that case. One tab owns
+the HTML fullscreen; it ends when that tab closes, when another tab is activated, or when
+another tab asks for it. A page's exit is requested with `document.exitFullscreen()` (Electron
+has no call for it). Not ported from the Rust controller: window bounds restore and telling the
+user's own fullscreen toggle apart from ours while a transition is pending.
+
+## Tab strip payload
+
+Every `tabs.changed` carries each tab's favicon as a data URL because the toolbar replaces its
+whole list from it (`ui/js/app.js` reads `t.favicon` every time) and `ui/` is not changed here.
+Measured: 20 tabs with 3 KB icons = 82 KB per update, `JSON.stringify` 0.12 ms; updates are
+coalesced per event-loop turn. Left as it is; the fix (send icons only when changed) needs a
+toolbar change. Icons are cached by URL (64 entries) so a site's icon is downloaded once.
+
 ## Not done yet
 
-- The address-bar suggestion dropdown (`history.suggest` returns nothing).
+- The address-bar suggestion dropdown: `history.suggest` returns no rows and
+  `history.select/hide/pick` do nothing (`ui/suggest.html` is served but unused).
+- Parts of the blocklist page's state that have no data here and are fixed: `httpOnly` is
+  always `false`, `warning` is always `null`, no starter list (`starter: false`),
+  `droppedRules: 0`.
 - The tab-under rule of the Rust build (the popup policy and blocked-navigation close rule are
   ported).
 - Cosmetic ad filtering (network blocking only).

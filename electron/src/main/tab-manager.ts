@@ -6,12 +6,15 @@
  * the popup policy of `shared/popups`; the pages themselves only get what the policy allows.
  */
 
-import { WebContentsView, nativeImage, net, type WebContents } from "electron";
+import { WebContentsView, type WebContents } from "electron";
 import { resolveInput } from "../shared/address";
-import { pickIconUrl, pngDataUrl } from "../shared/favicon";
+import { iconCandidates } from "../shared/favicon";
+import { INITIAL_FULLSCREEN, reduceFullscreen, type FullscreenEvent } from "../shared/fullscreen";
+import { LruCache } from "../shared/lru";
 import { PopupPolicy } from "../shared/popup-policy";
 import { closeOnBlockedNavigation, tabToActivateAfterClose } from "../shared/popups";
 import type { AdEngine } from "./ad-engine";
+import { fetchIcon } from "./favicon-fetch";
 import type { BookmarkStore } from "./stores/bookmark-store";
 import type { BlocklistStore } from "./stores/blocklist-store";
 import type { HistoryStore } from "./stores/history-store";
@@ -26,10 +29,8 @@ export const BLOCKLIST_URL = "chipper://blocklist/";
 
 /** A click or key press keeps its transient user activation for about this long. */
 const GESTURE_WINDOW_MS = 5000;
-/** Largest favicon downloaded, in bytes. */
-const MAX_FAVICON_BYTES = 512 * 1024;
-/** Time allowed to download a favicon. */
-const FAVICON_TIMEOUT_MS = 5000;
+/** Icons kept by URL, so a site's icon is downloaded once, not for every tab and navigation. */
+const ICON_CACHE_SIZE = 64;
 /** Chromium's net error codes we do not report: aborted by us, or blocked by us. */
 const SILENT_LOAD_ERRORS: ReadonlySet<number> = new Set([-3, -20]);
 /** The input events that count as the user asking for something (a page cannot fake them). */
@@ -68,12 +69,16 @@ export interface TabManagerDeps {
 interface Tab {
   readonly id: number;
   readonly view: WebContentsView;
+  /** `view.webContents.id`, kept so the id index can be cleaned after the contents is gone. */
+  readonly contentsId: number;
   readonly openerId: number | null;
   /** Opened by a page and not yet driven by the user (address bar, back, forward, reload). */
   untouchedPopup: boolean;
   /** The main frame finished loading at least once. */
   loaded: boolean;
   favicon: string;
+  /** Bumped on every main-frame navigation and every icon lookup: a late download is dropped. */
+  faviconGeneration: number;
   /** When the user last clicked or typed in the page, in ms since the epoch. */
   lastInputAt: number;
 }
@@ -91,6 +96,10 @@ export interface CreateOptions {
 /** The tab list and everything a tab does. */
 export class TabManager {
   private readonly tabs = new Map<number, Tab>();
+  /** Tab id of every tab's web contents id (the request filter and the bridge ask by it). */
+  private readonly byContents = new Map<number, number>();
+  private readonly icons = new LruCache<string, string>(ICON_CACHE_SIZE);
+  private fullscreen = INITIAL_FULLSCREEN;
   private order: number[] = [];
   private active: number | null = null;
   private nextId = 1;
@@ -117,12 +126,7 @@ export class TabManager {
 
   /** The id of the tab showing `webContentsId`, if it is one of ours. */
   idOfWebContents(webContentsId: number): number | null {
-    for (const tab of this.tabs.values()) {
-      if (tab.view.webContents.id === webContentsId) {
-        return tab.id;
-      }
-    }
-    return null;
+    return this.byContents.get(webContentsId) ?? null;
   }
 
   /** URL and title of the foreground tab. */
@@ -144,8 +148,19 @@ export class TabManager {
       },
     });
     const openerId = options.openerId ?? null;
-    const tab: Tab = { id, view, openerId, untouchedPopup: openerId !== null, loaded: false, favicon: "", lastInputAt: 0 };
+    const tab: Tab = {
+      id,
+      view,
+      contentsId: view.webContents.id,
+      openerId,
+      untouchedPopup: openerId !== null,
+      loaded: false,
+      favicon: "",
+      faviconGeneration: 0,
+      lastInputAt: 0,
+    };
     this.tabs.set(id, tab);
+    this.byContents.set(tab.contentsId, id);
     this.order.push(id);
     view.setVisible(false);
     this.deps.host.window.contentView.addChildView(view);
@@ -164,6 +179,7 @@ export class TabManager {
     if (tab === undefined) {
       return;
     }
+    this.runFullscreen({ kind: "tab-activated", tab: id });
     const previous = this.active === null ? undefined : this.tabs.get(this.active);
     if (previous !== undefined && previous !== tab) {
       previous.view.setVisible(false);
@@ -184,8 +200,10 @@ export class TabManager {
     const wasActive = id === this.active;
     const position = this.order.indexOf(id);
     this.tabs.delete(id);
+    this.byContents.delete(tab.contentsId);
     this.popups.forget(id);
     this.order = this.order.filter((other) => other !== id);
+    this.runFullscreen({ kind: "tab-closed", tab: id });
     this.deps.host.window.contentView.removeChildView(tab.view);
     tab.view.webContents.close();
     if (this.order.length === 0) {
@@ -386,6 +404,7 @@ export class TabManager {
     });
     contents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
       if (isMainFrame && !isInPlace) {
+        tab.faviconGeneration += 1;
         tab.favicon = "";
       }
     });
@@ -407,10 +426,10 @@ export class TabManager {
       }
     });
     contents.on("enter-html-full-screen", () => {
-      this.deps.host.setHtmlFullscreen(true);
+      this.runFullscreen({ kind: "html-enter", tab: tab.id, osNow: this.deps.host.isOsFullscreen() });
     });
     contents.on("leave-html-full-screen", () => {
-      this.deps.host.setHtmlFullscreen(false);
+      this.runFullscreen({ kind: "html-leave", tab: tab.id });
     });
     contents.setWindowOpenHandler(({ url, disposition }) => {
       this.openFromPage(tab, url, disposition);
@@ -430,7 +449,7 @@ export class TabManager {
         source: opener.id,
         userGesture: now - opener.lastInputAt <= GESTURE_WINDOW_MS,
         targetUrl: url,
-        blocklist: this.deps.blocklist.patterns(),
+        isBlocked: (target) => this.deps.blocklist.isBlocked(target),
         adBlocked: this.deps.ads.shouldBlockPopup(url, opener.view.webContents.getURL()),
         input: this.inputCount,
       },
@@ -443,38 +462,48 @@ export class TabManager {
     }
   }
 
-  private async updateFavicon(tab: Tab, candidates: readonly string[]): Promise<void> {
-    const url = pickIconUrl(candidates, (candidate) => this.isListed(candidate));
-    if (url === null) {
-      return;
+  /** Feeds the fullscreen reducer and runs what it decides (see `shared/fullscreen`). */
+  private runFullscreen(event: FullscreenEvent): void {
+    const { state, effects } = reduceFullscreen(this.fullscreen, event);
+    this.fullscreen = state;
+    if (effects.exitHtmlOf !== null) {
+      const owner = this.tabs.get(effects.exitHtmlOf);
+      if (owner !== undefined && !owner.view.webContents.isDestroyed()) {
+        // Electron has no exit call for HTML fullscreen: the top document's `exitFullscreen`
+        // unwinds the whole stack, iframes (where video players live) included.
+        owner.view.webContents.executeJavaScript("document.exitFullscreen()").catch(() => {
+          // Nothing was fullscreen any more, or the page is going away: nothing to undo.
+        });
+      }
     }
-    const dataUrl = await fetchIcon(url);
-    if (dataUrl !== null && this.tabs.has(tab.id) && dataUrl !== tab.favicon) {
-      tab.favicon = dataUrl;
-      this.scheduleChanged();
+    if (effects.setOs !== null || effects.chromeHidden !== null) {
+      this.deps.host.applyFullscreen({ setOs: effects.setOs, chromeHidden: effects.chromeHidden });
     }
   }
-}
 
-/** Downloads an icon and returns it as a 32 px PNG data URL, or `null` for anything unusable. */
-async function fetchIcon(url: string): Promise<string | null> {
-  try {
-    const response = await net.fetch(url, { credentials: "omit", signal: AbortSignal.timeout(FAVICON_TIMEOUT_MS) });
-    if (!response.ok) {
-      return null;
+  /**
+   * Fetches the page's icon: the first candidate that works, from the cache when it was seen
+   * before. A result is dropped when the tab closed or navigated to another page meanwhile
+   * (the generation moved), so a slow download never puts page A's icon on page B.
+   */
+  private async updateFavicon(tab: Tab, candidates: readonly string[]): Promise<void> {
+    const urls = iconCandidates(candidates, (candidate) => this.isListed(candidate));
+    tab.faviconGeneration += 1;
+    const generation = tab.faviconGeneration;
+    for (const url of urls) {
+      const dataUrl = this.icons.get(url) ?? (await fetchIcon(url));
+      if (!this.tabs.has(tab.id) || tab.faviconGeneration !== generation) {
+        return;
+      }
+      if (dataUrl !== null) {
+        this.icons.set(url, dataUrl);
+        if (dataUrl !== tab.favicon) {
+          tab.favicon = dataUrl;
+          this.scheduleChanged();
+        }
+        return;
+      }
     }
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length > MAX_FAVICON_BYTES) {
-      return null;
-    }
-    const image = nativeImage.createFromBuffer(bytes);
-    if (image.isEmpty()) {
-      return null;
-    }
-    return pngDataUrl(image.resize({ width: 32, height: 32, quality: "best" }).toPNG());
-  } catch {
-    // An icon is decoration: a failed download is simply no icon.
-    return null;
   }
 }
 

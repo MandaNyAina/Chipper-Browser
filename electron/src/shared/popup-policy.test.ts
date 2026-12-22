@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { PatternIndex } from "./blocklist";
 import { NOTICE_INTERVAL_MS, PopupPolicy, type PopupFacts } from "./popup-policy";
+
+const listed = PatternIndex.build(["example.com"]);
 
 const facts = (overrides: Partial<PopupFacts> = {}): PopupFacts => ({
   source: 1,
   userGesture: true,
   targetUrl: "https://example.com/page",
-  blocklist: [],
+  isBlocked: () => false,
   adBlocked: false,
   input: 1,
   ...overrides,
@@ -24,7 +27,7 @@ describe("PopupPolicy", () => {
   });
 
   it("refuses a target on the user's blocklist, silently", () => {
-    expect(new PopupPolicy().decide(facts({ blocklist: ["example.com"] }), 0)).toEqual({ kind: "deny-target" });
+    expect(new PopupPolicy().decide(facts({ isBlocked: (url) => listed.isBlocked(url) }), 0)).toEqual({ kind: "deny-target" });
   });
 
   it("refuses an ad popup even with a gesture, silently", () => {

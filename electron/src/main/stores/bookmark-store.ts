@@ -4,9 +4,14 @@
  * Ported from `chipper-core::bookmarks`. A file that cannot be understood is first moved to
  * `<file>.bak` (never replacing an older backup) so the next write cannot destroy it. A failed
  * write refuses the change and leaves the list as it was.
+ *
+ * Failure policy (fail closed): when the file cannot be read, or cannot be moved aside, the
+ * store is *locked*: it lists nothing and refuses every edit, so the file is never overwritten.
+ * A file that parsed but lost entries (too long a URL, not a web page, over the cap) is copied
+ * to a backup first, so the next write cannot destroy what was dropped.
  */
 
-import { backUp, readCapped, writeAtomic } from "../fs-util";
+import { backUp, copyBackUp, readCapped, writeAtomic } from "../fs-util";
 
 /** Largest bookmarks file read, in bytes. */
 export const MAX_BOOKMARKS_BYTES = 4 * 1024 * 1024;
@@ -25,8 +30,8 @@ export interface Bookmark {
 
 /** A change the store refused. `message` is shown to the user. */
 export class BookmarkError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "BookmarkError";
   }
 }
@@ -61,7 +66,13 @@ function cleanTitle(title: string, url: string): string {
   return cut === "" ? url : cut;
 }
 
-function parseBookmarks(text: string): Bookmark[] | null {
+/** The bookmarks of a file, and whether any entry was left out. */
+interface ParsedBookmarks {
+  readonly items: Bookmark[];
+  readonly dropped: boolean;
+}
+
+function parseBookmarks(text: string): ParsedBookmarks | null {
   let data: unknown;
   try {
     data = JSON.parse(text);
@@ -71,7 +82,9 @@ function parseBookmarks(text: string): Bookmark[] | null {
   if (!Array.isArray(data)) {
     return null;
   }
-  const bookmarks: Bookmark[] = [];
+  const encoder = new TextEncoder();
+  const items: Bookmark[] = [];
+  let dropped = false;
   for (const item of data as readonly unknown[]) {
     if (typeof item !== "object" || item === null) {
       return null;
@@ -80,16 +93,24 @@ function parseBookmarks(text: string): Bookmark[] | null {
     if (typeof url !== "string" || typeof title !== "string") {
       return null;
     }
-    if (new TextEncoder().encode(url).length <= MAX_BOOKMARK_URL_BYTES && isWebUrl(url)) {
-      bookmarks.push({ title: cleanTitle(title, url), url });
+    if (encoder.encode(url).length <= MAX_BOOKMARK_URL_BYTES && isWebUrl(url) && items.length < MAX_BOOKMARKS) {
+      items.push({ title: cleanTitle(title, url), url });
+    } else {
+      dropped = true;
     }
   }
-  return bookmarks.slice(0, MAX_BOOKMARKS);
+  return { items, dropped };
 }
+
+const LOCKED_MESSAGE = "The bookmarks file could not be read, so it is left untouched.";
 
 /** The file-backed bookmark list. Create it, `await load()`, then read and edit. */
 export class BookmarkStore {
   private items: readonly Bookmark[] = [];
+  /** `pageKey` of every bookmark: `contains` runs for every tab on every tab-list update. */
+  private keys: ReadonlySet<string> = new Set();
+  private locked: string | null = null;
+  private lockCause: unknown;
   private pending: Promise<unknown> = Promise.resolve();
   private readonly listeners = new Set<() => void>();
 
@@ -97,20 +118,42 @@ export class BookmarkStore {
 
   /**
    * Reads the file. A missing file is an empty list; a file that is not a valid list is moved
-   * aside to a backup first.
+   * aside to a backup first; a file that cannot be read (or backed up) locks the store.
    */
   async load(): Promise<void> {
-    const text = await readCapped(this.file, MAX_BOOKMARKS_BYTES);
-    if (text !== null) {
-      const parsed = parseBookmarks(text);
-      if (parsed === null) {
-        await backUp(this.file);
-        this.items = [];
-      } else {
-        this.items = parsed;
+    try {
+      const text = await readCapped(this.file, MAX_BOOKMARKS_BYTES);
+      let items: readonly Bookmark[] = [];
+      if (text !== null) {
+        const parsed = parseBookmarks(text);
+        if (parsed === null) {
+          await backUp(this.file);
+        } else {
+          if (parsed.dropped) {
+            await copyBackUp(this.file);
+          }
+          items = parsed.items;
+        }
       }
+      this.setItems(items);
+      this.locked = null;
+      this.lockCause = undefined;
+    } catch (cause) {
+      this.setItems([]);
+      this.locked = LOCKED_MESSAGE;
+      this.lockCause = cause;
     }
     this.notify();
+  }
+
+  /** Why edits are refused (the file could not be read or backed up), or `null`. */
+  get lockedReason(): string | null {
+    return this.locked;
+  }
+
+  /** What made the store lock, for the log (use `errorCode`, never the message). */
+  get lockedCause(): unknown {
+    return this.lockCause;
   }
 
   /** The bookmarks, oldest first. */
@@ -120,8 +163,7 @@ export class BookmarkStore {
 
   /** Whether the page (fragment and trailing `/` ignored) is bookmarked. */
   contains(url: string): boolean {
-    const key = pageKey(url);
-    return this.items.some((bookmark) => pageKey(bookmark.url) === key);
+    return this.keys.has(pageKey(url));
   }
 
   /** Calls `listener` after every change; returns the function that stops it. */
@@ -134,7 +176,7 @@ export class BookmarkStore {
   toggle(title: string, url: string): Promise<boolean> {
     return this.edit((items) => {
       const key = pageKey(url);
-      if (items.some((bookmark) => pageKey(bookmark.url) === key)) {
+      if (this.keys.has(key)) {
         return { items: items.filter((bookmark) => pageKey(bookmark.url) !== key), result: false };
       }
       if (!isWebUrl(url) || new TextEncoder().encode(url).length > MAX_BOOKMARK_URL_BYTES) {
@@ -159,22 +201,30 @@ export class BookmarkStore {
   /** Runs one edit at a time; a failed write rolls the list back and rejects. */
   private edit<T>(change: (items: readonly Bookmark[]) => { items: readonly Bookmark[]; result: T }): Promise<T> {
     const run = async (): Promise<T> => {
+      if (this.locked !== null) {
+        throw new BookmarkError(this.locked);
+      }
       const { items, result } = change(this.items);
       if (items === this.items || items.length === this.items.length && items.every((b, i) => b === this.items[i])) {
         return result;
       }
       try {
         await writeAtomic(this.file, `${JSON.stringify(items, null, 2)}\n`);
-      } catch {
-        throw new BookmarkError("The bookmarks could not be saved, so nothing was changed.");
+      } catch (cause) {
+        throw new BookmarkError("The bookmarks could not be saved, so nothing was changed.", { cause });
       }
-      this.items = items;
+      this.setItems(items);
       this.notify();
       return result;
     };
     const result = this.pending.then(run, run);
     this.pending = result.catch(() => undefined);
     return result;
+  }
+
+  private setItems(items: readonly Bookmark[]): void {
+    this.items = items;
+    this.keys = new Set(items.map((bookmark) => pageKey(bookmark.url)));
   }
 
   private notify(): void {

@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BlocklistError, BlocklistStore } from "./blocklist-store";
 
 let dir: string;
@@ -127,5 +127,32 @@ describe("editing", () => {
     await expect(store.add("b.com")).rejects.toBeInstanceOf(BlocklistError);
     expect(store.patterns()).toEqual(["a.com"]);
     await rm(dir, { force: true });
+  });
+});
+
+describe("a file that cannot be read", () => {
+  it("is not decoded lossily: invalid UTF-8 locks the store and the file stays as it was", async () => {
+    const bytes = Buffer.concat([Buffer.from("evil.com\n"), Buffer.from([0xff, 0xfe]), Buffer.from("\n")]);
+    await writeFile(file, bytes);
+    const store = new BlocklistStore(file, 60_000);
+    await store.load();
+    expect(store.lockedReason).not.toBeNull();
+    await expect(store.add("other.com")).rejects.toBeInstanceOf(BlocklistError);
+    expect(await readFile(file)).toEqual(bytes);
+    store.dispose();
+  });
+
+  it("is read again in the background and unlocks once it is readable", async () => {
+    await mkdir(file);
+    const store = new BlocklistStore(file, 10);
+    await store.load();
+    expect(store.lockedReason).not.toBeNull();
+    await rm(file, { recursive: true });
+    await writeFile(file, "evil.com\n");
+    await vi.waitFor(() => {
+      expect(store.lockedReason).toBeNull();
+    });
+    expect(store.isBlocked(new URL("https://evil.com/"))).toBe(true);
+    store.dispose();
   });
 });

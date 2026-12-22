@@ -169,7 +169,12 @@ export class PatternIndex {
   private readonly maxHostLength: number;
 
   private constructor(private readonly hosts: ReadonlyMap<string, HostRules>) {
-    this.maxHostLength = Math.max(0, ...[...hosts.keys()].map((host) => host.length));
+    // A loop, not `Math.max(...keys)`: spreading a list of 100k+ hosts overflows the stack.
+    let longest = 0;
+    for (const host of hosts.keys()) {
+      longest = Math.max(longest, host.length);
+    }
+    this.maxHostLength = longest;
   }
 
   /** Builds the index from patterns as stored by {@link normalizePattern}. */

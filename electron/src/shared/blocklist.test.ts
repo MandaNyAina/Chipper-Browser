@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isBlockedUrl, normalizePattern, normalizeRequestPath } from "./blocklist";
+import { PatternIndex, isBlockedUrl, normalizePattern, normalizeRequestPath } from "./blocklist";
 
 describe("normalizePattern", () => {
   it.each([
@@ -109,5 +109,12 @@ describe("isBlockedUrl", () => {
     const started = performance.now();
     expect(isBlockedUrl(`https://${host}/`, patterns)).toBe(false);
     expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  it("an index of 200 000 hosts builds without overflowing the stack", () => {
+    const many = Array.from({ length: 200_000 }, (_, i) => `host${String(i)}.example`);
+    const index = PatternIndex.build(many);
+    expect(index.isBlocked(new URL("https://host199999.example/"))).toBe(true);
+    expect(index.isBlocked(new URL("https://other.example/"))).toBe(false);
   });
 });

@@ -24,11 +24,16 @@ export interface BlocklistEntry {
 
 /** An edit the store refused. `message` is shown to the user. */
 export class BlocklistError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "BlocklistError";
   }
 }
+
+/** First wait before a locked store reads its file again; it doubles up to {@link RETRY_MAX_MS}. */
+export const RETRY_FIRST_MS = 5000;
+/** Longest wait between two retries. */
+export const RETRY_MAX_MS = 5 * 60 * 1000;
 
 const LOCKED_MESSAGE = "The blocklist file could not be read, so it is left untouched.";
 
@@ -93,22 +98,66 @@ export class BlocklistStore {
   private entries: readonly BlocklistEntry[] = [];
   private index = PatternIndex.build([]);
   private locked: string | null = null;
+  private lockCause: unknown;
+  private retryTimer: NodeJS.Timeout | null = null;
+  private retryDelay: number;
   private pending: Promise<unknown> = Promise.resolve();
   private readonly listeners = new Set<() => void>();
 
-  constructor(private readonly file: string) {}
+  /**
+   * @param file where the blocklist is kept
+   * @param firstRetryMs wait before the first background re-read of a file that failed to read
+   */
+  constructor(
+    private readonly file: string,
+    private readonly firstRetryMs: number = RETRY_FIRST_MS,
+  ) {
+    this.retryDelay = firstRetryMs;
+  }
 
-  /** Reads the file. A missing file is an empty list; any other failure locks the store. */
+  /**
+   * Reads the file. A missing file is an empty list; any other failure (unreadable, too large,
+   * not valid UTF-8) locks the store, which then re-reads the file in the background with a
+   * growing delay (a transient error must not leave the user unprotected until the next start).
+   */
   async load(): Promise<void> {
     try {
       const text = await readCapped(this.file, MAX_BLOCKLIST_BYTES);
       this.lines = text === null ? [] : splitLines(text);
       this.locked = null;
-    } catch {
+      this.lockCause = undefined;
+      this.retryDelay = this.firstRetryMs;
+    } catch (cause) {
       this.lines = [];
       this.locked = LOCKED_MESSAGE;
+      this.lockCause = cause;
+      this.scheduleRetry();
     }
     this.refresh();
+  }
+
+  /** What made the store lock, for the log (use `errorCode`, never the message). */
+  get lockedCause(): unknown {
+    return this.lockCause;
+  }
+
+  /** Stops the background retry (shutdown, tests). */
+  dispose(): void {
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+  }
+
+  private scheduleRetry(): void {
+    this.dispose();
+    const delay = this.retryDelay;
+    this.retryDelay = Math.min(this.retryDelay * 2, RETRY_MAX_MS);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.load();
+    }, delay);
+    this.retryTimer.unref();
   }
 
   /** Why edits are refused (the file could not be read), or `null`. */
@@ -198,8 +247,8 @@ export class BlocklistStore {
       }
       try {
         await writeAtomic(this.file, next.length === 0 ? "" : `${next.join("\n")}\n`);
-      } catch {
-        throw new BlocklistError("The blocklist could not be saved, so nothing was changed.");
+      } catch (cause) {
+        throw new BlocklistError("The blocklist could not be saved, so nothing was changed.", { cause });
       }
       this.lines = next;
       this.refresh();

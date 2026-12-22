@@ -1,8 +1,8 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { BookmarkError, BookmarkStore, pageKey } from "./bookmark-store";
+import { BookmarkError, BookmarkStore, MAX_BOOKMARK_URL_BYTES, pageKey } from "./bookmark-store";
 
 let dir: string;
 let file: string;
@@ -126,5 +126,63 @@ describe("change notifications", () => {
     });
     await store.toggle("A", "https://a.com/");
     expect(calls).toBe(1);
+  });
+});
+
+describe("a file that cannot be read", () => {
+  it("locks the store, refuses edits and leaves the file alone", async () => {
+    const bytes = Buffer.from([0x5b, 0xff, 0xfe, 0x5d]);
+    await writeFile(file, bytes);
+    const store = await open();
+    expect(store.lockedReason).not.toBeNull();
+    expect(store.list()).toEqual([]);
+    await expect(store.toggle("A", "https://a.com/")).rejects.toBeInstanceOf(BookmarkError);
+    expect(await readFile(file)).toEqual(bytes);
+    expect(await readdir(dir)).toEqual(["bookmarks.json"]);
+  });
+
+  it("locks the store when the path is not a readable file", async () => {
+    await mkdir(file);
+    const store = await open();
+    expect(store.lockedReason).not.toBeNull();
+    expect(store.lockedCause).toBeInstanceOf(Error);
+    await expect(store.remove("https://a.com/")).rejects.toBeInstanceOf(BookmarkError);
+  });
+
+  it("a valid file leaves the store unlocked", async () => {
+    const store = await open("[]");
+    expect(store.lockedReason).toBeNull();
+  });
+});
+
+describe("entries dropped on load", () => {
+  it("are kept in a backup copy before anything is written", async () => {
+    const original = JSON.stringify([
+      { title: "ok", url: "https://ok.example/" },
+      { title: "long", url: `https://x.example/${"a".repeat(MAX_BOOKMARK_URL_BYTES)}` },
+    ]);
+    const store = await open(original);
+    expect(store.list()).toHaveLength(1);
+    expect(await readFile(`${file}.bak`, "utf8")).toBe(original);
+    await store.toggle("B", "https://b.com/");
+    expect(await readFile(`${file}.bak`, "utf8")).toBe(original);
+  });
+
+  it("make no backup when nothing was dropped", async () => {
+    await open(JSON.stringify([{ title: "ok", url: "https://ok.example/" }]));
+    expect(await readdir(dir)).toEqual(["bookmarks.json"]);
+  });
+});
+
+describe("contains", () => {
+  it("answers from the index, also after an edit and a reload", async () => {
+    const store = await open();
+    await store.toggle("A", "https://a.com/x");
+    expect(store.contains("https://a.com/x/#frag")).toBe(true);
+    expect(store.contains("https://a.com/y")).toBe(false);
+    await store.remove("https://a.com/x");
+    expect(store.contains("https://a.com/x")).toBe(false);
+    await store.toggle("A", "https://a.com/x");
+    expect((await open()).contains("https://a.com/x")).toBe(true);
   });
 });

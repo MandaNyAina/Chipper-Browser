@@ -16,11 +16,6 @@ export function searchUrl(query: string): string {
   return `${SEARCH_BASE}${encodeURIComponent(query)}`;
 }
 
-/** True if `url` is a results page of the default search engine. */
-export function isSearchUrl(url: string): boolean {
-  return url.startsWith(SEARCH_BASE);
-}
-
 /**
  * Resolves address-bar input to a URL string.
  *

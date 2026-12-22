@@ -1,33 +1,36 @@
 import { describe, expect, it } from "vitest";
-import { MAX_ICON_PNG_BYTES, MAX_ICON_URL_BYTES, pickIconUrl, pngDataUrl } from "./favicon";
+import { MAX_ICON_CANDIDATES, MAX_ICON_PNG_BYTES, MAX_ICON_URL_BYTES, iconCandidates, pngDataUrl } from "./favicon";
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const none = (): boolean => false;
 
-describe("pickIconUrl", () => {
-  it("the first https icon is picked", () => {
+describe("iconCandidates", () => {
+  it("the https icons are listed in the page's order", () => {
     const urls = ["http://a.com/i.ico", "https://a.com/i.png", "https://a.com/j.png"];
-    expect(pickIconUrl(urls, none)).toBe("https://a.com/i.png");
+    expect(iconCandidates(urls, none)).toEqual(["https://a.com/i.png", "https://a.com/j.png"]);
   });
 
   it("plain http, data: and userinfo icons are refused", () => {
     const urls = ["http://a.com/i.ico", "data:image/png;base64,AAAA", "https://u:p@a.com/i.png"];
-    expect(pickIconUrl(urls, none)).toBeNull();
+    expect(iconCandidates(urls, none)).toEqual([]);
   });
 
   it("an icon of a listed site is not fetched", () => {
     const listed = (url: string): boolean => url.includes("ads.example");
-    expect(pickIconUrl(["https://ads.example/i.png", "https://ok.example/i.png"], listed)).toBe(
-      "https://ok.example/i.png",
-    );
+    expect(iconCandidates(["https://ads.example/i.png", "https://ok.example/i.png"], listed)).toEqual(["https://ok.example/i.png"]);
   });
 
   it("an oversized icon URL is refused", () => {
-    expect(pickIconUrl([`https://a.com/${"x".repeat(MAX_ICON_URL_BYTES)}`], none)).toBeNull();
+    expect(iconCandidates([`https://a.com/${"x".repeat(MAX_ICON_URL_BYTES)}`], none)).toEqual([]);
   });
 
   it("something that is not a URL is skipped, not thrown on", () => {
-    expect(pickIconUrl(["not a url", "https://a.com/i.png"], none)).toBe("https://a.com/i.png");
+    expect(iconCandidates(["not a url", "https://a.com/i.png"], none)).toEqual(["https://a.com/i.png"]);
+  });
+
+  it("no more than the cap are returned", () => {
+    const urls = Array.from({ length: 10 }, (_, i) => `https://a.com/${String(i)}.png`);
+    expect(iconCandidates(urls, none)).toHaveLength(MAX_ICON_CANDIDATES);
   });
 });
 

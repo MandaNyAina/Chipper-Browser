@@ -207,3 +207,46 @@ describe("persistence", () => {
     await rm(dir, { force: true });
   });
 });
+
+describe("limits and saving", () => {
+  const entriesFile = (count: number): string =>
+    JSON.stringify({
+      version: 1,
+      entries: Array.from({ length: count }, (_, i) => ({ url: `https://a.com/${String(i)}`, title: "", visits: 1, last: i })),
+    });
+
+  it("a file over the cap loads as its newest entries only", async () => {
+    const store = await open(entriesFile(MAX_ENTRIES + 100));
+    expect(store.total).toBe(MAX_ENTRIES);
+    expect(store.recent("", 1)[0]?.url).toBe(`https://a.com/${String(MAX_ENTRIES + 99)}`);
+    expect(store.recent("a.com/0")).toEqual([]);
+  });
+
+  it("a visit over the cap drops the oldest page", async () => {
+    const store = await open(entriesFile(MAX_ENTRIES));
+    store.visit("https://new.example/", "N");
+    expect(store.total).toBe(MAX_ENTRIES);
+    expect(store.recent("a.com/0")).toEqual([]);
+    expect(store.recent("new.example")).toHaveLength(1);
+  });
+
+  it("changes wait for the save delay, and a flush writes them at once", async () => {
+    const store = await open();
+    store.visit("https://a.com/", "A");
+    store.setTitle("https://a.com/", "A2");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await expect(readFile(file, "utf8")).rejects.toThrow();
+    await store.flush();
+    expect(await readFile(file, "utf8")).toContain("A2");
+  });
+
+  it("a file that is not valid UTF-8 keeps the store unavailable and is not rewritten", async () => {
+    const bytes = Buffer.from([0x7b, 0xff, 0x7d]);
+    await writeFile(file, bytes);
+    const store = await open();
+    expect(errors).toHaveLength(1);
+    expect(store.visit("https://a.com/", "A")).toBe(false);
+    await store.flush();
+    expect(await readFile(file)).toEqual(bytes);
+  });
+});

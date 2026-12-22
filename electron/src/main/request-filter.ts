@@ -7,7 +7,7 @@
  * does not parse is let through to Chromium, which rejects it itself.
  */
 
-import type { OnBeforeRequestListenerDetails, Session } from "electron";
+import type { OnBeforeRequestListenerDetails, WebRequest } from "electron";
 import type { AdEngine } from "./ad-engine";
 import type { BlocklistStore } from "./stores/blocklist-store";
 
@@ -19,15 +19,22 @@ export type BlockedNavigationListener = (webContentsId: number, url: string) => 
 /** Installs the request filter on a session. */
 export class RequestFilter {
   constructor(
-    private readonly blocklist: BlocklistStore,
-    private readonly ads: AdEngine,
+    private readonly blocklist: Pick<BlocklistStore, "isBlocked">,
+    private readonly ads: Pick<AdEngine, "shouldBlock">,
     private readonly onBlockedNavigation: BlockedNavigationListener,
   ) {}
 
   /** Starts filtering `session`. Chromium allows one such listener per session. */
-  attach(session: Session): void {
+  attach(session: { readonly webRequest: Pick<WebRequest, "onBeforeRequest"> }): void {
     session.webRequest.onBeforeRequest((details, respond) => {
-      const cancel = this.shouldCancel(details);
+      let cancel: boolean;
+      try {
+        cancel = this.shouldCancel(details);
+      } catch {
+        // Fail closed: a listener that throws never answers, which would leave the request
+        // hanging; refusing it is the safe answer.
+        cancel = true;
+      }
       if (cancel && details.resourceType === "mainFrame" && details.webContents !== undefined) {
         this.onBlockedNavigation(details.webContents.id, details.url);
       }

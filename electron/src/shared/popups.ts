@@ -4,29 +4,20 @@
  * Ported from `chipper-core::popups`. Pure: no Electron.
  */
 
-import { isBlockedUrl } from "./blocklist";
-
 /** Outcome of a request to open a new window. */
 export type OpenDecision = "deny" | "open-tab";
 
 /**
- * Decides whether a popup/new-window request for `url` may open a tab, given the active
- * blocklist `patterns`. Only http(s) URLs can open. Every other scheme (`file:`, `data:`,
+ * Decides whether a popup/new-window request for `url` may open a tab. `isBlocked` is the
+ * live blocklist's predicate (already compiled: nothing is rebuilt per `window.open`). Only http(s) URLs can open. Every other scheme (`file:`, `data:`,
  * `javascript:`, `chrome:`...) and anything that is not an absolute URL is denied, and so is a
  * blank target (the empty string and `about:blank`): `window.open` returns `null`, so the page
  * can never fill such a tab (ad scripts open `window.open('')` and then set `.location` on
  * the result), and it would stay blank forever.
  */
-export function decideOpen(url: string, patterns: readonly string[]): OpenDecision {
-  return isWebUrl(url) && !isBlockedUrl(url, patterns) ? "open-tab" : "deny";
-}
-
-/**
- * True when a tab currently showing `currentUrl` must be closed (it landed on a blocked URL,
- * e.g. through a redirect). An empty URL is never closed.
- */
-export function shouldCloseTab(currentUrl: string, patterns: readonly string[]): boolean {
-  return isBlockedUrl(currentUrl, patterns);
+export function decideOpen(url: string, isBlocked: (url: URL) => boolean): OpenDecision {
+  const parsed = parseWebUrl(url);
+  return parsed !== null && !isBlocked(parsed) ? "open-tab" : "deny";
 }
 
 /** What is known about a tab whose main-frame navigation the blocklist cancelled. */
@@ -70,11 +61,11 @@ export function tabToActivateAfterClose(facts: ClosedTabFacts): number | null {
   return facts.closedWasActive && facts.openerExists ? facts.opener : null;
 }
 
-function isWebUrl(url: string): boolean {
+function parseWebUrl(url: string): URL | null {
   try {
-    const { protocol } = new URL(url);
-    return protocol === "http:" || protocol === "https:";
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed : null;
   } catch {
-    return false;
+    return null;
   }
 }

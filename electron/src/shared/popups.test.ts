@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { closeOnBlockedNavigation, decideOpen, shouldCloseTab, tabToActivateAfterClose } from "./popups";
+import { PatternIndex } from "./blocklist";
+import { closeOnBlockedNavigation, decideOpen, tabToActivateAfterClose } from "./popups";
 
-const patterns = ["ads.example"];
+const index = PatternIndex.build(["ads.example"]);
+const patterns = (url: URL): boolean => index.isBlocked(url);
 
 describe("decideOpen", () => {
   it("an http(s) target that is not listed opens a tab", () => {
@@ -20,14 +22,6 @@ describe("decideOpen", () => {
       expect(decideOpen(url, patterns)).toBe("deny");
     },
   );
-});
-
-describe("shouldCloseTab", () => {
-  it("closes a tab that landed on a listed URL, never an empty one", () => {
-    expect(shouldCloseTab("https://ads.example/redirect", patterns)).toBe(true);
-    expect(shouldCloseTab("https://fine.example", patterns)).toBe(false);
-    expect(shouldCloseTab("", patterns)).toBe(false);
-  });
 });
 
 describe("closeOnBlockedNavigation", () => {

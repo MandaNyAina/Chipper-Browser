@@ -29,7 +29,11 @@ export const MAX_HISTORY_FILE_BYTES = 16 * 1024 * 1024;
 /** A second visit to the same page within this window is not counted again. */
 export const DUPLICATE_WINDOW_MS = 30_000;
 
-const SAVE_DELAY_MS = 500;
+/**
+ * How long changes wait before they are written. A visit happens on every page load: the file
+ * (up to a few hundred KB) is rewritten at most this often, and `flush` writes at once on quit.
+ */
+export const SAVE_DELAY_MS = 10_000;
 
 /** One recorded page. */
 export interface HistoryEntry {
@@ -105,7 +109,10 @@ function parseEntries(text: string, isBlocked: (url: string) => boolean): Histor
       last,
     });
   }
-  return [...byUrl.values()];
+  // Newest first, cut once: a file that grew past the cap (hand edit, older version) does not
+  // stay over it until the next visits trim it one entry at a time.
+  const all = [...byUrl.values()];
+  return all.length > MAX_ENTRIES ? all.sort((a, b) => b.last - a.last).slice(0, MAX_ENTRIES) : all;
 }
 
 /** The file-backed history. Create it, `await load()`, then record and read. */
@@ -120,12 +127,14 @@ export class HistoryStore {
    * @param isBlocked the blocklist's answer for a URL (a listed page is never recorded)
    * @param onError called when the history could not be saved
    * @param now the clock, in milliseconds (injected by tests)
+   * @param saveDelayMs how long a change waits before it is written (injected by tests)
    */
   constructor(
     private readonly file: string,
     private readonly isBlocked: (url: string) => boolean,
     private readonly onError: (error: unknown) => void,
     private readonly now: () => number = Date.now,
+    private readonly saveDelayMs: number = SAVE_DELAY_MS,
   ) {}
 
   /** Reads the file. Until this succeeds the store records and suggests nothing. */
@@ -235,9 +244,19 @@ export class HistoryStore {
     if (this.entries.size <= MAX_ENTRIES) {
       return;
     }
-    const oldest = [...this.entries.values()].sort((a, b) => a.last - b.last).slice(0, this.entries.size - MAX_ENTRIES);
-    for (const entry of oldest) {
-      this.entries.delete(entry.url);
+    // One pass for the oldest entry, repeated per excess entry (a visit adds one, so one pass in
+    // practice): no sort of the whole map per visit.
+    while (this.entries.size > MAX_ENTRIES) {
+      let oldest: HistoryEntry | undefined;
+      for (const entry of this.entries.values()) {
+        if (oldest === undefined || entry.last < oldest.last) {
+          oldest = entry;
+        }
+      }
+      if (oldest === undefined) {
+        return;
+      }
+      this.entries.delete(oldest.url);
     }
   }
 
@@ -248,7 +267,7 @@ export class HistoryStore {
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       this.enqueueSave();
-    }, SAVE_DELAY_MS);
+    }, this.saveDelayMs);
     this.saveTimer.unref();
   }
 

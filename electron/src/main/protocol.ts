@@ -21,7 +21,13 @@ const MIME: Readonly<Record<string, string>> = {
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".jpg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
   ".woff2": "font/woff2",
+  ".json": "application/json; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
   ".md": "text/plain; charset=utf-8",
 };
 
@@ -100,6 +106,11 @@ export async function serveChipperScheme(uiRoot: string): Promise<void> {
     if (type.startsWith("text/html")) {
       headers["content-security-policy"] = CSP;
     }
-    return new Response(new Uint8Array(await readFile(join(uiRoot, file))), { headers });
+    try {
+      return new Response(new Uint8Array(await readFile(join(uiRoot, file))), { headers });
+    } catch {
+      // The file was listed at startup but cannot be read now. The answer names no path.
+      return new Response("Unavailable", { status: 500 });
+    }
   });
 }

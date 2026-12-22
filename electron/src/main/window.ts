@@ -15,8 +15,10 @@ export interface TabHost {
   readonly window: BaseWindow;
   /** The area under the toolbar where a tab's page goes. */
   tabArea(): Rectangle;
-  /** A page asked for (or left) HTML fullscreen, e.g. a video player. */
-  setHtmlFullscreen(on: boolean): void;
+  /** Whether the window is in the OS's fullscreen right now. */
+  isOsFullscreen(): boolean;
+  /** Runs what the fullscreen reducer decided (see `shared/fullscreen`); `null` leaves it as is. */
+  applyFullscreen(effects: { readonly setOs: boolean | null; readonly chromeHidden: boolean | null }): void;
 }
 
 /** The window, its toolbar, and the layout between them. */
@@ -57,7 +59,9 @@ export class AppWindow implements TabHost {
       this.layoutToolbar();
       this.layoutListener?.();
     });
-    void this.measureToolbar();
+    this.measureToolbar().catch(() => {
+      // The toolbar went away before it was measured: the fallback height stays.
+    });
     this.layoutToolbar();
   }
 
@@ -72,11 +76,19 @@ export class AppWindow implements TabHost {
     return { x: 0, y: top, width, height: Math.max(0, height - top) };
   }
 
-  setHtmlFullscreen(on: boolean): void {
-    this.htmlFullscreen = on;
-    this.window.setFullScreen(on);
-    this.toolbar.setVisible(!on);
-    this.emit({ type: "chrome.changed", lights_inset: on ? 0 : LIGHTS_INSET });
+  isOsFullscreen(): boolean {
+    return this.window.isFullScreen();
+  }
+
+  applyFullscreen(effects: { readonly setOs: boolean | null; readonly chromeHidden: boolean | null }): void {
+    if (effects.setOs !== null) {
+      this.window.setFullScreen(effects.setOs);
+    }
+    if (effects.chromeHidden !== null) {
+      this.htmlFullscreen = effects.chromeHidden;
+      this.toolbar.setVisible(!effects.chromeHidden);
+      this.emit({ type: "chrome.changed", lights_inset: effects.chromeHidden ? 0 : LIGHTS_INSET });
+    }
     this.layoutToolbar();
     this.layoutListener?.();
   }
@@ -96,6 +108,15 @@ export class AppWindow implements TabHost {
       .catch(() => {
         // The toolbar is gone while the window closes: nobody is left to tell.
       });
+  }
+
+  /** Brings the window to the front (a second launch of the app asks for it). */
+  focus(): void {
+    if (this.window.isMinimized()) {
+      this.window.restore();
+    }
+    this.window.show();
+    this.window.focus();
   }
 
   /** Puts the keyboard focus in the address field (Cmd+L). */

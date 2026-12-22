@@ -28,8 +28,8 @@ export interface PopupFacts {
   readonly userGesture: boolean;
   /** The requested URL. */
   readonly targetUrl: string;
-  /** The user's active blocklist patterns. */
-  readonly blocklist: readonly string[];
+  /** The user's live blocklist, as a predicate (compiled once, never rebuilt per request). */
+  readonly isBlocked: (url: URL) => boolean;
   /** The ad engine's popup rules list the target. */
   readonly adBlocked: boolean;
   /** Real mouse-downs and key-downs received so far. */
@@ -54,7 +54,7 @@ export class PopupPolicy {
 
   /** The verdict for one popup request, at `now` (milliseconds). */
   decide(facts: PopupFacts, now: number): PopupVerdict {
-    if (decideOpen(facts.targetUrl, facts.blocklist) === "deny") {
+    if (decideOpen(facts.targetUrl, facts.isBlocked) === "deny") {
       return { kind: "deny-target" };
     }
     if (facts.adBlocked) {

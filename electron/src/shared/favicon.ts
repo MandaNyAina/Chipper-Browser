@@ -16,18 +16,26 @@ export const MAX_ICON_PNG_BYTES = 24 * 1024;
 
 const PNG_MAGIC = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
 
+/** Most icon URLs tried for one page. */
+export const MAX_ICON_CANDIDATES = 4;
+
 /**
- * The first icon URL worth fetching: https only (never a plain-text request for a decoration),
- * no userinfo, within {@link MAX_ICON_URL_BYTES}. `isListed` is the blocklist's answer for a
- * URL, so a listed site's icon is not fetched either.
+ * The icon URLs worth fetching, in the page's order: https only (never a plain-text request for
+ * a decoration), no userinfo, within {@link MAX_ICON_URL_BYTES}, at most
+ * {@link MAX_ICON_CANDIDATES}. `isListed` is the blocklist's answer for a URL, so a listed
+ * site's icon is not fetched either. The caller tries them in turn until one works.
  */
-export function pickIconUrl(urls: Iterable<string>, isListed: (url: string) => boolean): string | null {
+export function iconCandidates(urls: Iterable<string>, isListed: (url: string) => boolean): string[] {
+  const picked: string[] = [];
   for (const url of urls) {
     if (isFetchableIcon(url) && !isListed(url)) {
-      return url;
+      picked.push(url);
+      if (picked.length === MAX_ICON_CANDIDATES) {
+        break;
+      }
     }
   }
-  return null;
+  return picked;
 }
 
 /** `data:image/png;base64,...` for `png`, or `null` when it is not a PNG or too large. */
