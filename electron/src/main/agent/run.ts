@@ -119,8 +119,8 @@ export class Run implements RunControl {
     }
   }
 
-  async approve(call: Action, look: Look, reason: AskReason): Promise<boolean> {
-    const request = requestFor(globalThis.crypto.randomUUID(), call, look, reason, this.rulesWork());
+  async approve(call: Action, look: Look, reason: AskReason, mayBeDone: boolean): Promise<boolean> {
+    const request = requestFor(globalThis.crypto.randomUUID(), call, look, reason, { rulesWork: this.rulesWork(), mayBeDone });
     const { facts } = look;
     try {
       return await this.wait<boolean>((settle) => {

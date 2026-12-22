@@ -40,7 +40,7 @@ Element.prototype.getAttribute=()=>'lies';Element.prototype.matches=()=>true;Obj
 <label>Pwd<input type=password value=hunter2 style="transition:filter 5s" id=pw></label> <label>Card <input id=cc autocomplete="billing cc-number" value=4111222233334444></label> <div id=h></div>
 <button aria-label="Echo 4111222233334444">e</button>
 <textarea aria-label=Notes>old</textarea><input aria-label=Line id=line value=old><div contenteditable aria-label=Rich role=textbox id=rich>old</div><input type=date aria-label=Day>
-<select aria-label=Color><option value=r>Red<option value=g>Green</select>
+<select aria-label=Color><option value=r>Red<option value=g>Green<option value=r2>Twin<option value=r3> twin <option value=x>g</select>
 <details><summary>More</summary>x</details>
 <a href="/two">Two link</a> <a href="#">Hash</a> <a href="/two"><span role=tab tabindex=0 aria-label=TabInLink>t</span></a>
 <label for=pub2><span role=tab tabindex=0 aria-label=TabInLabel>t</span></label><button id=pub2 form=f aria-label=Other>o</button>

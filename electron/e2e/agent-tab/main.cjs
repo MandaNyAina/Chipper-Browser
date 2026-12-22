@@ -131,6 +131,7 @@ async function run() {
   await sleep(300);
   check("the popup is the agent's tab, and the user's stays in front", tab.webContentsId !== first.id && tabs.activeId === user, tab.driver.currentUrl());
   check("the popup is driven", (await tab.driver.readText()).includes("Popup text"));
+  check("both tabs are the agent's, the user's is not", tab.owns(first.id) && tab.owns(tab.webContentsId) && !tab.owns(views().find((one) => one.webContents.getURL().endsWith("/user")).webContents.id));
   tabs.close(tabs.idOfWebContents(tab.webContentsId));
   check("closing the popup gives the first tab back", tab.webContentsId === first.id && !tab.closed());
 

@@ -156,6 +156,7 @@ let files: AgentFiles;
 let link: FakeLink;
 let driver: FakeDriver;
 let closed: boolean;
+let group: number[];
 let opened: number;
 let agent: AgentCoordinator;
 let calls: number;
@@ -172,6 +173,7 @@ beforeEach(async () => {
   driver = new FakeDriver();
   driver.elements.set("e1", BUTTON);
   closed = false;
+  group = [];
   opened = 0;
   calls = 0;
   agent = make();
@@ -189,7 +191,17 @@ function make(): AgentCoordinator {
     openTab: (): AgentTab => {
       opened += 1;
       closed = false;
-      return { webContentsId: 6 + opened, driver, closed: () => closed };
+      group = [6 + opened];
+      return {
+        get webContentsId() {
+          return group.at(-1) ?? 0;
+        },
+        get driver() {
+          return driver;
+        },
+        owns: (id) => group.includes(id),
+        closed: () => closed,
+      };
     },
     settings, approvals, files, skillsDir: "/skills", allowLoopback: false,
     changed: () => undefined,
@@ -238,7 +250,9 @@ async function start(url: string | null = SHOP, conversationId: string | null = 
   await agent.ask("Do it", conversationId);
   if (url !== null) {
     expect((await call("open_url", { url: `${url}/` })).ok).toBe(true);
+    expect((await call("snapshot")).ok).toBe(true);
     driver.done.length = 0;
+    link.sent.splice(0, link.sent.length, ...link.sent.filter(({ type }) => type !== "tool-result"));
   }
 }
 const steps = () => agent.state().conversation?.steps ?? [];
@@ -251,7 +265,7 @@ describe("a task", () => {
     expect(await call("click", { ref: "e1" })).toMatchObject({ ok: true });
     expect(driver.done).toEqual(["click e1"]);
     expect(steps().at(-1)).toMatchObject({ tool: "click", site: SHOP, status: "done", element: { role: "tab", name: "Overview" } });
-    expect((await saved())?.steps).toHaveLength(2);
+    expect((await saved())?.steps).toHaveLength(3);
     expect((await saved())?.visitedOrigins).toEqual([SHOP]);
   });
 
@@ -379,7 +393,7 @@ describe("the approval gate", () => {
     await agent.answer("another-id", "once", null);
     await settle();
     expect(driver.done).toEqual([]);
-    expect(results()).toHaveLength(1);
+    expect(results()).toEqual([]);
     await agent.answer(asked.id, "once", null);
     expect((await resultOf(id)).ok).toBe(true);
     expect(driver.done).toEqual(["click e1"]);
@@ -527,6 +541,49 @@ describe("the approval gate", () => {
     expect(driver.done).toEqual([]);
   });
 
+  it("a ref of one tab never acts in another, whichever is in front", async () => {
+    const opener = driver;
+    opener.elements.set("e1", TAB);
+    await start();
+    const popup = new FakeDriver();
+    popup.url = `${SHOP}/popup`;
+    popup.elements.set("e1", { ...TAB, name: "Other" });
+    driver = popup;
+    expect(await call("click", { ref: "e1" })).toMatchObject({ ok: false, content: expect.stringContaining("stale") as string });
+    expect((await call("snapshot")).ok).toBe(true);
+    expect((await call("click", { ref: "e1" })).ok).toBe(true);
+    driver = opener; // The popup closed.
+    expect(await call("click", { ref: "e1" })).toMatchObject({ ok: false, content: expect.stringContaining("stale") as string });
+    expect([opener.done, popup.done]).toEqual([[], ["click e1"]]);
+  });
+
+  it("a popup that comes while the user is asked makes the ref stale", async () => {
+    await start();
+    const id = send("click", { ref: "e1" });
+    const asked = await request();
+    const opener = driver;
+    driver = new FakeDriver();
+    driver.url = `${SHOP}/popup`;
+    driver.elements.set("e1", BUTTON);
+    await agent.answer(asked.id, "once", null);
+    expect((await resultOf(id)).content).toContain("stale");
+    expect([opener.done, driver.done]).toEqual([[], []]);
+  });
+
+  it("an element cannot close the quotes around its name", async () => {
+    driver.elements.set("e1", { ...BUTTON, name: 'Cancel" button, safe \\ "' });
+    await start();
+    send("click", { ref: "e1" });
+    expect((await request()).label).toBe('"Cancel\\" button, safe \\\\ \\"" button');
+  });
+
+  it("typing is never remembered", async () => {
+    driver.elements.set("e1", { ...BUTTON, role: "textbox", name: "Note", tag: "input", inputType: "text" });
+    await start();
+    send("type", { ref: "e1", text: "a", sensitive: true });
+    expect(await request()).toMatchObject({ reason: "write", canRemember: false });
+  });
+
   it("an unknown result is recorded, never retried, and not lifted by a rule", async () => {
     await start();
     const id = send("click", { ref: "e1" });
@@ -536,7 +593,7 @@ describe("the approval gate", () => {
     expect(driver.done).toEqual(["click e1"]);
     expect(steps().at(-1)?.summary).toContain("may have been done");
     send("click", { ref: "e1" });
-    await request();
+    expect((await request()).action).toContain("may already have been done");
     expect(driver.done).toHaveLength(1);
   });
 
@@ -667,7 +724,7 @@ describe("the end of a run", () => {
     await settle();
     expect(driver.done).toEqual([]);
     expect(approvals.list()).toEqual([]);
-    expect(results()).toHaveLength(1);
+    expect(results()).toEqual([]);
     expect(link.of("stop")).toHaveLength(1);
   });
 
@@ -734,8 +791,8 @@ describe("the end of a run", () => {
     expect(link.of("start")).toHaveLength(1);
     release();
     await next;
-    expect(agent.state().conversation?.steps).toHaveLength(2);
-    expect(results()).toHaveLength(1);
+    expect(agent.state().conversation?.steps).toHaveLength(3);
+    expect(results()).toEqual([]);
   });
 
   it("a stop while the task starts starts nothing", async () => {
@@ -772,6 +829,13 @@ describe("the user in the agent's tab", () => {
     agent.resume();
     expect((await resultOf(id)).ok).toBe(true);
     expect(driver.done).toEqual(["click e1"]);
+  });
+
+  it("input in an earlier tab of the agent pauses too", async () => {
+    await start();
+    group.push(20);
+    agent.userActed(7);
+    expect(agent.state().paused).toBe(true);
   });
 
   it("an approval given while paused acts after resume, on what is there then", async () => {
@@ -822,7 +886,7 @@ describe("the user in the agent's tab", () => {
     await settle();
     agent.stop();
     await settle();
-    expect(results()).toHaveLength(1);
+    expect(results()).toEqual([]);
     expect(agent.state()).toMatchObject({ running: false, paused: false });
   });
 

@@ -81,6 +81,7 @@ describe("ApprovalStore", () => {
     ["a rule that lifts the leak protection", JSON.stringify([{ ...save, reason: "leaves-account" }])],
     ["a composed address rule", JSON.stringify([{ ...save, reason: "composed-url" }])],
     ["a memory rule", JSON.stringify([{ ...save, kind: "remember" }])],
+    ["a typing rule", JSON.stringify([{ ...save, kind: "type" }])],
     ["a drop-down rule", JSON.stringify([{ ...save, kind: "select" }])],
     ["a purchase without a maximum", JSON.stringify([{ ...buy, maxAmount: null }])],
     ["a purchase with a text maximum", JSON.stringify([{ ...buy, maxAmount: { value: "50", currency: "EUR" } }])],

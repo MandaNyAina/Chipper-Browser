@@ -192,7 +192,7 @@ export class AgentCoordinator {
 
   /** The user clicked or typed in this tab, or sent it somewhere. */
   userActed(webContentsId: number): void {
-    if (this.tab?.webContentsId !== webContentsId) {
+    if (this.tab?.owns(webContentsId) !== true) {
       return;
     }
     const { run } = this;

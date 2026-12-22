@@ -181,6 +181,9 @@ async function run() {
   await driver.pressKey("Tab", found.token);
   await act("select", "Color", "Green");
   check("an option", (await js("document.querySelector('select').value")) === "g");
+  check("an option is not found by its hidden value", /no such/.test(await refusal(act("select", "Color", "r"))));
+  check("a value that is another option's label chooses that one", (await refusal(act("select", "Color", "g"))) === null && (await js("document.querySelector('select').value")) === "x");
+  check("a label shown twice is refused", /several/.test(await refusal(act("select", "Color", "Twin"))));
   check("an unknown option", /no such/.test(await refusal(act("select", "Color", "Blue"))));
   await js("fake.focus()");
   await log();

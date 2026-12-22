@@ -235,6 +235,20 @@ describe("CdpDriver", () => {
     }
   });
 
+  it("reads again when a frame of the page before is just going away", async () => {
+    port.addChild("s1", { frameId: "old", text: "", elements: new Map(), hit: null });
+    let trees = 0;
+    port.before = ({ method, sessionId }) => {
+      if (method === "Accessibility.getFullAXTree" && sessionId === "s1") {
+        trees += 1;
+        port.emit("Target.detachedFromTarget", { sessionId: "s1" });
+        throw new Error("no such session");
+      }
+    };
+    expect(await driver.snapshot()).not.toContain("could not be read");
+    expect(trees).toBe(1);
+  });
+
   it("click sends press and release at the centre of the box", async () => {
     add(5, "Publish");
     expect(await driver.snapshot()).toBe('[e1] button "Publish"');

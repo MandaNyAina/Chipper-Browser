@@ -831,10 +831,12 @@ export function pageLibrary(shadowEvent: string) {
       if (matches(element, ":disabled")) {
         return "the list cannot be changed";
       }
-      const found = Array.from(element.options).filter((option) => option.label.trim() === wanted.trim() || option.value === wanted);
+      // By what the user reads, never by the hidden value: the user approves this very text.
+      const shown = (label: string): string => label.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "").replace(/\s+/gu, " ").trim().toLowerCase();
+      const found = Array.from(element.options).filter((option) => shown(option.label) === shown(wanted));
       const [option] = found;
       if (option === undefined || found.length > 1) {
-        return option === undefined ? "the list has no such option" : "several options match";
+        return option === undefined ? "the list has no such option: give the label that is shown" : "several options have this label: ask the user to choose";
       }
       if (matches(option, ":disabled")) {
         return "this option cannot be chosen";

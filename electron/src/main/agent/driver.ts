@@ -264,7 +264,7 @@ export class CdpDriver implements BrowserDriver {
   }
 
   snapshot(): Promise<string> {
-    return this.exclusive(() => this.reading(() => this.settled(() => this.takeSnapshot())));
+    return this.exclusive(() => this.reading(() => this.takeWholeSnapshot()));
   }
 
   sources(): readonly string[] {
@@ -442,7 +442,18 @@ export class CdpDriver implements BrowserDriver {
     }
   }
 
-  private async takeSnapshot(): Promise<string> {
+  /** Reads a second time what was not whole: a frame of the page before may just have been going away. */
+  private async takeWholeSnapshot(): Promise<string> {
+    const first = await this.settled(() => this.takeSnapshot());
+    if (first.isWhole || this.tracker.hasHung) {
+      return first.isWhole ? first.text : `${PARTIAL}\n${first.text}`;
+    }
+    await new Promise((resolve) => setTimeout(resolve, READ_RETRY_MS));
+    const { text, isWhole } = await this.settled(() => this.takeSnapshot());
+    return isWhole ? text : `${PARTIAL}\n${text}`;
+  }
+
+  private async takeSnapshot(): Promise<{ readonly text: string; readonly isWhole: boolean }> {
     this.forget();
     await this.tracker.release();
     const { list, complete } = await this.tracker.frames();
@@ -465,7 +476,7 @@ export class CdpDriver implements BrowserDriver {
     this.nextRef += refs.size;
     this.frames = list;
     this.refs = refs;
-    return complete && trees.complete ? text : `${PARTIAL}\n${text}`;
+    return { text, isWhole: complete && trees.complete };
   }
 
   private async takeText(): Promise<string> {

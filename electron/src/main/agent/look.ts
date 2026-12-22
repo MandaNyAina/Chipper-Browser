@@ -69,6 +69,11 @@ export function isStillApproved(approved: Look, now: Look, reason: AskReason): b
   return decision.verdict === "allow" || (decision.verdict === "ask" && decision.reason === reason);
 }
 
+/** `text` between quotes it cannot close: a name must not pass for the words of the browser. */
+function quoted(text: string): string {
+  return `"${visible(text).replace(/["\\]/gu, "\\$&")}"`;
+}
+
 /** What the call does, in a few words and with all of its text. */
 export function actionOf(call: ToolCall): string {
   switch (call.name) {
@@ -77,9 +82,9 @@ export function actionOf(call: ToolCall): string {
     case "click":
       return "Click";
     case "type":
-      return `Type "${visible(call.text)}"`;
+      return `Type ${quoted(call.text)}`;
     case "select":
-      return `Choose "${visible(call.value)}"`;
+      return `Choose ${quoted(call.value)}`;
     case "press_key":
       return `Press ${call.key}`;
     case "remember":
@@ -99,7 +104,7 @@ export function actionOf(call: ToolCall): string {
     case "ask_user":
       return `Ask: ${visible(call.question)}`;
     case "save_report":
-      return `Save the report "${visible(call.title)}"`;
+      return `Save the report ${quoted(call.title)}`;
   }
 }
 
@@ -117,7 +122,7 @@ function labelOf(call: Action, { inspected }: Look): string {
   }
   const { element, position } = inspected;
   // On one line: a page must not write lines of its own in the question.
-  const name = element.name.trim() === "" ? "(no name)" : `"${visible(element.name.replace(/\s+/gu, " "))}"`;
+  const name = element.name.trim() === "" ? "(no name)" : quoted(element.name.replace(/\s+/gu, " "));
   const twin = element.unique ? "" : `, at ${position}`;
   const link = element.href === null ? "" : `, leads to ${visible(element.href)}`;
   return `${name} ${visible(element.role)}${twin}${link}`.trim();
@@ -128,11 +133,20 @@ function canRemember(facts: ActionFacts, reason: AskReason): boolean {
   return ruleFor(facts, reason, reason === "purchase" ? ANY_AMOUNT : null) !== null;
 }
 
-export function requestFor(id: string, call: Action, look: Look, reason: AskReason, rulesWork: boolean): ApprovalRequest {
+/** What a request depends on besides the page. */
+interface Circumstances {
+  /** The saved approvals can be read and changed. */
+  readonly rulesWork: boolean;
+  /** The same action was sent before in this run, and its result is unknown. */
+  readonly mayBeDone: boolean;
+}
+
+export function requestFor(id: string, call: Action, look: Look, reason: AskReason, { rulesWork, mayBeDone }: Circumstances): ApprovalRequest {
   return {
     id,
     reason,
-    action: actionOf(call),
+    // In the text itself, so that no panel can leave it out.
+    action: `${actionOf(call)}${mayBeDone ? " again: it may already have been done, check first" : ""}`,
     site: siteOf(look) ?? "",
     label: labelOf(call, look),
     canRemember: rulesWork && canRemember(look.facts, reason),

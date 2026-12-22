@@ -19,6 +19,8 @@ import { type Action, isStillApproved, type Look, originOf, stepFor } from "./lo
 export interface AgentTab {
   readonly webContentsId: number;
   readonly driver: BrowserDriver;
+  /** Whether this is one of its tabs, the ones behind a popup included. */
+  owns(webContentsId: number): boolean;
   closed(): boolean;
 }
 
@@ -39,7 +41,7 @@ export interface RunControl {
   resumed(): Promise<void>;
   throwIfOver(): void;
   sleep(ms: number): Promise<void>;
-  approve(call: Action, look: Look, reason: AskReason): Promise<boolean>;
+  approve(call: Action, look: Look, reason: AskReason, mayBeDone: boolean): Promise<boolean>;
   question(text: string): Promise<string>;
 }
 
@@ -80,6 +82,11 @@ const REFUSALS = {
 export class ToolRunner {
   /** Actions with an unknown result: a remembered approval must not do them twice. */
   private readonly uncertain = new Set<string>();
+  /**
+   * The tab of the latest snapshot the model got. Each tab numbers its refs from the start, so a ref
+   * only means something there.
+   */
+  private refsOf: BrowserDriver | null = null;
 
   constructor(
     private readonly deps: ToolDeps,
@@ -120,7 +127,7 @@ export class ToolRunner {
   private async perform(call: ToolCall, saw: (look: Look) => void): Promise<Result> {
     switch (call.name) {
       case "snapshot":
-        return { content: await this.read((driver) => driver.snapshot()) };
+        return this.snapshot();
       case "read_text":
         return { content: await this.read((driver) => driver.readText()) };
       case "screenshot": {
@@ -161,10 +168,20 @@ export class ToolRunner {
     }
   }
 
+  private async snapshot(): Promise<Result> {
+    let from: BrowserDriver | null = null;
+    const content = await this.read((driver) => {
+      from = driver;
+      return driver.snapshot();
+    });
+    this.refsOf = from;
+    return { content };
+  }
+
   private async actOn(call: Extract<ToolCall, { name: "click" | "type" | "select" }>, saw: (look: Look) => void): Promise<Result> {
     const look = await this.gate(call, saw, async () => {
       const driver = this.driver();
-      const inspected = await driver.inspect(call.ref);
+      const inspected = driver === this.refsOf ? await driver.inspect(call.ref) : null;
       if (inspected === null) {
         throw new Error(STALE);
       }
@@ -227,7 +244,7 @@ export class ToolRunner {
       if (decision.verdict === "allow" || this.isRemembered(now, decision.reason)) {
         return now;
       }
-      if (!(await this.run.approve(call, now, decision.reason))) {
+      if (!(await this.run.approve(call, now, decision.reason, this.uncertain.has(identityOf(now))))) {
         throw new RefusedError("the user refused this action: do not try to reach the same effect another way");
       }
       const approved = now;

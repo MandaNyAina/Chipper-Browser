@@ -413,8 +413,8 @@ function ruleTarget(facts: ActionFacts, reason: AskReason): RuleTarget | null {
   }
   const destination = destinationOf(facts);
   const { kind, element } = facts;
-  if (destination === null || kind === "select" || (kind === "press_key" && facts.key !== "Enter")) {
-    return null; // A rule does not say which value or which key it is about.
+  if (destination === null || kind === "select" || kind === "type" || (kind === "press_key" && facts.key !== "Enter")) {
+    return null; // A rule does not say which value, text or key it is about.
   }
   const { page, links, follows } = destination;
   if (reason !== "purchase" && mayPay(facts, destination)) {

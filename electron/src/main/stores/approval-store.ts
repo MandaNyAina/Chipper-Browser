@@ -13,8 +13,8 @@ import { readCapped, writeAtomic } from "../fs-util";
 
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_RULES = 500;
-/** No `remember` and no `select`: these always ask. */
-const KINDS: ReadonlySet<unknown> = new Set<ActionKind>(["open_url", "click", "type", "press_key"]);
+/** No `remember`, `select` or `type`: these always ask. */
+const KINDS: ReadonlySet<unknown> = new Set<ActionKind>(["open_url", "click", "press_key"]);
 const REASONS: ReadonlySet<unknown> = REMEMBERABLE_REASONS;
 
 const LOCKED_MESSAGE = "The saved approvals could not be read, so they are left untouched.";

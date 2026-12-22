@@ -123,6 +123,11 @@ export class FrameTracker {
     return this.changes;
   }
 
+  /** A frame did not answer during this operation: reading again would not help. */
+  get hasHung(): boolean {
+    return this.hung.size > 0;
+  }
+
   /** The JavaScript dialogs closed since the operation began. */
   get dialogs(): number {
     return this.closedDialogs;

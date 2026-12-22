@@ -192,6 +192,7 @@ export class TabManager {
       get driver() {
         return controlOf(current()).driver;
       },
+      owns: (contentsId) => group.some((tab) => tab.contentsId === contentsId),
       closed: () => !this.tabs.has(current().id),
     };
   }
