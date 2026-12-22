@@ -13,6 +13,6 @@ export function clipText(text: string, max: number): string {
  * `D<zero-width space>elete`, `ＤＥＬＥＴＥ` and `Delete` are one word.
  */
 export function plainWords(text: string): string[] {
-  const plain = text.normalize("NFKD").replace(/[\p{M}\p{Cf}]/gu, "");
+  const plain = text.normalize("NFKD").replace(/[\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "");
   return plain.toLowerCase().match(/\p{L}+|\p{N}+/gu) ?? [];
 }

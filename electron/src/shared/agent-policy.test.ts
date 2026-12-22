@@ -17,6 +17,7 @@ function element(over: Partial<ElementFacts> = {}): ElementFacts {
     searchField: false,
     secret: false,
     expandable: false,
+    unique: true,
     ...over,
   };
 }
@@ -204,10 +205,102 @@ describe("decide: the truth table", () => {
     },
   );
 
-  it.each(["Launch next campaign", "Refund by date", "Page", "Unpublish page 3", "Apply", "Next: transfer funds", "Clear orders from previous month", "Effacer les commandes de la période"])(
+  it.each(["Launch next campaign", "Page", "Unpublish page 3", "Apply", "Clear orders from previous month"])(
     "%s asks on a listed account",
     (name) => {
       expect(verdict(button(name, onShop))).toBe("ask unknown-control");
+    },
+  );
+
+  it.each(["type", "select", "press_key", "click"] as const)("an href to the account does not let %s act on a hostile page", (kind) => {
+    const href = `${SHOP}/orders`;
+    const over = { kind, targetUrl: href, key: "Enter", taintedOrigins: [SHOP] } as const;
+    const hostile: Partial<ElementFacts>[] = [
+      { ...TEXT, searchField: true },
+      { role: "textbox", tag: "a", inputType: null, searchField: true },
+      { role: "tab", tag: "div" },
+      { role: "button", tag: "a", expandable: true },
+    ];
+    for (const el of hostile) {
+      expect(verdict(facts({ ...over, element: element({ ...el, href }) }))).toBe("ask leaves-account");
+      expect(verdict(facts({ ...over, targetUrl: null, element: element({ ...el, href }) }))).toBe("ask leaves-account");
+    }
+  });
+
+  it("a real link back to the account is free, and one with an href elsewhere asks", () => {
+    expect(verdict(link(`${SHOP}/products`, { taintedOrigins: [SHOP] }))).toBe("allow");
+    const out = field({ ...onShop, targetUrl: `${BLOG}/`, taintedOrigins: [SHOP] });
+    expect(verdict(out)).toBe("ask leaves-account");
+  });
+
+  it.each(["Order by date", "Payment date", "Sort order", "Date de paiement", "Trier par commande"])(
+    "%s is a filter on a listed account and a purchase elsewhere",
+    (name) => {
+      expect(verdict(button(name, onShop))).toBe("allow");
+      expect(verdict(button(name))).toBe("ask purchase");
+    },
+  );
+
+  it.each(["Order", "Order next", "Order page 2", "Pay by date", "Order shoes by date", "Payment"])("%s stays a purchase on a listed account", (name) => {
+    expect(verdict(button(name, onShop))).toBe("ask purchase");
+  });
+
+  it.each([
+    ["?order=title&page=2", "allow"],
+    ["?order_by=payment_date&sort=desc", "allow"],
+    ["?orderby=order_date", "allow"],
+    ["?order=123", "ask purchase"],
+    ["?order=title&order=buy", "ask purchase"],
+    ["?order=delete", "ask purchase"],
+    ["?sort=asc&action=delete", "ask write"],
+    ["?order=title&action=delete", "ask write"],
+  ])("the query %s of a listed account's link -> %s", (query, expected) => {
+    expect(verdict(link(`${SHOP}/products${query}`, onShop, "Title"))).toBe(expected);
+  });
+
+  it.each(["Next", "Previous", "Suivant", "Précédent", "Next page", "Next period"])("%s on a submit button is not a filter", (name) => {
+    expect(verdict(button(name, onShop, SUBMIT))).toBe("ask form-submit");
+    expect(verdict(press("Enter", { name, ...SUBMIT }, onShop))).toBe("ask form-submit");
+  });
+
+  it.each([
+    "Cancel", "Transfer", "Accept", "Approve", "Close account", "Close my account", "Refund", "Refund by date", "Book", "Subscribe",
+    "Share", "Reply", "Replies", "Annuler", "Effacer", "Transférer", "Accepter", "Réserver",
+    "Partager", "Répondre", "Next: transfer funds", "Refunds", "Posts", "deleteItem", "DELETEItem", "DELETEitem", "De\u3164lete",
+  ])("the label %j asks as a write", (name) => {
+    expect(verdict(link(`${BLOG}/a`, {}, name))).toBe("ask write");
+    if (name !== "Posts") {
+      expect(verdict(button(name, onShop))).toBe("ask write");
+    }
+  });
+
+  it.each(["Donate", "Orders", "Payments", "Commandes", "Purchases"])("the label %j asks as a purchase on an unlisted site", (name) => {
+    expect(verdict(link(`${BLOG}/a`, {}, name))).toBe("ask purchase");
+  });
+
+  it("erasing orders is a write on a listed account, where orders are a list", () => {
+    expect(verdict(button("Effacer les commandes de la période", onShop))).toBe("ask write");
+    expect(verdict(button("Effacer les commandes de la période"))).toBe("ask purchase");
+  });
+
+  it("a country field is not a payment", () => {
+    expect(verdict(field({}, { name: "Pays" }))).toBe("allow");
+  });
+
+  it.each(["D\u0435tails", "\u0420\u0430\u0443 now", "\u0391bout", "Det\u200bails", "Det\u3164ails", "\u2800", "Det\u034fails", "Det\u0007ails"])(
+    "the disguised label %j asks everywhere",
+    (name) => {
+      expect(verdict(link(`${BLOG}/a`, {}, name))).toBe("ask unknown-control");
+      expect(verdict(button(name, {}, { role: "tab" }))).toBe("ask unknown-control");
+      expect(verdict(field({}, { name }))).toBe("ask unknown-control");
+      expect(ruleFor(button(name), "unknown-control", null)).toBeNull();
+    },
+  );
+
+  it.each(["\u2764\ufe0f Favourites", "\ud83d\udc68\u200d\ud83d\udc69 Family", "\u041d\u043e\u0432\u043e\u0441\u0442\u0438", "T\u30b7\u30e3\u30c4", "Caf\u00e9\tmenu"])(
+    "the ordinary label %j is not disguised",
+    (name) => {
+      expect(verdict(link(`${BLOG}/a`, {}, name))).toBe("allow");
     },
   );
 
@@ -302,6 +395,38 @@ describe("remembered rules", () => {
     ["a very long name", button(`Save ${"x".repeat(5000)}`)],
   ])("cannot remember %s", (_name, f) => {
     expect(ruleFor(f, ask(f), f.total)).toBeNull();
+  });
+
+  it.each<[string, ActionFacts]>([
+    ["a page showing a total", { ...save, total: { value: 5, currency: "EUR" } }],
+    ["a checkout page", button("Continue", { pageUrl: `${BLOG}/checkout/2` })],
+    ["a payment page", button("Continue", { pageUrl: `${BLOG}/a?step=payment` })],
+    ["an order page", button("Continue", { pageUrl: `${BLOG}/order/1` })],
+    ["a French order page", button("Continuer", { pageUrl: `${BLOG}/#/commande` })],
+    ["a French payment page", button("Continuer", { pageUrl: `${BLOG}/paiement` })],
+    ["a drop-down", field({ kind: "select" }, { tag: "select", role: "combobox" })],
+    ["one of several equal buttons", button("Save", {}, { unique: false })],
+    ["a control whose href is not followed as a link", link(`${BLOG}/x`, { element: element({ tag: "a", href: `${BLOG}/x` }) })],
+  ])("Always is not offered for %s, and an old rule does not apply", (_name, f) => {
+    const reason = ask(f);
+    expect(ruleFor(f, reason, f.total)).toBeNull();
+    const url = new URL(f.pageUrl ?? "");
+    const rule = {
+      id: "1", kind: f.kind, reason, origin: url.origin, path: url.pathname + url.search + url.hash,
+      role: f.element?.role ?? "", name: f.element?.name ?? "", maxAmount: null, createdAt: "",
+    };
+    expect(ruleAllows(rule, f, reason)).toBe(false);
+  });
+
+  it("a purchase of one of several equal buttons is not remembered", () => {
+    expect(ruleFor({ ...buy, element: element({ name: "Buy", unique: false }) }, "purchase", buy.total)).toBeNull();
+  });
+
+  it("a sorted list, or an account's orders, can still have rules", () => {
+    const sorted = button("Export", { pageUrl: `${BLOG}/list?order=title` });
+    const orders = button("Export", { pageUrl: `${SHOP}/orders/1` });
+    expect(allows(sorted, sorted)).toBe(true);
+    expect(allows(orders, orders)).toBe(true);
   });
 
   it("refuses a maximum that is not an amount", () => {

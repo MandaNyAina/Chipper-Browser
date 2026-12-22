@@ -12,6 +12,7 @@ describe("extractTotal", () => {
     ["Total: CA$50.00", 50, "CAD"],
     ["Total: EUR 1.249,00", 1249, "EUR"],
     ["Total: $20\nTotal to pay: $20.00", 20, "USD"],
+    ["Total: $20\nAmount due: $20\nDelivery in 3 days", 20, "USD"],
     // Three digits after the only separator: thousands, the larger reading.
     ["Total: 1.249 €", 1249, "EUR"],
   ])("reads %j", (text, value, currency) => {
@@ -38,6 +39,16 @@ describe("extractTotal", () => {
     ["an unknown currency", "Total: ¥500"],
     ["digits of another script", "Total: $5\u0660"],
     ["an invisible character", "Total: $5\u200b0"],
+    ["a second amount below", "Total\n$5.00\n$500.00"],
+    ["a supplement below", "Total\n$5.00\n+ $20 shipping"],
+    ["split decimals below", "Total\n$49\n99"],
+    ["a bare amount under a complete line", "Total: $5.00\n$500.00"],
+    ["an amount due", "Total: $5\nAmount due: $500"],
+    ["an amount due on two lines", "Total: $5\nAmount due\n$500"],
+    ["a balance due", "Balance due: $500\nTotal: $5"],
+    ["an amount to pay in French", "Total : 5 €\nReste à payer : 500 €"],
+    ["an amount due in French", "Total : 5 €\nMontant dû : 500 €"],
+    ["only an amount due", "Amount due: $5"],
     ["a word holding total", "Totally free: $5"],
   ])("finds nothing with %s", (_name, text) => {
     expect(extractTotal(text)).toBeNull();

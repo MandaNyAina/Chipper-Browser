@@ -19,14 +19,28 @@ export const MAX_RULE_CHARS = 2048;
 /** Reasons a rule may lift. The others protect against leaks and always ask. */
 export const REMEMBERABLE_REASONS: ReadonlySet<AskReason> = new Set<AskReason>(["purchase", "write", "form-submit", "unknown-control"]);
 
-// Matched against words without accents. The French forms cover "Payer", "Payez" and "Paye".
+// Matched against words without accents, plurals included. The French forms cover "Payer", "Payez"
+// and "Paye". Not "pays": in French it is the country field of every address form.
 const PURCHASE = wordPattern(
-  "buy|pay|payment|purchase|order|check ?out|achat|achete[rz]?|paye[rz]?|paiement|commande[rz]?",
+  "buy|payment|purchase|order|check ?out|donate|achat|achete[rz]?|paye[rz]?|paiement|commande[rz]?",
+  "pay",
 );
 const WRITE = wordPattern(
-  "send|submit|post|publish|delete|remove|confirm|save|unsubscribe|log ?out|sign ?out|" +
+  "send|submit|post|publish|delete|remove|confirm|save|unsubscribe|log ?out|sign ?out|cancel|transfer|accept|approve|" +
+    "close (?:(?:my|your|this|the) )?account|refund|book|subscribe|share|reply|replie|" +
     "envoye[rz]|envoie|envoi|publie[rz]?|supprime[rz]?|retire[rz]?|confirme[rz]?|enregistre[rz]?|valide[rz]?|" +
-    "desabonne[rz]?|resilie[rz]?|deconnexion|deconnecte[rz]?",
+    "desabonne[rz]?|resilie[rz]?|deconnexion|deconnecte[rz]?|annule[rz]?|efface[rz]?|transfere[rz]?|accepte[rz]?|" +
+    "reserve[rz]?|partage[rz]?|repond|repondre|repondez",
+);
+/** Lists an account is browsed by ("Orders", `/orders/1`), not actions, on the user's own accounts. */
+const ACCOUNT_LISTS: ReadonlySet<string> = new Set(["orders", "commandes", "payments", "paiements", "posts"]);
+
+const SORT_KEY = /^(?:order|sort)(?: ?by)?$/u;
+const SORT_VALUES: ReadonlySet<string> = new Set(
+  (
+    "asc desc ascending descending date title name price amount total status created updated modified at by id number " +
+    "order customer payment relevance popularity newest oldest"
+  ).split(" "),
 );
 
 /** On a listed account, a control is a filter when it holds one of these words... */
@@ -34,17 +48,29 @@ const FILTER = wordPattern(
   "filters?|sort|dates?|periods?|next|previous|page \\d+|filtre[rs]?|trier|periodes?|suivante?|precedente?",
 );
 /**
- * ...and no word but these: "Launch next campaign" is not pagination. "clear" and "effacer" are
- * left out on purpose: "Clear orders from previous month" erases.
+ * ...and no word but these: "Launch next campaign" is not pagination. "clear" is left out on
+ * purpose: "Clear orders from previous month" erases.
  */
 const FILTER_WORDS: ReadonlySet<string> = new Set(
   (
     "filter filters sort date dates period periods next previous page filtre filtrer filtres trier periode periodes suivant " +
     "suivante precedent precedente apply choose select show by the all a of and to from range start end last days " +
     "day week month year results products orders customers appliquer choisir afficher par le la les l " +
-    "tous toutes un une de des du et au plage debut fin derniers jours jour semaine mois annee resultats produits commandes clients"
+    "tous toutes un une de des du et au plage debut fin derniers jours jour semaine mois annee resultats produits commandes clients " +
+    "order payment payments commande paiement paiements"
   ).split(" "),
 );
+/** With one of these, "order" and "payment" in a filter's label are what the list is sorted by. */
+const SORT_WORDS = wordPattern("sort|dates?|periods?|trier|periodes?");
+/** In a form these send the step just filled in: a checkout's "Next". */
+const STEP_WORDS = wordPattern("next|previous|suivante?|precedente?");
+
+/** Letters that pass for Latin ones, so a label can read "Delete" without holding the word. */
+const LOOKALIKES = /[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}\p{Script=Cherokee}\p{Script=Coptic}\p{Script=Lisu}]/u;
+/** Characters that show nothing. U+2800 is the blank Braille pattern. */
+const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cf}\u2800]|(?!\s)\p{Cc}/u;
+/** Emoji are built with invisible joiners and variation marks. */
+const EMOJI = /\p{Extended_Pictographic}[\p{Emoji_Modifier}\ufe0f\u200d]*/gu;
 
 const TEXT_TYPES: ReadonlySet<string> = new Set(["", "text", "search", "email", "tel", "url"]);
 const VALUE_TYPES: ReadonlySet<string> = new Set(["number", "date", "datetime-local", "month", "week", "time"]);
@@ -63,8 +89,9 @@ function ask(reason: AskReason): Decision {
   return { verdict: "ask", reason };
 }
 
-function wordPattern(alternatives: string): RegExp {
-  return new RegExp(`(?:^| )(?:${alternatives})(?: |$)`, "u");
+/** Matches whole words, in the singular or plural; `singular` ones only as they are. */
+function wordPattern(alternatives: string, singular = "(?!)"): RegExp {
+  return new RegExp(`(?:^| )(?:(?:${alternatives})(?:e?s)?|${singular})(?: |$)`, "u");
 }
 
 function parseUrl(text: string, base?: string): URL | null {
@@ -93,10 +120,13 @@ function withoutHash(url: URL): string {
 /** Where an action leads. */
 interface Destination {
   readonly page: URL | null;
-  /** The addresses it opens; empty for a control, which acts on the page itself. */
+  /** The addresses the element or the model names; none for a script or a fragment. */
   readonly links: readonly URL[];
-  /** An href that runs a script or stays on the page: the element is a control. */
-  readonly scripted: boolean;
+  /**
+   * Whether the action opens `links` and does nothing else. When it does not (typing in a field
+   * that carries an href), it acts on the page, whatever address the page put there.
+   */
+  readonly follows: boolean;
 }
 
 /** `null` when the action leads, or happens, somewhere forbidden. */
@@ -105,7 +135,7 @@ function destinationOf(facts: ActionFacts): Destination | null {
   const allowed = (url: URL | null): url is URL => url !== null && isAllowedTarget(url, facts.allowLoopback);
   if (facts.kind === "open_url") {
     const target = parseUrl(facts.targetUrl ?? "");
-    return allowed(target) ? { page, links: [target], scripted: false } : null;
+    return allowed(target) ? { page, links: [target], follows: true } : null;
   }
   if (!allowed(page)) {
     return null;
@@ -127,7 +157,13 @@ function destinationOf(facts: ActionFacts): Destination | null {
       return null;
     }
   }
-  return { page, links: scripted ? [] : links, scripted };
+  return { page, links: scripted ? [] : links, follows: !scripted && links.length > 0 && followsLink(facts) };
+}
+
+/** A click on a real link, or Enter on it. */
+function followsLink({ kind, key, element }: ActionFacts): boolean {
+  const activates = kind === "click" || (kind === "press_key" && key === "Enter");
+  return activates && element?.tag.toLowerCase() === "a" && element.role !== "button" && element.role !== "tab" && !isTextField(element);
 }
 
 function originsOf(urls: readonly string[]): ReadonlySet<string> {
@@ -161,26 +197,70 @@ function decoded(text: string): string {
   }
 }
 
+function isSortParameter([key, value]: readonly [string, string]): boolean {
+  const words = plainWords(value);
+  return SORT_KEY.test(plainWords(key).join(" ")) && words.length > 0 && words.every((word) => SORT_VALUES.has(word));
+}
+
+/** The words of an address after its host, without `order=title` and other sort parameters. */
+function addressText(url: URL): string {
+  const query = [...url.searchParams].filter((entry) => !isSortParameter(entry));
+  return [decoded(url.pathname), ...query.flat(), decoded(url.hash)].join(" ");
+}
+
+/** `text` as plain words: as it is, and with `deleteItem`, `DELETEItem` and `DELETEitem` split. */
+function readings(text: string): string[][] {
+  const composed = text.normalize("NFKC");
+  return [
+    composed,
+    composed.replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2").replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, "$1 $2"),
+    composed.replace(/(\p{Lu}{2})(\p{Ll})/gu, "$1 $2"),
+  ].map(plainWords);
+}
+
+function isAccountPage(page: URL | null, facts: ActionFacts): boolean {
+  return page !== null && isAccountHost(page.hostname, facts.accounts);
+}
+
+function names(pattern: RegExp, text: string, onAccount: boolean): boolean {
+  return readings(text).some((words) => pattern.test(words.filter((word) => !(onAccount && ACCOUNT_LISTS.has(word))).join(" ")));
+}
+
+/** "Order by date" on a listed account. */
+function isSortLabel(name: string): boolean {
+  const words = plainWords(name);
+  return SORT_WORDS.test(words.join(" ")) && hasOnlyFilterWords(words);
+}
+
+function hasOnlyFilterWords(words: readonly string[]): boolean {
+  return words.every((word) => FILTER_WORDS.has(word) || /^\d+$/u.test(word));
+}
+
 /** Purchase or write, when the label or the address names one. */
-function namedAction(facts: ActionFacts, { links }: Destination): "purchase" | "write" | null {
-  const texts = [facts.element?.name ?? ""];
-  for (const url of links) {
-    if (!isDefaultSearch(url)) {
-      texts.push(decoded(url.pathname + url.search + url.hash));
-    }
-  }
+function namedAction(facts: ActionFacts, { page, links }: Destination): "purchase" | "write" | null {
+  const onAccount = isAccountPage(page, facts);
+  const label = facts.element?.name ?? "";
+  const addresses = links.filter((url) => !isDefaultSearch(url)).map(addressText);
   if (links.length === 0) {
     // A script or a fragment: `javascript:buyNow()` says what the control does.
-    texts.push(decoded(facts.targetUrl ?? ""), decoded(facts.element?.href ?? ""));
+    for (const href of [facts.targetUrl, facts.element?.href ?? null]) {
+      const url = href === null ? null : parseUrl(href, page?.href);
+      if (url !== null) {
+        addresses.push(addressText(url));
+      }
+    }
   }
-  // Each text is read as it is and with `deleteItem` split in two.
-  const spoken = texts
-    .flatMap((text) => [text, text.replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2")])
-    .map((text) => plainWords(text).join(" "));
-  if (spoken.some((text) => PURCHASE.test(text))) {
+  const purchaseTexts = onAccount && isSortLabel(label) ? addresses : [label, ...addresses];
+  if (purchaseTexts.some((text) => names(PURCHASE, text, onAccount))) {
     return "purchase";
   }
-  return facts.modelFlaggedSensitive || spoken.some((text) => WRITE.test(text)) ? "write" : null;
+  return facts.modelFlaggedSensitive || [label, ...addresses].some((text) => names(WRITE, text, onAccount)) ? "write" : null;
+}
+
+/** Whether a label may not read as it is written: mixed alphabets, or characters nobody sees. */
+function isDisguised(label: string): boolean {
+  const text = label.replace(EMOJI, "");
+  return INVISIBLE.test(text) || (/\p{Script=Latin}/u.test(text.normalize("NFKC")) && LOOKALIKES.test(text));
 }
 
 function typeOf(element: ElementFacts): string {
@@ -202,16 +282,13 @@ function isSubmitter(element: ElementFacts): boolean {
   return element.inForm && ((tag === "button" && type !== "button" && type !== "reset") || (tag === "input" && (type === "submit" || type === "image")));
 }
 
-function isPageLink(element: ElementFacts, { links }: Destination): boolean {
-  return links.length > 0 && element.tag.toLowerCase() === "a" && element.role !== "button";
-}
-
 function isAccountFilter(element: ElementFacts, facts: ActionFacts, { page }: Destination): boolean {
-  if (page === null || !isAccountHost(page.hostname, facts.accounts)) {
+  const words = plainWords(element.name);
+  const label = words.join(" ");
+  if (isSubmitter(element) && STEP_WORDS.test(label)) {
     return false;
   }
-  const words = plainWords(element.name);
-  return FILTER.test(words.join(" ")) && words.every((word) => FILTER_WORDS.has(word) || /^\d+$/u.test(word));
+  return isAccountPage(page, facts) && FILTER.test(label) && hasOnlyFilterWords(words);
 }
 
 /** Whether a movement key only moves: in a list or a slider, an arrow changes the value. */
@@ -238,7 +315,7 @@ function decideActivation(facts: ActionFacts, element: ElementFacts, destination
     }
     return ask(element.inForm ? "form-submit" : "unknown-control");
   }
-  if (isPageLink(element, destination) || isAccountFilter(element, facts, destination)) {
+  if (destination.follows || isAccountFilter(element, facts, destination)) {
     return ALLOW;
   }
   if (isSubmitter(element)) {
@@ -261,8 +338,9 @@ export function decide(facts: ActionFacts): Decision {
   if (element !== null && (element.secret || typeOf(element) === "password")) {
     return { verdict: "deny", reason: "secret-field" };
   }
-  const { page, links } = destination;
-  const goesTo = links.length > 0 ? links : page === null ? [] : [page];
+  const { page, links, follows } = destination;
+  // What is typed or clicked reaches the page itself, so an href cannot vouch for the page.
+  const goesTo = follows || page === null ? links : [page, ...links];
   if (facts.taintedOrigins.length > 0) {
     const tainted = originsOf(facts.taintedOrigins);
     if (!goesTo.every((url) => tainted.has(url.origin))) {
@@ -278,6 +356,9 @@ export function decide(facts: ActionFacts): Decision {
   const named = namedAction(facts, destination);
   if (named !== null) {
     return ask(named);
+  }
+  if (element !== null && isDisguised(element.name)) {
+    return ask("unknown-control");
   }
   switch (kind) {
     case "open_url":
@@ -307,18 +388,25 @@ function ruleTarget(facts: ActionFacts, reason: AskReason): RuleTarget | null {
   }
   const destination = destinationOf(facts);
   const { kind, element } = facts;
-  if (destination === null || (kind === "press_key" && facts.key !== "Enter")) {
-    return null; // A rule does not say which key it is about.
+  if (destination === null || kind === "select" || (kind === "press_key" && facts.key !== "Enter")) {
+    return null; // A rule does not say which value or which key it is about.
   }
-  const { page, links } = destination;
+  const { page, links, follows } = destination;
+  if (reason !== "purchase" && (facts.total !== null || (page !== null && names(PURCHASE, addressText(page), isAccountPage(page, facts))))) {
+    // "Continue" on a checkout may well pay, and this rule would have no maximum.
+    return null;
+  }
+  if (links.length > 0 && !follows) {
+    return null; // The rule could not say where the control's href leads.
+  }
   const place = links[0] ?? page;
   if (place === null || links.some((url) => url.href !== place.href)) {
     return null;
   }
   if (kind !== "open_url") {
-    // Without a name, every icon button of the page would match. A link to another site would
-    // make the rule work from any page that copies the link.
-    if (element === null || element.name.trim() === "" || page?.origin !== place.origin) {
+    // The user must have seen what the rule covers: one element, with a readable name. A link to
+    // another site would make the rule work from any page that copies the link.
+    if (element === null || !element.unique || element.name.trim() === "" || isDisguised(element.name) || page?.origin !== place.origin) {
       return null;
     }
   }

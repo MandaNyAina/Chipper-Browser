@@ -14,6 +14,8 @@ export interface ElementFacts {
   /** A password or card field: never read, never filled. */
   readonly secret: boolean;
   readonly expandable: boolean;
+  /** No other element of the page has this role and name. */
+  readonly unique: boolean;
 }
 
 export interface Amount {

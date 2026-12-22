@@ -19,10 +19,13 @@ const ITEM_COUNT = /\b\d+ (?:items?|articles?|products?|produits?)\b/giu;
 /** The only words a total's line may hold. "savings", "month" or "today" change its meaning. */
 const TOTAL_WORDS: ReadonlySet<string> = new Set(
   (
-    "total grand order cart amount price to pay due payable the your of incl including included inclusive tax taxes vat " +
+    "total grand order cart amount balance price to pay due payable the your of incl including included inclusive tax taxes vat " +
     "montant prix a payer commande panier de la le du votre ttc tva inclus incluse incluses compris comprise comprises"
   ).split(" "),
 );
+
+/** Other names of the total: they must show the same amount. */
+const COMPETING = /(?:^| )(?:(?:amount|balance) due|a payer|montant du)(?: |$)/u;
 
 function currencyOf(before: string | undefined, after: string | undefined): string | null {
   const [first, second] = [before, after].map((mark) => (mark === undefined ? null : (SYMBOLS[mark] ?? mark)));
@@ -73,20 +76,28 @@ export function extractTotal(pageText: string): Amount | null {
     .map((line) => line.replace(/\s+/gu, " ").trim())
     .filter((line) => line !== "");
   let found: Amount | null = null;
+  let named = false;
   for (const [index, raw] of lines.entries()) {
     const line = raw.replace(SUBTOTAL, " ");
-    if (!plainWords(line).includes("total")) {
+    const words = plainWords(line);
+    const saysTotal = words.includes("total");
+    if (!saysTotal && !COMPETING.test(words.join(" "))) {
       continue;
     }
     let { amounts, rest } = takeMoney(line);
-    if (amounts.length === 0) {
+    let after = lines[index + 1] ?? "";
+    const below = amounts.length === 0;
+    if (below) {
       // A page often puts the amount on the line below its label.
-      ({ amounts, rest } = takeMoney(`${line} ${lines[index + 1] ?? ""}`));
+      ({ amounts, rest } = takeMoney(`${line} ${after}`));
+      after = lines[index + 2] ?? "";
     }
     if (amounts.length === 0 && !/\p{N}/u.test(rest)) {
       continue; // A heading or a sentence: it shows no amount at all.
     }
-    if (amounts.length === 0 || !isPlainTotal(rest)) {
+    // A crossed-out price, cents or a supplement may follow on their own line.
+    const continues = /[\p{N}\p{Sc}]/u.test(after) && (below || !/\p{L}/u.test(after));
+    if (amounts.length === 0 || continues || !isPlainTotal(rest)) {
       return null;
     }
     for (const amount of amounts) {
@@ -95,6 +106,7 @@ export function extractTotal(pageText: string): Amount | null {
       }
       found = amount;
     }
+    named ||= saysTotal;
   }
-  return found;
+  return named ? found : null;
 }
