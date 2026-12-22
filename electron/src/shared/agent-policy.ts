@@ -30,10 +30,15 @@ const WRITE = wordPattern(
     "close (?:(?:my|your|this|the) )?account|refund|book|subscribe|share|reply|replie|" +
     "envoye[rz]|envoie|envoi|publie[rz]?|supprime[rz]?|retire[rz]?|confirme[rz]?|enregistre[rz]?|valide[rz]?|" +
     "desabonne[rz]?|resilie[rz]?|deconnexion|deconnecte[rz]?|annule[rz]?|efface[rz]?|transfere[rz]?|accepte[rz]?|" +
-    "reserve[rz]?|partage[rz]?|repond|repondre|repondez",
+    "reserve[rz]?|partage[rz]?|rembourse[rz]?|remboursement|abonne[rz]?|repond|repondre|repondez",
 );
 /** Lists an account is browsed by ("Orders", `/orders/1`), not actions, on the user's own accounts. */
 const ACCOUNT_LISTS: ReadonlySet<string> = new Set(["orders", "commandes", "payments", "paiements", "posts"]);
+
+/** An account page that lists orders or shows one: not `/orders/new`, not `/payments`. */
+const ORDER_PAGE = /\/(?:orders|commandes)(?:\/\d+)?\/?$/u;
+const PAYMENT_HOST = /^(?:pay|payments?|checkout)\./u;
+const CART = wordPattern("cart|basket|panier");
 
 const SORT_KEY = /^(?:order|sort)(?: ?by)?$/u;
 const SORT_VALUES: ReadonlySet<string> = new Set(
@@ -48,20 +53,21 @@ const FILTER = wordPattern(
   "filters?|sort|dates?|periods?|next|previous|page \\d+|filtre[rs]?|trier|periodes?|suivante?|precedente?",
 );
 /**
- * ...and no word but these: "Launch next campaign" is not pagination. "clear" is left out on
- * purpose: "Clear orders from previous month" erases.
+ * ...and no word but these: "Launch next campaign" is not pagination. "clear" and the things a
+ * list holds are left out on purpose: "Clear orders from previous month" erases, and "Apply
+ * payments by date" pays.
  */
 const FILTER_WORDS: ReadonlySet<string> = new Set(
   (
     "filter filters sort date dates period periods next previous page filtre filtrer filtres trier periode periodes suivant " +
     "suivante precedent precedente apply choose select show by the all a of and to from range start end last days " +
-    "day week month year results products orders customers appliquer choisir afficher par le la les l " +
-    "tous toutes un une de des du et au plage debut fin derniers jours jour semaine mois annee resultats produits commandes clients " +
-    "order payment payments commande paiement paiements"
+    "day week month year appliquer choisir afficher par le la les l " +
+    "tous toutes un une de des du et au plage debut fin derniers jours jour semaine mois annee"
   ).split(" "),
 );
-/** With one of these, "order" and "payment" in a filter's label are what the list is sorted by. */
-const SORT_WORDS = wordPattern("sort|dates?|periods?|trier|periodes?");
+/** The only labels where "order" and "payment" are what a list is sorted by. Whole labels. */
+const SORT_LABEL =
+  /^(?:sort order|(?:sort|order) by (?:(?:order |payment )?date|period|title|name|price|amount|total|status|number)|(?:order|payment) date|date de (?:paiement|commande)|trier par (?:commande|date de (?:paiement|commande)))$/u;
 /** In a form these send the step just filled in: a checkout's "Next". */
 const STEP_WORDS = wordPattern("next|previous|suivante?|precedente?");
 
@@ -226,14 +232,9 @@ function names(pattern: RegExp, text: string, onAccount: boolean): boolean {
   return readings(text).some((words) => pattern.test(words.filter((word) => !(onAccount && ACCOUNT_LISTS.has(word))).join(" ")));
 }
 
-/** "Order by date" on a listed account. */
-function isSortLabel(name: string): boolean {
-  const words = plainWords(name);
-  return SORT_WORDS.test(words.join(" ")) && hasOnlyFilterWords(words);
-}
-
-function hasOnlyFilterWords(words: readonly string[]): boolean {
-  return words.every((word) => FILTER_WORDS.has(word) || /^\d+$/u.test(word));
+/** "Order by date" on a listed account. On a submit button the same words may place an order. */
+function isSortLabel(element: ElementFacts | null, page: URL | null, facts: ActionFacts): boolean {
+  return element !== null && !isSubmitter(element) && isAccountPage(page, facts) && SORT_LABEL.test(plainWords(element.name).join(" "));
 }
 
 /** Purchase or write, when the label or the address names one. */
@@ -250,7 +251,7 @@ function namedAction(facts: ActionFacts, { page, links }: Destination): "purchas
       }
     }
   }
-  const purchaseTexts = onAccount && isSortLabel(label) ? addresses : [label, ...addresses];
+  const purchaseTexts = isSortLabel(facts.element, page, facts) ? addresses : [label, ...addresses];
   if (purchaseTexts.some((text) => names(PURCHASE, text, onAccount))) {
     return "purchase";
   }
@@ -283,12 +284,15 @@ function isSubmitter(element: ElementFacts): boolean {
 }
 
 function isAccountFilter(element: ElementFacts, facts: ActionFacts, { page }: Destination): boolean {
+  if (isSortLabel(element, page, facts)) {
+    return true;
+  }
   const words = plainWords(element.name);
   const label = words.join(" ");
   if (isSubmitter(element) && STEP_WORDS.test(label)) {
     return false;
   }
-  return isAccountPage(page, facts) && FILTER.test(label) && hasOnlyFilterWords(words);
+  return isAccountPage(page, facts) && FILTER.test(label) && words.every((word) => FILTER_WORDS.has(word) || /^\d+$/u.test(word));
 }
 
 /** Whether a movement key only moves: in a list or a slider, an arrow changes the value. */
@@ -379,6 +383,26 @@ export function decide(facts: ActionFacts): Decision {
 
 type RuleTarget = Pick<ApprovalRule, "kind" | "reason" | "origin" | "path" | "role" | "name">;
 
+/** Whether an address is where people pay: a rule without a maximum must not work there. */
+function isPaymentAddress(url: URL, facts: ActionFacts): boolean {
+  const place = new URL(url);
+  if (isAccountPage(url, facts)) {
+    place.pathname = place.pathname.replace(ORDER_PAGE, "");
+  }
+  return PAYMENT_HOST.test(url.hostname) || [PURCHASE, CART].some((pattern) => names(pattern, addressText(place), false));
+}
+
+/** Whether an action other than a named purchase may still pay: "Continue" on a checkout. */
+function mayPay(facts: ActionFacts, { page, links }: Destination): boolean {
+  const label = facts.element?.name ?? "";
+  return (
+    facts.total !== null ||
+    names(PURCHASE, label, false) ||
+    readings(label).some((words) => words.some((word) => ACCOUNT_LISTS.has(word))) ||
+    [page, ...links].some((url) => url !== null && isPaymentAddress(url, facts))
+  );
+}
+
 /** What a rule for this action is about, or `null` when no rule may cover it. */
 function ruleTarget(facts: ActionFacts, reason: AskReason): RuleTarget | null {
   const decision = decide(facts);
@@ -392,9 +416,8 @@ function ruleTarget(facts: ActionFacts, reason: AskReason): RuleTarget | null {
     return null; // A rule does not say which value or which key it is about.
   }
   const { page, links, follows } = destination;
-  if (reason !== "purchase" && (facts.total !== null || (page !== null && names(PURCHASE, addressText(page), isAccountPage(page, facts))))) {
-    // "Continue" on a checkout may well pay, and this rule would have no maximum.
-    return null;
+  if (reason !== "purchase" && mayPay(facts, destination)) {
+    return null; // This rule would have no maximum.
   }
   if (links.length > 0 && !follows) {
     return null; // The rule could not say where the control's href leads.

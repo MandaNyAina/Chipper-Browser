@@ -233,13 +233,25 @@ describe("decide: the truth table", () => {
     expect(verdict(out)).toBe("ask leaves-account");
   });
 
-  it.each(["Order by date", "Payment date", "Sort order", "Date de paiement", "Trier par commande"])(
+  it.each(["Order by date", "Sort by order date", "Payment date", "Sort order", "Date de paiement", "Trier par commande", "Trier par date de commande"])(
     "%s is a filter on a listed account and a purchase elsewhere",
     (name) => {
       expect(verdict(button(name, onShop))).toBe("allow");
       expect(verdict(button(name))).toBe("ask purchase");
+      expect(verdict(button(name, onShop, SUBMIT))).toBe("ask purchase");
+      expect(verdict(press("Enter", { name, ...SUBMIT }, onShop))).toBe("ask purchase");
     },
   );
+
+  it.each([
+    "Apply payments by date", "Apply payment by date", "Order products by date", "Order all products by date", "Apply order date",
+    "Apply orders by date", "Apply products from date", "Commande par date", "Appliquer les paiements par date", "Order by products",
+    "Order dates and customers", "Filter orders",
+  ])("%s is not a filter, even on a listed account", (name) => {
+    expect(verdict(button(name, onShop))).toMatch(/^ask/);
+    expect(verdict(button(name, onShop, SUBMIT))).toMatch(/^ask/);
+    expect(verdict(field({ kind: "select", ...onShop }, { name }))).toMatch(/^ask/);
+  });
 
   it.each(["Order", "Order next", "Order page 2", "Pay by date", "Order shoes by date", "Payment"])("%s stays a purchase on a listed account", (name) => {
     expect(verdict(button(name, onShop))).toBe("ask purchase");
@@ -266,7 +278,7 @@ describe("decide: the truth table", () => {
   it.each([
     "Cancel", "Transfer", "Accept", "Approve", "Close account", "Close my account", "Refund", "Refund by date", "Book", "Subscribe",
     "Share", "Reply", "Replies", "Annuler", "Effacer", "Transférer", "Accepter", "Réserver",
-    "Partager", "Répondre", "Next: transfer funds", "Refunds", "Posts", "deleteItem", "DELETEItem", "DELETEitem", "De\u3164lete",
+    "Partager", "Répondre", "Rembourser", "S'abonner", "Abonnez-vous", "Next: transfer funds", "Refunds", "Posts", "deleteItem", "DELETEItem", "DELETEitem", "De\u3164lete",
   ])("the label %j asks as a write", (name) => {
     expect(verdict(link(`${BLOG}/a`, {}, name))).toBe("ask write");
     if (name !== "Posts") {
@@ -404,6 +416,15 @@ describe("remembered rules", () => {
     ["an order page", button("Continue", { pageUrl: `${BLOG}/order/1` })],
     ["a French order page", button("Continuer", { pageUrl: `${BLOG}/#/commande` })],
     ["a French payment page", button("Continuer", { pageUrl: `${BLOG}/paiement` })],
+    ...["/payments/new", "/orders/new", "/draft_orders/new", "/orders/1/payments", "/payments", "/orders?step=payment", "/orders/1#checkout"].map(
+      (path): [string, ActionFacts] => [`the account page ${path}`, button("Continue", { pageUrl: SHOP + path })],
+    ),
+    ...["Send payments", "Capture payments", "Export orders", "Delete posts", "Exporter les commandes", "capturePayments"].map(
+      (name): [string, ActionFacts] => [`the account button ${name}`, button(name, { pageUrl: `${SHOP}/home` })],
+    ),
+    ...["https://pay.example.com/a", "https://checkout.example.com/a", "https://payment.example.com/", `${BLOG}/cart`, `${BLOG}/fr/cart/2`, `${BLOG}/panier`].map(
+      (pageUrl): [string, ActionFacts] => [pageUrl, button("Continue", { pageUrl })],
+    ),
     ["a drop-down", field({ kind: "select" }, { tag: "select", role: "combobox" })],
     ["one of several equal buttons", button("Save", {}, { unique: false })],
     ["a control whose href is not followed as a link", link(`${BLOG}/x`, { element: element({ tag: "a", href: `${BLOG}/x` }) })],
@@ -427,6 +448,15 @@ describe("remembered rules", () => {
     const orders = button("Export", { pageUrl: `${SHOP}/orders/1` });
     expect(allows(sorted, sorted)).toBe(true);
     expect(allows(orders, orders)).toBe(true);
+    const list = button("Export", { pageUrl: `${SHOP}/store/x/orders?order=title` });
+    expect(allows(list, list)).toBe(true);
+  });
+
+  it("a link's or an address's own target can also be a payment page", () => {
+    for (const f of [open(`${SHOP}/payments/1/confirm`, onShop), link(`${SHOP}/payments/1/confirm`, onShop)]) {
+      expect(ask(f)).toBe("write");
+      expect(ruleFor(f, "write", null)).toBeNull();
+    }
   });
 
   it("refuses a maximum that is not an amount", () => {

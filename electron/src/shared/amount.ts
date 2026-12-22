@@ -25,7 +25,15 @@ const TOTAL_WORDS: ReadonlySet<string> = new Set(
 );
 
 /** Other names of the total: they must show the same amount. */
-const COMPETING = /(?:^| )(?:(?:amount|balance) due|a payer|montant du)(?: |$)/u;
+const COMPETING =
+  /(?:^| )(?:(?:amount|balance|payment|now) due|amount payable|due today|to pay|you pay|a payer|(?:montant|solde) du)(?: |$)/u;
+/** A sum in any currency: a sign, cents, or a number next to a three-letter code. */
+const ANY_MONEY = /\p{Sc}|\d[.,]\d{2}(?!\d)|\d ?[A-Z]{3}\b|\b[A-Z]{3} ?\d/u;
+
+/** Whether the line under an amount may change it: a crossed-out price, cents, a supplement. */
+function changesAmount(after: string, below: boolean): boolean {
+  return /^[\p{N}\p{S}\p{Pd}]/u.test(after) || ANY_MONEY.test(after) || (below && /\p{N}/u.test(after));
+}
 
 function currencyOf(before: string | undefined, after: string | undefined): string | null {
   const [first, second] = [before, after].map((mark) => (mark === undefined ? null : (SYMBOLS[mark] ?? mark)));
@@ -81,7 +89,8 @@ export function extractTotal(pageText: string): Amount | null {
     const line = raw.replace(SUBTOTAL, " ");
     const words = plainWords(line);
     const saysTotal = words.includes("total");
-    if (!saysTotal && !COMPETING.test(words.join(" "))) {
+    const competes = COMPETING.test(words.join(" "));
+    if (!saysTotal && !competes) {
       continue;
     }
     let { amounts, rest } = takeMoney(line);
@@ -92,12 +101,10 @@ export function extractTotal(pageText: string): Amount | null {
       ({ amounts, rest } = takeMoney(`${line} ${after}`));
       after = lines[index + 2] ?? "";
     }
-    if (amounts.length === 0 && !/\p{N}/u.test(rest)) {
+    if (amounts.length === 0 && !competes && !/\p{N}/u.test(rest)) {
       continue; // A heading or a sentence: it shows no amount at all.
     }
-    // A crossed-out price, cents or a supplement may follow on their own line.
-    const continues = /[\p{N}\p{Sc}]/u.test(after) && (below || !/\p{L}/u.test(after));
-    if (amounts.length === 0 || continues || !isPlainTotal(rest)) {
+    if (amounts.length === 0 || changesAmount(after, below) || !isPlainTotal(rest)) {
       return null;
     }
     for (const amount of amounts) {

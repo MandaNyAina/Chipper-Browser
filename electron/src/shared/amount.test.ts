@@ -11,15 +11,15 @@ describe("extractTotal", () => {
     ["Total: $50.00 CAD", 50, "CAD"],
     ["Total: CA$50.00", 50, "CAD"],
     ["Total: EUR 1.249,00", 1249, "EUR"],
-    ["Total: $20\nTotal to pay: $20.00", 20, "USD"],
-    ["Total: $20\nAmount due: $20\nDelivery in 3 days", 20, "USD"],
+    ["Total: $20\nThank you\nTotal to pay: $20.00", 20, "USD"],
+    ["Total: $20\nDelivery in 3 days\nAmount due: $20", 20, "USD"],
     // Three digits after the only separator: thousands, the larger reading.
     ["Total: 1.249 €", 1249, "EUR"],
   ])("reads %j", (text, value, currency) => {
     expect(extractTotal(text)).toEqual({ value, currency });
   });
 
-  it.each([
+  it.each<readonly [string, string]>([
     ["no total", "Shoes 49,90 €"],
     ["an empty page", ""],
     ["only a subtotal", "Subtotal: $40\nSub-total: $40\nSous-total : 40 €"],
@@ -49,6 +49,14 @@ describe("extractTotal", () => {
     ["an amount to pay in French", "Total : 5 €\nReste à payer : 500 €"],
     ["an amount due in French", "Total : 5 €\nMontant dû : 500 €"],
     ["only an amount due", "Amount due: $5"],
+    ...["+ shipping", "- $5", "\u2212 5", "Shipping $20", "Shipping 20 EUR", "Fees 4.50", "Fees MXN 20", "Fees \u00a5500", "3 payments", "\u20bf 1", "Total to pay: $5"].map(
+      (next) => [`the next line ${JSON.stringify(next)}`, `Total: $5\n${next}`] as const,
+    ),
+    ["a supplement in words below", "Total\n$5\n+ shipping"],
+    ...["Amount payable", "Amount now due", "Payment due", "Due today", "To pay", "You pay", "Solde d\u00fb", "Amount due"].flatMap((label) => [
+      [`another ${label}`, `Total: $5\nThank you\n${label}: $500`] as const,
+      [`an unreadable ${label}`, `Total: $5\nThank you\n${label}\nsee below`] as const,
+    ]),
     ["a word holding total", "Totally free: $5"],
   ])("finds nothing with %s", (_name, text) => {
     expect(extractTotal(text)).toBeNull();
