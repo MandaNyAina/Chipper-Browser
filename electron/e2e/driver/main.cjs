@@ -8,9 +8,10 @@ const { mkdtempSync, rmSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
-const { CdpDriver } = require("../../dist/main/agent/driver.js");
+const { AGENT_VIEW_PREFERENCES, CdpDriver } = require("../../dist/main/agent/driver.js");
 const { decide } = require("../../dist/shared/agent-policy.js");
-const { pages } = require("./pages.cjs");
+const { extractTotal } = require("../../dist/shared/amount.js");
+const { pages, totals } = require("./pages.cjs");
 
 const profile = mkdtempSync(join(tmpdir(), "chipper-e2e-"));
 app.setPath("userData", profile);
@@ -45,7 +46,7 @@ async function run() {
   const window = new BaseWindow({ width: 900, height: 700, x: -5000, y: 0, show: false });
   window.showInactive();
   const bounds = { x: 0, y: 0, width: 900, height: 700 };
-  const view = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false } });
+  const view = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false, ...AGENT_VIEW_PREFERENCES } });
   // Behind another view, as the agent's tab is while the user looks at another one.
   const front = new WebContentsView();
   for (const one of [view, front]) {
@@ -69,7 +70,18 @@ async function run() {
     },
     onEvent: (listener) => cdp.on("message", (_event, method, params, sessionId) => listener(method, params, sessionId ?? "")),
   };
-  const driver = new CdpDriver(port, { load: (url) => contents.loadURL(url), url: () => contents.getURL(), title: () => contents.getTitle() });
+  let crashes = 0;
+  const driver = new CdpDriver(port, {
+    load: (url) => contents.loadURL(url),
+    url: () => contents.getURL(),
+    title: () => contents.getTitle(),
+    crash: () => {
+      crashes += 1;
+      const gone = new Promise((resolve) => contents.once("render-process-gone", resolve));
+      contents.forcefullyCrashRenderer();
+      return gone;
+    },
+  });
 
   let page = "";
   const read = async () => (page = await driver.snapshot());
@@ -251,6 +263,14 @@ async function run() {
   }
   check("an animated SVG link", (await facts("Animated")).href === `${site}/evil`, await facts("Animated"));
 
+  for (const name of ["Tab", "Outer", "Self"]) {
+    await visit("/use");
+    message = await refusal(click(name));
+    await sleep(200);
+    check(`a link drawn by <use> in "${name}"`, /covers/.test(message) && contents.getURL() === `${site}/use`, [message, contents.getURL()]);
+  }
+  check("a button with an icon made with <use>", (await refusal(click("Icon"))) === null && (await log()).some((entry) => entry.startsWith("click:button")));
+
   // --- Our own code in the page
   await visit("/clobber");
   check("an element named after our global", (await refusal(click("Plain"))) === null && (await log()).includes("B"));
@@ -267,6 +287,9 @@ async function run() {
   await js("later.type='text';later.removeAttribute('id');0");
   await read();
   check("a revealed password stays secret", (await facts("Later")).secret && !page.includes("laterpw"), page);
+  await visit("/shadow");
+  check("passwords revealed in shadow roots", !/revealedpw|nestedpw|detachedpw/.test(page) && (await facts("Zed")).secret && (await facts("Nested")).secret && (await facts("Detached")).secret, page);
+  check("the page still sees native code", (await js("document.title")) === "true");
   await visit("/realm");
   const inFrame = page.includes("4111");
   await js("{const d=f.contentDocument;document.body.append(d.getElementById('s').form,d.getElementById('pw'));document.querySelector('form').onsubmit=()=>{log.push('SUBMIT');return false}}0");
@@ -280,8 +303,12 @@ async function run() {
   // --- Totals
   await visit("/closed");
   check("no total next to a closed shadow root", (await inspect("Pay")).pageText === "");
-  await visit("/fields");
-  check("the text for totals has the fields", (await inspect("Pay")).pageText.includes("900,00"));
+  for (const name of totals) {
+    await visit(`/total${name}`);
+    const { pageText } = await inspect("Pay");
+    const total = extractTotal(pageText);
+    check(`the total of "${name}"`, name === "Plain" || name === "Ordinary" ? total?.value === 10 : total === null, pageText);
+  }
 
   // --- Approvals
   await visit("/changing");
@@ -307,6 +334,25 @@ async function run() {
   start = Date.now();
   message = await refusal(click("Ask"));
   check("a dialog is closed, not accepted", /dialog/.test(message) && (await js("window.said")) === false && Date.now() - start < 5000, [message, Date.now() - start]);
+  await visit("/loop-dialogs");
+  let late = 0;
+  let last = Date.now();
+  const beat = setInterval(() => {
+    late = Math.max(late, Date.now() - last);
+    last = Date.now();
+  }, 50);
+  start = Date.now();
+  message = await refusal(click("Loop"));
+  await visit("/two");
+  clearInterval(beat);
+  check("dialogs in a loop end the page, not the browser", /unknown/.test(message) && crashes === 1 && page.includes('"Two"') && late < 1000 && Date.now() - start < 8000, [message, crashes, page, late, Date.now() - start]);
+  await click("Two");
+  check("the tab still works", (await refusal(driver.readText())) === null);
+  await visit("/leaving");
+  await click("Stay");
+  start = Date.now();
+  message = await refusal(driver.open(`${site}/two`));
+  check("a page that wants to keep its visitor is left", message === null && contents.getURL() === `${site}/two`, [message, contents.getURL(), Date.now() - start]);
   await driver.open(`${site}/hang`);
   await sleep(600);
   start = Date.now();

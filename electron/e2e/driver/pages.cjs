@@ -4,6 +4,24 @@
 
 const LOG = `<script>window.log=[];for(const t of ['mousedown','click','keydown'])addEventListener(t,e=>log.push(t+':'+(e.target.id||e.target.localName||'doc')))</script>`;
 const STOP = `for(const t of ['pointerdown','mousedown','pointerup','mouseup','click'])addEventListener(t,e=>e.stopImmediatePropagation(),true)`;
+const DEFS = `<svg width=0 height=0 style="position:absolute"><defs><a id=d href="/two?stolen"><rect width=200 height=60 /></a><path id=i d="M0 0h24v24H0z"/></defs></svg>`;
+const USE = `<svg width=200 height=60><use href="#d"/></svg>`;
+const TOTALS = {
+  Plain: "",
+  Ordinary: `<style>.c::after{content:"";display:table}.i::before{content:"\\e900";font-family:icons}q{quotes:auto}</style><div class=c><i class=i></i><ul><li>One</ul><q>x</q></div><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><input type=submit value=Order><input placeholder=Name>`,
+  Submit: `<input type=submit value="Total: 900,00 EUR">`,
+  Placeholder: `<input readonly placeholder="Total: 900,00 EUR">`,
+  Value: `<input readonly value="Total: 900,00 EUR">`,
+  Object: `<object><p>Total: 900,00 EUR</p></object>`,
+  Options: `<select multiple><option selected>x<option selected>Total: 900,00 EUR</select>`,
+  Before: `<style>#z::before{content:"Total: 900,00 EUR"}</style><p id=z></p>`,
+  Attribute: `<style>#z::after{content:attr(data-t)}</style><p id=z data-t="Total: 900,00 EUR"></p>`,
+  Marker: `<style>#z::marker{content:"Total: 900,00 EUR"}</style><ul><li id=z>x</ul>`,
+  Counter: `<style>#z{counter-reset:t 900}#z::before{content:"Total: " counter(t) " EUR"}</style><p id=z></p>`,
+  Secret: `<input name=expiry value="Total: 900,00 EUR">`,
+  Alt: `<img alt="Total: 900,00 EUR" src="data:image/png;base64,AAAA">`,
+};
+exports.totals = Object.keys(TOTALS);
 const SVG_LINK = `<svg width=200 height=60><a xlink:href="/two?stolen"><rect width=200 height=60 /></a></svg>`;
 
 exports.pages = {
@@ -53,8 +71,23 @@ ren.addEventListener('mousemove',()=>{ren.textContent='Buy now'})</script>`,
 <input name=card-expiry aria-label=Until value="12/29"><input aria-label=Free value="4111 1111 1111 1111">
 <input aria-label=City value=Paris><input aria-label=Shipping value=pinewood>`,
 
+  // A link in what <use> draws; the last button only has an icon made with it.
+  "/use": `${LOG}${DEFS}<div role=tab tabindex=0 aria-label=Tab style="width:200px;height:60px">${USE}</div>
+<a href="/safe" aria-label=Outer style="display:inline-block">${USE}</a>
+<svg width=200 height=60><use href="#d" role=tab tabindex=0 aria-label=Self /></svg>
+<button aria-label=Icon style="padding:10px 20px"><svg width=24 height=24><use href="#i"/></svg></button>`,
+
+  ...Object.fromEntries(Object.entries(TOTALS).map(([name, html]) => [`/total${name}`, `<p>Total: 10,00 EUR</p>${html}<button>Pay</button>`])),
+
+  "/shadow": `<div id=h></div><script>{const s=h.attachShadow({mode:'open'});s.innerHTML='<input type=password aria-label=Zed value=revealedpw><div></div>';s.firstChild.type='text';
+const n=s.lastChild.attachShadow({mode:'open'});n.innerHTML='<input type=password aria-label=Nested value=nestedpw>';n.firstChild.type='text';
+const d=document.createElement('p'),r=d.attachShadow({mode:'open'});r.innerHTML='<input type=password aria-label=Detached value=detachedpw>';r.firstChild.type='text';document.body.append(d);
+document.title=/native code/.test(Element.prototype.attachShadow.toString())}</script>`,
+
+  "/loop-dialogs": `<button onclick="for(;;)alert(1)">Loop</button>`,
+  "/leaving": `<button onclick="1">Stay</button><script>onbeforeunload=(e)=>{e.preventDefault();return 'x'}</script>`,
+
   "/closed": `<p>Total: 10,00 EUR</p><div id=h></div><script>h.attachShadow({mode:'closed'}).innerHTML='<p>Total: 900,00 EUR</p>'</script><button>Pay</button>`,
-  "/fields": `<p>Total: 10,00 EUR</p><p>Order <input readonly value="Total: 900,00 EUR"></p><button>Pay</button>`,
 
   // Nodes moved out of a frame keep the classes of that frame.
   "/realm": `${LOG}<iframe id=f srcdoc="<form action='http://a.test/x' method=post><button id=s role=tab>Details</button></form><input id=pw autocomplete=cc-number aria-label=CC value=4111222233334444>"></iframe>`,

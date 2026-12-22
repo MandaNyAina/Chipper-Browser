@@ -188,6 +188,7 @@ describe("CdpDriver", () => {
   let port: FakePort;
   let driver: CdpDriver;
   const loaded: string[] = [];
+  let crashes = 0;
 
   function add(id: number, name: string, more: Partial<FakeElement> = {}, frame = port.main): FakeElement {
     const element: FakeElement = { role: "button", name, facts: BUTTON, box: [10, 20, 100, 40], ...more };
@@ -217,6 +218,10 @@ describe("CdpDriver", () => {
       },
       url: () => "https://main.example/",
       title: () => "Title",
+      crash: () => {
+        crashes++;
+        return Promise.resolve();
+      },
     });
   });
 
@@ -362,6 +367,24 @@ describe("CdpDriver", () => {
     };
     await expect(click("e1")).rejects.toThrow("dialog");
     expect(port.sent.find(({ method }) => method === "Page.handleJavaScriptDialog")?.params).toEqual({ accept: false });
+  });
+
+  it("ends a page that opens dialogs in a loop, once, and counts again on the next page", async () => {
+    await driver.snapshot();
+    crashes = 0;
+    const open = (count: number): void => {
+      for (let i = 0; i < count; i++) {
+        port.emit("Page.javascriptDialogOpening", { type: "alert" });
+      }
+    };
+    open(20);
+    expect(crashes).toBe(0);
+    open(50);
+    expect(crashes).toBe(1);
+    expect(port.sent.filter(({ method }) => method === "Page.handleJavaScriptDialog")).toHaveLength(20);
+    port.emit("Page.frameNavigated", { frame: { id: "main" } });
+    open(20);
+    expect(crashes).toBe(1);
   });
 
   it("runs one operation at a time", async () => {

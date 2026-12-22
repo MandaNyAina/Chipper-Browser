@@ -65,7 +65,19 @@ export interface Navigation {
   load(url: string): Promise<void>;
   url(): string;
   title(): string;
+  /**
+   * Ends the process of the page with `webContents.forcefullyCrashRenderer()`, and settles once
+   * `render-process-gone` was received.
+   */
+  crash(): Promise<void>;
 }
+
+/**
+ * What the agent's view needs on top of the usual `webPreferences`. Without it Electron shows each
+ * dialog itself, and a page that opens them in a loop freezes the whole browser. A `confirm()`
+ * is then answered "no".
+ */
+export const AGENT_VIEW_PREFERENCES = { disableDialogs: true } as const;
 
 export const MAX_SCREENSHOT_WIDTH = 1280;
 /** A message to the agent holds 4 MiB, picture included. */
@@ -77,6 +89,8 @@ const MIN_REDACTED_CHARS = 3;
 const BACK_TIMEOUT_MS = 10_000;
 const BACK_POLL_MS = 100;
 const MAX_BOXES = 5;
+/** How far from the edge of a box a click is tried when its middle is taken, as a part of its size. */
+const EDGE = 0.1;
 const READ_ATTEMPTS = 3;
 const READ_RETRY_MS = 300;
 
@@ -203,7 +217,7 @@ export class CdpDriver implements BrowserDriver {
     port: DebuggerPort,
     private readonly navigation: Navigation,
   ) {
-    this.tracker = new FrameTracker(port);
+    this.tracker = new FrameTracker(port, () => navigation.crash());
   }
 
   currentUrl(): string {
@@ -391,7 +405,8 @@ export class CdpDriver implements BrowserDriver {
 
   /** One operation at a time, each with its own time limit. */
   private exclusive<T>(operation: () => Promise<T>): Promise<T> {
-    const next = this.queue.then(() => {
+    const next = this.queue.then(async () => {
+      await this.tracker.ended;
       this.tracker.begin();
       return operation();
     });
@@ -846,7 +861,7 @@ export class CdpDriver implements BrowserDriver {
     throw new Error(COVERED);
   }
 
-  /** The centre of the visible part of each box of an element, in its session's viewport. */
+  /** Where to try a click, best first: the centre of each visible box of an element, then near its edges. */
   private async centresOf(frame: Frame, handle: Handle): Promise<readonly Point[]> {
     let quads: readonly (readonly number[])[];
     try {
@@ -868,7 +883,11 @@ export class CdpDriver implements BrowserDriver {
       const top = Math.max(0, Math.min(...ys));
       const bottom = Math.min(view.height, Math.max(...ys));
       if (right - left >= 1 && bottom - top >= 1) {
-        centres.push({ x: (left + right) / 2, y: (top + bottom) / 2 });
+        const middle = { x: (left + right) / 2, y: (top + bottom) / 2 };
+        centres.push(middle);
+        // Then beside what may be drawn in the middle, such as an icon made with <use>.
+        const [dx, dy] = [(right - left) * EDGE, (bottom - top) * EDGE];
+        centres.push({ ...middle, x: left + dx }, { ...middle, x: right - dx }, { ...middle, y: top + dy }, { ...middle, y: bottom - dy });
       }
     }
     return centres;

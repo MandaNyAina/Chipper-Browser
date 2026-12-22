@@ -13,6 +13,8 @@
  * `pageLibrary` is sent as text (`toString()`): it may use nothing from outside its own body.
  */
 
+import { randomUUID } from "node:crypto";
+
 /** What the DOM says about an element; its role and name come from the accessibility tree. */
 export interface DomFacts {
   readonly tag: string;
@@ -31,7 +33,7 @@ export type Preparation = { readonly insert: string } | { readonly done: true } 
 
 /* eslint-disable @typescript-eslint/explicit-module-boundary-types --
    the return type is the list of operations itself; the driver derives its types from it */
-export function pageLibrary() {
+export function pageLibrary(shadowEvent: string) {
   type Getter = (target: unknown) => unknown;
   const getter = (prototype: object, name: string): Getter => {
     // eslint-disable-next-line @typescript-eslint/unbound-method -- called with an explicit `this`
@@ -363,6 +365,11 @@ export function pageLibrary() {
       return false;
     }
     for (const node of around(hit)) {
+      // What <use> draws is a copy, in a tree of its own: a link in it is followed and never seen
+      // from here.
+      if (isElement(node) && namespaceOf(node) === SVG && nameOf(node) === "use") {
+        return false;
+      }
       if (node === target) {
         return true;
       }
@@ -429,6 +436,15 @@ export function pageLibrary() {
   let armed: Guard | null = null;
 
   const watch = (event: Event): void => {
+    if (event.isTrusted && (event.type === "pointerdown" || event.type === "keydown")) {
+      // Before the page can act on "show password", or on what is typed in one.
+      for (const part of event.composedPath()) {
+        const node = asNode(part);
+        if (isShadow(node)) {
+          watchTypes(node);
+        }
+      }
+    }
     const guard = armed;
     if (guard === null || !event.isTrusted || !guard.types.includes(event.type) || event.timeStamp > guard.until) {
       return;
@@ -457,12 +473,21 @@ export function pageLibrary() {
     }
   };
 
+  /**
+   * "Leave this page?" has nobody to answer it: with its dialogs off, the tab would stay on the
+   * page for ever. So the page is not asked.
+   */
+  const leave = (event: Event): void => {
+    event.stopImmediatePropagation();
+  };
+
   /** Listens from the start of the document, so that it comes before the listeners of the page. */
   const listen = (): void => {
     for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "auxclick", "beforeinput", "keydown", "keypress"]) {
       // Again when a guard is armed: `document.open()` removes it. Twice the same is once.
       EventTarget.prototype.addEventListener.call(globalThis, type, watch, { capture: true, passive: false });
     }
+    EventTarget.prototype.addEventListener.call(globalThis, "beforeunload", leave, true);
   };
 
   // A password the page shows as text before the first snapshot.
@@ -473,8 +498,49 @@ export function pageLibrary() {
       }
     }
   });
+  const watched = new WeakSet<Node>();
+  const watchTypes = (root: Document | ShadowRoot): void => {
+    if (watched.has(root)) {
+      return;
+    }
+    watched.add(root);
+    revealed.observe(root, { subtree: true, attributes: true, attributeFilter: ["type"], attributeOldValue: true });
+    const prototype = isShadow(root) ? DocumentFragment.prototype : Document.prototype;
+    for (const field of Array.from(prototype.querySelectorAll.call(root, "input[type=password i]"))) {
+      known.add(field);
+    }
+  };
+
+  /** A page attached a shadow root (see `shadowHook`): to `host`, or to something inside it. */
+  const onShadow = (host: Element): void => {
+    const root = shadowOf(host);
+    if (root === null || !watched.has(root)) {
+      if (root !== null) {
+        watchTypes(root);
+      }
+      return;
+    }
+    for (const inner of Array.from(DocumentFragment.prototype.querySelectorAll.call(root, "*"))) {
+      const nested = shadowOf(inner);
+      if (nested !== null) {
+        if (watched.has(nested)) {
+          onShadow(inner);
+        } else {
+          watchTypes(nested);
+        }
+      }
+    }
+  };
   listen();
-  revealed.observe(document, { subtree: true, attributes: true, attributeFilter: ["type"], attributeOldValue: true });
+  watchTypes(document);
+  EventTarget.prototype.addEventListener.call(globalThis, shadowEvent, (event) => {
+    const host = (event as MouseEvent).relatedTarget;
+    const node = asNode(host);
+    event.stopImmediatePropagation();
+    if (isElement(node)) {
+      onShadow(node);
+    }
+  }, true);
 
   const notify = (element: Element): void => {
     element.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
@@ -572,13 +638,73 @@ export function pageLibrary() {
     },
 
     /**
-     * The visible text of the document, open shadow roots included. `withFields` adds what the
-     * fields hold, but for the secret ones.
+     * The visible text of the document, open shadow roots and generated content included.
+     * `withFields` adds what the fields show. `complete` is false when text was cut, or is shown
+     * and cannot be told: a counter, or a secret that is not just a number.
      */
     text(limit: number, withFields: boolean): { readonly text: string; readonly complete: boolean } {
-      const SKIPPED = ["script", "style", "noscript", "template", "head", "input", "textarea", "select", "datalist", "iframe", "object", "embed"];
+      const SKIPPED = ["script", "style", "noscript", "template", "head", "input", "textarea", "select", "datalist", "iframe"];
       const out: string[] = [];
       let size = 0;
+      let complete = true;
+
+      /** The text of a CSS `content`, strings and attributes; pictures say nothing. */
+      const contentOf = (element: Element, content: string): string => {
+        if (content === "none" || content === "normal" || content === "") {
+          return "";
+        }
+        let text = "";
+        // Strings, functions with their (nested once) arguments, words.
+        for (const [part] of content.matchAll(/"(?:[^"\\]|\\[^])*"|[\w-]+\((?:"(?:[^"\\]|\\[^])*"|[^()"]|\([^()]*\))*\)|[^\s"]+/gu)) {
+          const named = /^attr\(\s*([\w-]+)\s*\)$/u.exec(part)?.[1];
+          if (part.startsWith('"')) {
+            text += part.slice(1, -1).replace(/\\([^])/gu, "$1");
+          } else if (named !== undefined) {
+            text += attribute(element, named) ?? "";
+          } else if (part === "/") {
+            break; // What follows is only read aloud.
+          } else if (!/^(?:url|image-set|[\w-]*gradient|cross-fade)\(|^(?:none|normal|(?:no-)?(?:open|close)-quote)$/u.test(part)) {
+            complete = false;
+          }
+        }
+        return text.replace(/\p{Co}/gu, ""); // The glyphs of icon fonts.
+      };
+
+      const generated = (element: Element, pseudo: string): string => {
+        const style = getComputedStyle(element, pseudo);
+        if (style.content === "none" || style.content === "normal" || style.display === "none" || style.visibility !== "visible") {
+          return "";
+        }
+        const text = contentOf(element, style.content);
+        return text === "" || style.display.startsWith("inline") ? text : `\n${text}\n`;
+      };
+
+      const shownBy = (field: Native): string => {
+        if (isSelect(field)) {
+          // A list shows all its options, a menu the chosen one.
+          const all = field.multiple || field.size > 1;
+          const options = Array.from(field.options).filter((option) => all || option.selected);
+          return options.map((option) => option.label).join("\n");
+        }
+        const type = typeOf(field) ?? "";
+        if (["hidden", "checkbox", "radio", "range", "color", "file"].includes(type)) {
+          return "";
+        }
+        if (type === "image") {
+          return attribute(field, "alt") ?? "";
+        }
+        const { value } = field;
+        if (value === "") {
+          return attribute(field, "placeholder") ?? "";
+        }
+        if (isSecret(field)) {
+          // A card number or a code is no total. Anything else might be one, unless it shows as dots.
+          complete &&= type === "password" || /^[\d\s/-]*$/u.test(value);
+          return "•••";
+        }
+        return value;
+      };
+
       const root = rootElement(document);
       const stack: (Node | string)[] = root === null ? [] : [root];
       for (let item = stack.pop(); item !== undefined; item = stack.pop()) {
@@ -600,42 +726,50 @@ export function pageLibrary() {
           }
           continue;
         }
-        let children: Node[];
-        let ends = "";
-        if (isElement(item)) {
-          const name = nameOf(item);
-          const display = getComputedStyle(item).display;
-          if (withFields && display !== "none" && isNative(item) && !isButton(item)) {
-            if (!VALUELESS.includes(typeOf(item) ?? "") && !isSecret(item)) {
-              stack.push(` ${isSelect(item) ? (item.selectedOptions[0]?.label ?? "") : item.value} `);
-            }
-            continue;
-          }
-          if (display === "none" || SKIPPED.includes(name)) {
-            continue;
-          }
-          if (name === "br") {
-            out.push("\n");
-            continue;
-          }
-          if (display === "table-cell") {
-            stack.push("\t");
-          } else if (name === "text" || !/^(?:inline|contents|ruby)/u.test(display)) {
-            ends = "\n";
-          }
-          const slotted = isHtml(item) && name === "slot" ? (item as HTMLSlotElement).assignedNodes() : [];
-          children = slotted.length > 0 ? slotted : Array.from(childNodesOf(shadowOf(item) ?? item));
-        } else {
-          children = [];
+        if (!isElement(item)) {
+          continue;
         }
-        stack.push(ends);
+        const name = nameOf(item);
+        const style = getComputedStyle(item);
+        const { display } = style;
+        if (display === "none") {
+          continue;
+        }
+        if (withFields && isNative(item) && !isButton(item)) {
+          if (style.visibility === "visible") {
+            stack.push(` ${shownBy(item)} `);
+          }
+          continue;
+        }
+        if (SKIPPED.includes(name)) {
+          continue;
+        }
+        if (name === "br") {
+          out.push("\n");
+          continue;
+        }
+        if (name === "img") {
+          // The text shown in place of a picture that did not load.
+          stack.push(isHtml(item) && (item as HTMLImageElement).naturalWidth === 0 ? ` ${attribute(item, "alt") ?? ""} ` : "");
+          continue;
+        }
+        let ends = "";
+        if (display === "table-cell") {
+          stack.push("\t");
+        } else if (name === "text" || !/^(?:inline|contents|ruby)/u.test(display)) {
+          ends = "\n";
+        }
+        const slotted = isHtml(item) && name === "slot" ? (item as HTMLSlotElement).assignedNodes() : [];
+        const children = slotted.length > 0 ? slotted : Array.from(childNodesOf(shadowOf(item) ?? item));
+        const marker = style.listStyleType.startsWith('"') ? contentOf(item, style.listStyleType) : "";
+        stack.push(ends, generated(item, "::after"));
         for (const child of children.reverse()) {
           stack.push(child);
         }
-        stack.push(ends);
+        stack.push(generated(item, "::before"), display === "list-item" ? marker + generated(item, "::marker") : "", ends);
       }
       const text = out.join("").replace(/[^\S\n]*\n[^\S\n]*/gu, "\n").replace(/\n{3,}/gu, "\n\n").trim();
-      return { text, complete: true };
+      return { text, complete };
     },
 
     /** Focuses a field and selects what it holds, ready to be replaced. */
@@ -757,11 +891,41 @@ export function pageLibrary() {
 /** The operations the driver may run in a page. */
 export type PageOperations = ReturnType<typeof pageLibrary>;
 
+/** A name no page can guess: the hook below tells our world of each new shadow root with it. */
+const SHADOW_EVENT = `shadow-${randomUUID()}`;
+
+/**
+ * Runs in the page's own world. Mutations inside a shadow root are only seen by who observes that
+ * root, and a page can show a password as text in the same script that makes the root, so we must
+ * know of the root at once. A page can undo this, but it is there against accidents: a page that
+ * wants to show a password can write it anywhere.
+ */
+function shadowHook(name: string): void {
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- called with an explicit `this`
+  const { dispatchEvent } = EventTarget.prototype;
+  const { apply } = Reflect;
+  const Carrier = MouseEvent;
+  const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, "attachShadow");
+  const native = descriptor?.value as (init: ShadowRootInit) => ShadowRoot;
+  // A proxy still reads as native code, for pages that check.
+  const attachShadow = new Proxy(native, {
+    apply(target, host: Element, args: [ShadowRootInit]) {
+      const root = apply(target, host, args);
+      apply(dispatchEvent, window, [new Carrier(name, { relatedTarget: host })]);
+      return root;
+    },
+  });
+  Object.defineProperty(Element.prototype, "attachShadow", { ...descriptor, value: attachShadow });
+}
+
+/** Runs before the scripts of the page, in the page's world. */
+export const SHADOW_HOOK_SOURCE = `(${shadowHook.toString()})("${SHADOW_EVENT}");`;
+
 /**
  * The library, made once per document and kept under a symbol: a page can name an element after
  * any string, and `window.thatName` would then be the element.
  */
-const LIBRARY = `(globalThis[Symbol.for("chipper-agent")]??=(${pageLibrary.toString()})())`;
+const LIBRARY = `(globalThis[Symbol.for("chipper-agent")]??=(${pageLibrary.toString()})("${SHADOW_EVENT}"))`;
 
 /** Runs at the start of every document, before the scripts of the page. */
 export const STARTUP_SOURCE = `${LIBRARY};`;

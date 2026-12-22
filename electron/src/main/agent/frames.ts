@@ -7,7 +7,7 @@
  * with it, and no element is used without checking that it belongs to that document.
  */
 
-import { operationSource, type PageOperations, STARTUP_SOURCE } from "./page-library";
+import { operationSource, type PageOperations, SHADOW_HOOK_SOURCE, STARTUP_SOURCE } from "./page-library";
 
 /** The DevTools protocol of one tab, as Electron's `webContents.debugger` gives it. */
 export interface DebuggerPort {
@@ -55,6 +55,8 @@ const FRAME_ANSWER_MS = 3000;
 const CLEANUP_MS = 2000;
 /** More frames than this, and the page is not read whole. */
 const MAX_FRAMES = 200;
+/** A page that opens more dialogs than this holds the browser, not the user's attention. */
+const MAX_DIALOGS = 20;
 const MAX_ATTACH_ROUNDS = 5;
 const GROUP = "chipper-agent";
 
@@ -78,14 +80,28 @@ export class FrameTracker {
   /** Sessions that let a command time out during this operation. */
   private readonly hung = new Set<string>();
   private started: Promise<void> | null = null;
+  /** Ends the waits for the page, when its process is gone. */
+  private readonly waits = new Set<() => void>();
   private deadline = 0;
+  private crashed: Promise<void> = Promise.resolve();
   private changes = 0;
   private closedDialogs = 0;
+  /** Dialogs since the page of the tab changed. */
+  private pageDialogs = 0;
 
-  constructor(private readonly port: DebuggerPort) {
+  constructor(
+    private readonly port: DebuggerPort,
+    /** Ends the process of the page. */
+    private readonly crash: () => Promise<void>,
+  ) {
     port.onEvent((method, params, sessionId) => {
       this.onEvent(method, params, sessionId);
     });
+  }
+
+  /** Settles when a page that had to be ended is gone: one loaded before would go with it. */
+  get ended(): Promise<void> {
+    return this.crashed;
   }
 
   /** Starts the clock of an operation. */
@@ -124,12 +140,15 @@ export class FrameTracker {
       throw new PageTimeoutError();
     }
     let timer: NodeJS.Timeout | undefined;
+    let giveUp = (): void => undefined;
     const timeout = new Promise<never>((_resolve, reject) => {
+      giveUp = () => {
+        this.hung.add(sessionId);
+        reject(new PageTimeoutError());
+      };
+      this.waits.add(giveUp);
       timer = setTimeout(
-        () => {
-          this.hung.add(sessionId);
-          reject(new PageTimeoutError());
-        },
+        giveUp,
         sessionId === "" ? left : Math.min(left, FRAME_ANSWER_MS),
       );
     });
@@ -137,6 +156,7 @@ export class FrameTracker {
       return await Promise.race([work(), timeout]);
     } finally {
       clearTimeout(timer);
+      this.waits.delete(giveUp);
     }
   }
 
@@ -148,6 +168,13 @@ export class FrameTracker {
       started.catch(() => {
         this.abandon(started); // Tried again, and reported, by `frames`.
       });
+    }
+  }
+
+  private stopWaiting(): void {
+    this.hung.add("");
+    for (const giveUp of [...this.waits]) {
+      giveUp();
     }
   }
 
@@ -313,6 +340,7 @@ export class FrameTracker {
     const commands = [
       this.post("Page.enable", {}, sessionId),
       this.post("Page.addScriptToEvaluateOnNewDocument", { source: STARTUP_SOURCE, worldName: GROUP, runImmediately: true }, sessionId),
+      this.post("Page.addScriptToEvaluateOnNewDocument", { source: SHADOW_HOOK_SOURCE }, sessionId),
       this.post(
         "Target.setAutoAttach",
         // No type filter: a worker it leaves out would still wait, for ever.
@@ -350,13 +378,31 @@ export class FrameTracker {
 
   private onEvent(method: string, params: unknown, sessionId: string): void {
     switch (method) {
-      case "Page.frameAttached":
       case "Page.frameNavigated":
         this.changes++;
+        if (sessionId === "" && (params as { frame: { parentId?: string } }).frame.parentId === undefined) {
+          this.pageDialogs = 0;
+        }
+        break;
+      case "Page.frameAttached":
+        this.changes++;
+        break;
+      case "Inspector.targetCrashed":
+        if (sessionId === "") {
+          this.stopWaiting();
+        }
         break;
       case "Page.javascriptDialogOpening":
         // A dialog stops the page, and "yes" is the user's to say.
         this.closedDialogs++;
+        this.pageDialogs++;
+        if (this.pageDialogs > MAX_DIALOGS) {
+          if (this.pageDialogs === MAX_DIALOGS + 1) {
+            this.crashed = this.crash().catch(() => undefined);
+            this.stopWaiting();
+          }
+          break;
+        }
         void this.post("Page.handleJavaScriptDialog", { accept: false }, sessionId).catch(() => undefined);
         break;
       case "Target.attachedToTarget": {
