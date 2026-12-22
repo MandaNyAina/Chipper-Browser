@@ -1,0 +1,93 @@
+/* chipper://suggest: the list under the address bar, drawn in an overlay view.
+   Tokens: tokens.css. Row height (48) and padding (6) are the numbers of suggest_list.rs. */
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  /* The view is rectangular; the rounded card inside sits on a transparent ground. */
+  background: transparent;
+  overflow: hidden;
+  color: var(--p-ink);
+  font: var(--w-regular) var(--t-ui) / 1.3 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.list {
+  box-sizing: border-box;
+  height: 100%;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  border-radius: var(--r-md);
+  background: var(--chrome-bar);
+  box-shadow:
+    inset 0 0 0 1px var(--p-line),
+    var(--shadow-soft);
+  opacity: 0;
+  transform: translateY(-4px);
+  transition:
+    opacity var(--m-in) var(--ease),
+    transform var(--m-in) var(--ease);
+}
+
+.list.in {
+  opacity: 1;
+  transform: none;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  height: 48px;
+  padding: 0 var(--s-3);
+  border-radius: var(--r-sm);
+  cursor: default;
+}
+
+.row:hover {
+  background: var(--p-hover);
+}
+
+.row[aria-selected="true"] {
+  background: color-mix(in srgb, var(--p-accent) 16%, transparent);
+  box-shadow: inset 2px 0 0 var(--p-accent);
+}
+
+.row .icon {
+  width: 18px;
+  height: 18px;
+  color: var(--p-muted);
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+}
+
+.title,
+.url {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.title {
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+.url {
+  color: var(--p-muted);
+  font-size: var(--t-small);
+  line-height: 1.35;
+}
+
+/* The part of the text the user typed. */
+.hit {
+  font-weight: var(--w-semibold);
+}

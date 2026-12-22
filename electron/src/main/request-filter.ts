@@ -1,0 +1,51 @@
+/**
+ * Decides, for every network request of every page, whether it is blocked: first the user's
+ * blocklist, then the ad engine. Anything that is not a web request (`chipper:`, `data:`,
+ * `blob:`...) is never blocked here.
+ *
+ * Ported from `chipper-core::decision` and `chipper-app::handlers::request`. A request that
+ * does not parse is let through to Chromium, which rejects it itself.
+ */
+
+import type { OnBeforeRequestListenerDetails, Session } from "electron";
+import type { AdEngine } from "./ad-engine";
+import type { BlocklistStore } from "./stores/blocklist-store";
+
+const WEB_PROTOCOLS: ReadonlySet<string> = new Set(["http:", "https:", "ws:", "wss:"]);
+
+/** Called when a main-frame navigation was cancelled by the filter. */
+export type BlockedNavigationListener = (webContentsId: number, url: string) => void;
+
+/** Installs the request filter on a session. */
+export class RequestFilter {
+  constructor(
+    private readonly blocklist: BlocklistStore,
+    private readonly ads: AdEngine,
+    private readonly onBlockedNavigation: BlockedNavigationListener,
+  ) {}
+
+  /** Starts filtering `session`. Chromium allows one such listener per session. */
+  attach(session: Session): void {
+    session.webRequest.onBeforeRequest((details, respond) => {
+      const cancel = this.shouldCancel(details);
+      if (cancel && details.resourceType === "mainFrame" && details.webContents !== undefined) {
+        this.onBlockedNavigation(details.webContents.id, details.url);
+      }
+      respond({ cancel });
+    });
+  }
+
+  /** Whether the request must be cancelled. */
+  shouldCancel(details: OnBeforeRequestListenerDetails): boolean {
+    let url: URL;
+    try {
+      url = new URL(details.url);
+    } catch {
+      return false;
+    }
+    if (!WEB_PROTOCOLS.has(url.protocol)) {
+      return false;
+    }
+    return this.blocklist.isBlocked(url) || this.ads.shouldBlock(details);
+  }
+}

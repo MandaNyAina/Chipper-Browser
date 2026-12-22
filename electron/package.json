@@ -1,0 +1,31 @@
+{
+  "name": "chipper-browser",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Chipper Browser on Electron: a privacy-first browser with built-in ad blocking",
+  "main": "dist/main/main.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "start": "npm run build && electron .",
+    "package": "npm run build && node scripts/package.mjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.12",
+    "electron": "45.8.2",
+    "eslint": "^10.17.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.77.0",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@ghostery/adblocker-electron": "^2.20.3"
+  }
+}

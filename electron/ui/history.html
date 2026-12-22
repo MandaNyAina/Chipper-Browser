@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>History</title>
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/history.css">
+<script type="module" src="js/history.js"></script>
+</head>
+<body>
+<main class="page">
+  <header class="head">
+    <div class="head-text">
+      <h1>History</h1>
+      <p class="lead">The pages you opened, kept on this Mac only. Chipper uses them to suggest addresses while you type and never sends them anywhere.</p>
+    </div>
+    <p id="count" class="count" aria-live="polite"></p>
+  </header>
+
+  <div id="banner" class="banner" role="alert" hidden>
+    <svg class="icon" aria-hidden="true"><use href="icons.svg#alert"></use></svg>
+    <p id="banner-text"></p>
+  </div>
+
+  <div class="tools">
+    <label for="filter" class="visually-hidden">Search history</label>
+    <div class="search">
+      <svg class="icon" aria-hidden="true"><use href="icons.svg#search"></use></svg>
+      <input id="filter" type="text" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="Search history" maxlength="256">
+    </div>
+    <button id="clear" class="btn-quiet" type="button" disabled>Clear all history</button>
+  </div>
+
+  <div id="confirm" class="confirm" role="alertdialog" aria-labelledby="confirm-title" aria-describedby="confirm-text" hidden>
+    <p id="confirm-title" class="confirm-title">Erase all history?</p>
+    <p id="confirm-text" class="confirm-text">Every page listed here is forgotten. This cannot be undone.</p>
+    <div class="confirm-actions">
+      <button id="confirm-cancel" class="btn-quiet" type="button">Cancel</button>
+      <button id="confirm-ok" class="btn-danger" type="button">Erase history</button>
+    </div>
+  </div>
+
+  <p id="status" class="visually-hidden" role="status" aria-live="polite"></p>
+
+  <section class="entries" aria-labelledby="list-h">
+    <h2 id="list-h" class="visually-hidden">Visited pages</h2>
+    <div id="groups"></div>
+    <p id="more" class="more" hidden></p>
+    <div id="empty" class="empty" hidden>
+      <svg class="icon" aria-hidden="true"><use href="icons.svg#clock"></use></svg>
+      <p id="empty-title" class="empty-title">No history yet</p>
+      <p id="empty-text" class="empty-text">Pages you open will appear here.</p>
+    </div>
+  </section>
+</main>
+</body>
+</html>

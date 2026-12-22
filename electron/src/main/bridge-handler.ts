@@ -1,0 +1,223 @@
+/**
+ * Runs the operations our own pages ask for (see `shared/bridge`). Every message is parsed into
+ * a typed op, checked against the page that sent it, and only then executed. The page never
+ * names a URL to load for itself: `home.go` carries a mode and a text, and the URL is built
+ * here.
+ *
+ * Replies are JSON strings (or empty) in the shapes the pages already read.
+ */
+
+import { Menu } from "electron";
+import { BridgeError, opAllowed, opTabId, parseMessage, type Op, type Sender } from "../shared/bridge";
+import { resolveInput } from "../shared/address";
+import { HomeError, submissionUrl } from "../shared/home";
+import type { AdEngine } from "./ad-engine";
+import { BLOCKLIST_URL, HISTORY_URL, type TabManager } from "./tab-manager";
+import { BlocklistError, type BlocklistStore } from "./stores/blocklist-store";
+import { BookmarkError, type BookmarkStore } from "./stores/bookmark-store";
+import type { HistoryStore } from "./stores/history-store";
+import type { AppWindow } from "./window";
+
+/** What the preload hands back to the page. */
+export type BridgeReply = { readonly ok: true; readonly value: string } | { readonly ok: false; readonly message: string };
+
+/** What the handler works with. */
+export interface BridgeDeps {
+  readonly tabs: TabManager;
+  readonly bookmarks: BookmarkStore;
+  readonly history: HistoryStore;
+  readonly blocklist: BlocklistStore;
+  readonly ads: AdEngine;
+  readonly appWindow: AppWindow;
+  /** Logs a message that carries no user data. */
+  readonly log: (message: string) => void;
+}
+
+const fail = (message: string): BridgeReply => ({ ok: false, message });
+
+/** The bridge dispatcher. */
+export class BridgeHandler {
+  constructor(private readonly deps: BridgeDeps) {}
+
+  /**
+   * Handles one message.
+   *
+   * @param sender which of our pages sent it (decided by the main process)
+   * @param senderTabId the tab that page lives in, or `null` for the toolbar
+   * @param raw the message as the page sent it
+   */
+  async handle(sender: Sender, senderTabId: number | null, raw: string): Promise<BridgeReply> {
+    try {
+      const op = parseMessage(raw);
+      if (!opAllowed(sender, op)) {
+        return fail("not allowed");
+      }
+      const named = opTabId(op);
+      if (named !== null && !this.deps.tabs.has(named)) {
+        return fail("no such tab");
+      }
+      return { ok: true, value: await this.run(op, senderTabId) };
+    } catch (error) {
+      if (error instanceof BridgeError || error instanceof BlocklistError || error instanceof BookmarkError) {
+        return fail(error.message);
+      }
+      this.deps.log(`bridge: internal error (${error instanceof Error ? error.name : "unknown"})`);
+      return fail("internal error");
+    }
+  }
+
+  private async run(op: Op, senderTabId: number | null): Promise<string> {
+    const { tabs } = this.deps;
+    switch (op.op) {
+      case "tab.new":
+        tabs.create({ url: op.url === null ? null : resolveInput(op.url) });
+        return "";
+      case "tab.close":
+        tabs.close(op.id);
+        return "";
+      case "tab.activate":
+        tabs.activate(op.id);
+        return "";
+      case "tab.navigate":
+        tabs.navigate(op.id, op.input);
+        return "";
+      case "tab.back":
+        tabs.back(op.id);
+        return "";
+      case "tab.forward":
+        tabs.forward(op.id);
+        return "";
+      case "tab.reload":
+        tabs.reload(op.id);
+        return "";
+      case "tab.stop":
+        tabs.stop(op.id);
+        return "";
+      case "bookmark.toggle":
+        return this.toggleBookmark();
+      case "bookmark.list":
+        return JSON.stringify(this.deps.bookmarks.list());
+      case "bookmark.remove":
+        await this.deps.bookmarks.remove(op.url);
+        return "";
+      case "bookmark.menu":
+        this.showBookmarkMenu();
+        return "";
+      case "os.fullscreen.toggle":
+        this.deps.appWindow.toggleFullscreen();
+        return "";
+      case "blocklist.open":
+        tabs.openInternal(BLOCKLIST_URL);
+        return "";
+      case "history.open":
+        tabs.openInternal(HISTORY_URL);
+        return "";
+      case "blocklist.list":
+        return this.blocklistState();
+      case "blocklist.add":
+        await this.deps.blocklist.add(op.pattern);
+        return this.afterBlocklistEdit();
+      case "blocklist.remove":
+        await this.deps.blocklist.remove(op.pattern);
+        return this.afterBlocklistEdit();
+      case "blocklist.set_enabled":
+        await this.deps.blocklist.setEnabled(op.pattern, op.enabled);
+        return this.afterBlocklistEdit();
+      case "home.go":
+        return this.homeGo(op, senderTabId);
+      case "history.list":
+        return this.historyState(op.query);
+      case "history.delete":
+        this.deps.history.delete(op.url);
+        return this.historyState("");
+      case "history.clear":
+        this.deps.history.clear();
+        return this.historyState("");
+      case "history.suggest":
+        // The suggestion list under the address bar is not part of this port yet.
+        return JSON.stringify({ items: [], completion: null });
+      case "history.select":
+      case "history.hide":
+      case "history.pick":
+        return "";
+      default:
+        return assertNever(op);
+    }
+  }
+
+  private async toggleBookmark(): Promise<string> {
+    const page = this.deps.tabs.activePage();
+    if (page !== null) {
+      await this.deps.bookmarks.toggle(page.title, page.url);
+    }
+    return "";
+  }
+
+  /** Pops the bookmarks menu where the mouse is (the user just clicked its button). */
+  private showBookmarkMenu(): void {
+    const { tabs, bookmarks, appWindow } = this.deps;
+    const entries = bookmarks.list();
+    const template: Electron.MenuItemConstructorOptions[] =
+      entries.length === 0
+        ? [{ label: "No bookmarks yet", enabled: false }]
+        : entries.map((bookmark) => ({
+            label: bookmark.title.length > 70 ? `${bookmark.title.slice(0, 69)}…` : bookmark.title,
+            click: () => {
+              const id = tabs.activeId;
+              if (id !== null) {
+                tabs.navigate(id, bookmark.url);
+              }
+            },
+          }));
+    Menu.buildFromTemplate(template).popup({
+      callback: () => {
+        appWindow.emit({ type: "menu.closed" });
+      },
+    });
+  }
+
+  private homeGo(op: Extract<Op, { op: "home.go" }>, senderTabId: number | null): string {
+    if (senderTabId === null) {
+      throw new BridgeError("not allowed");
+    }
+    try {
+      this.deps.tabs.loadTrusted(senderTabId, submissionUrl(op.mode, op.text));
+    } catch (error) {
+      if (error instanceof HomeError) {
+        throw new BridgeError(error.message);
+      }
+      throw error;
+    }
+    return "";
+  }
+
+  private afterBlocklistEdit(): string {
+    this.deps.tabs.closeBlockedTabs();
+    return this.blocklistState();
+  }
+
+  /** The blocklist page's whole state, so it re-renders from what we hold. */
+  private blocklistState(): string {
+    const { blocklist, ads } = this.deps;
+    const entries = blocklist.list().map((entry) => ({ pattern: entry.pattern, enabled: entry.enabled, httpOnly: false }));
+    const disabled = entries.filter((entry) => !entry.enabled).length;
+    return JSON.stringify({
+      entries,
+      blocked: entries.length - disabled,
+      disabled,
+      locked: blocklist.lockedReason,
+      warning: null,
+      adLists: ads.info(),
+    });
+  }
+
+  private historyState(query: string): string {
+    const { history } = this.deps;
+    const entries = history.recent(query).map((entry) => ({ url: entry.url, title: entry.title, last: entry.last }));
+    return JSON.stringify({ entries, total: history.total });
+  }
+}
+
+function assertNever(value: never): never {
+  throw new Error(`unhandled op: ${JSON.stringify(value)}`);
+}
