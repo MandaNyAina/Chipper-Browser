@@ -12,11 +12,11 @@ npm run typecheck     # tsc --noEmit
 npm run lint          # eslint (strict, type-checked)
 npm test              # vitest
 npm start             # build + run
-npm run package       # build + out/Chipper Browser Electron-darwin-<arch>/*.app (ad-hoc signed)
+npm run package       # build + out/Chipper Browser-darwin-<arch>/*.app (ad-hoc signed)
 ```
 
 Install by copying the `.app` into `/Applications`. Data lives in
-`~/Library/Application Support/Chipper Browser Electron` (never in the Rust build's
+`~/Library/Application Support/Chipper` (never in the Rust build's
 `Chipper Browser` folder: two different Chromium builds must not share a profile).
 
 ## Layout

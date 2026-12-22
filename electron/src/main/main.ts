@@ -58,7 +58,7 @@ app.setName("Chipper Browser");
  */
 function profileDirectory(): string {
   const override = process.env.CHIPPER_PROFILE_DIR;
-  return !app.isPackaged && override !== undefined ? override : join(app.getPath("appData"), "Chipper Browser Electron");
+  return !app.isPackaged && override !== undefined ? override : join(app.getPath("appData"), "Chipper");
 }
 
 app.setPath("userData", profileDirectory());

@@ -1,4 +1,4 @@
-// Builds the macOS app bundle: `npm run package` -> out/Chipper Browser Electron-darwin-<arch>/.
+// Builds the macOS app bundle: `npm run package` -> out/Chipper Browser-darwin-<arch>/.
 //
 // Only what the app needs at run time goes in (compiled code, the `ui/` pages, production
 // dependencies); sources, tests and tool configuration stay out. The bundle is signed ad hoc:
@@ -15,7 +15,7 @@ const arch = process.arch === "arm64" ? "arm64" : "x64";
 
 const paths = await packager({
   dir: ".",
-  name: "Chipper Browser Electron",
+  name: "Chipper Browser",
   platform: "darwin",
   arch,
   out: "out",
@@ -24,7 +24,7 @@ const paths = await packager({
   // One archive instead of loose files: the OnlyLoadAppFromAsar and asar-integrity fuses below
   // need it, and the packager records the archive's hash in Info.plist for the integrity check.
   asar: true,
-  appBundleId: "com.chipper.browser.electron",
+  appBundleId: "com.chipper.browser",
   ignore: [
     /^\/src($|\/)/u,
     /^\/out($|\/)/u,
@@ -37,7 +37,7 @@ const paths = await packager({
 });
 
 for (const path of paths) {
-  const app = join(path, "Chipper Browser Electron.app");
+  const app = join(path, "Chipper Browser.app");
   // Flip the fuses before signing: they change the Electron binary, and the signature covers it.
   await flipFuses(app, fuseConfig());
   const wrong = wrongFuses(await getCurrentFuseWire(app));
