@@ -209,6 +209,44 @@ async function run() {
   await sleep(200);
   check("a closed tab is closed", tab.closed() && driver.currentUrl() === "", [tab.closed(), driver.currentUrl()]);
 
+  // --- Tabs the agent lets go of
+  const open = async () => {
+    const made = tabs.createAgentTab();
+    await made.driver.open(`${site}/main`);
+    return { made, contents: webContents.fromId(made.webContentsId) };
+  };
+  const viewOf = (contents) => views().find((one) => one.webContents === contents);
+  const unused = await open();
+  const before = tabs.list().length;
+  unused.made.release();
+  check("a tab nobody used closes with the task", unused.made.closed() && tabs.list().length === before - 1 && tabs.activeId === user, tabs.list().length);
+
+  const used = await open();
+  used.contents.sendInputEvent({ type: "mouseDown", x: 20, y: 160, button: "left", clickCount: 1 });
+  used.contents.sendInputEvent({ type: "mouseUp", x: 20, y: 160, button: "left", clickCount: 1 });
+  await sleep(200);
+  check("it is held until then", used.contents.debugger.isAttached() && viewOf(used.contents).getVisible());
+  used.made.release();
+  await until(() => !used.contents.debugger.isAttached());
+  check("a tab the user used stays, no longer held", !used.made.closed() && !used.contents.debugger.isAttached() && !viewOf(used.contents).getVisible() && used.contents.getBackgroundThrottling(), viewOf(used.contents).getVisible());
+  const actedBefore = acted.length;
+  tabs.activate(tabs.idOfWebContents(used.contents.id));
+  used.contents.sendInputEvent({ type: "mouseDown", x: 20, y: 160, button: "left", clickCount: 1 });
+  used.contents.sendInputEvent({ type: "mouseUp", x: 20, y: 160, button: "left", clickCount: 1 });
+  await sleep(200);
+  check("it is a tab like the others", views().at(-1).webContents === used.contents && viewOf(used.contents).getVisible() && acted.length === actedBefore, acted.length);
+  tabs.activate(user);
+  check("and is hidden like them", !viewOf(used.contents).getVisible());
+  tabs.close(tabs.idOfWebContents(used.contents.id));
+
+  const watched = await open();
+  tabs.activate(tabs.idOfWebContents(watched.contents.id));
+  watched.made.release();
+  await until(() => !watched.contents.debugger.isAttached());
+  check("a tab the user looks at does not close", !watched.made.closed() && viewOf(watched.contents).getVisible() && tabs.activeId === tabs.idOfWebContents(watched.contents.id));
+  tabs.close(tabs.activeId);
+  tabs.activate(user);
+
   // --- A task, with the real agent process
   const script = join(profile, "script.json");
   process.env.CHIPPER_FAKE_MODEL = script;
@@ -253,8 +291,10 @@ async function run() {
   const { steps, messages } = coordinator.state().conversation;
   check("the steps are kept", steps.map(({ status }) => status).join() === "done,done,done" && messages.at(-1).text === "All done", steps);
 
+  const firstTask = agentPage();
   await coordinator.ask("Again", null);
   await until(() => coordinator.state().approval !== null);
+  check("the tab of the conversation left is closed", await until(() => firstTask.isDestroyed()));
   const exited = new Promise((resolve) => processes.at(-1).once("exit", () => resolve(true)));
   coordinator.stop();
   check("a stop ends the process", await Promise.race([exited, sleep(5000).then(() => false)]));
@@ -262,7 +302,7 @@ async function run() {
   await until(() => coordinator.state().approval !== null);
   processes.at(-1).kill();
   check("a dead process ends the task", (await until(() => !coordinator.state().running)) && coordinator.state().approval === null && coordinator.state().error !== null);
-  check("nothing more was sent", (await agentPage().executeJavaScript("hits.join()")) !== "sent,sent");
+  check("nothing more was sent", (await agentPage().executeJavaScript("hits.length")) === 0);
 
   console.log(failures === 0 ? "all checks passed" : `${failures} failed`);
   finish(failures === 0 ? 0 : 1);

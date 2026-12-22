@@ -57,6 +57,14 @@ Install by copying the `.app` into `/Applications`. Data lives in
 - The user agent is Chrome's (`Chrome/<major>.0.0.0`, no Electron or app token), set on the app
   so out-of-process iframes (where players live) get it too.
 
+- **The agent's key is decrypted on first need** (Ask on the home page, the panel, the settings page),
+  never at startup: an ad-hoc build changes its signature each time, so once a provider is set up
+  macOS asks for the keychain again after every rebuild, and there must be a window by then. Until
+  it is decrypted the agent is not ready, and an ask waits for it instead of going to claude.ai.
+- **A tab the agent used keeps `disableDialogs`** (a `webPreferences` field, fixed at creation). When
+  the agent lets go of a tab the user used or is looking at, the debugger is detached and the tab is
+  throttled and hidden as usual, but its page still cannot show `alert` or `confirm`. Other tabs close.
+
 ## Ad engine: timing, cost and failure policy
 
 - Start: `ads.start()` reads the cache (a few ms) and runs in parallel with the other stores;

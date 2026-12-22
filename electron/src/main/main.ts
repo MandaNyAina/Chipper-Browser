@@ -5,6 +5,7 @@
 
 import { join } from "node:path";
 import { Menu, app, dialog, ipcMain, safeStorage, session, shell, utilityProcess, type MenuItemConstructorOptions } from "electron";
+import { settledWithin } from "../shared/deadline";
 import { secureDnsOptions } from "../shared/dns";
 import { linkQuestion } from "../shared/link";
 import { classifySender } from "../shared/sender";
@@ -58,6 +59,9 @@ if (!app.isPackaged && process.env.CHIPPER_DEBUG_PORT !== undefined) {
 }
 
 app.setName("Chipper Browser");
+
+/** How long quitting waits for an action of the agent: opening a page alone may take 30 s. */
+const AGENT_QUIT_MS = 3000;
 
 /**
  * Where everything the browser keeps lives: our files and Chromium's own (cookies, caches).
@@ -150,7 +154,8 @@ async function main(): Promise<void> {
   // Everything is read before any page can load: until then nothing could be blocked. The
   // history is read after the blocklist (it drops entries the blocklist lists); the ad engine
   // waits for its cache only (a few ms), its download goes on in the background and, until it
-  // ends, the engine refuses web requests (it is fail closed while loading).
+  // ends, the engine refuses web requests (it is fail closed while loading). The agent's key stays
+  // encrypted: macOS may ask the user for the keychain, and there is no window yet.
   const agentDir = join(profile, "agent");
   const agentSettings = new AgentSettingsStore(agentDir, cipher);
   const approvals = new ApprovalStore(agentDir);
@@ -320,7 +325,7 @@ async function main(): Promise<void> {
       // Stopped first, so that what the task did is saved, then the process goes.
       coordinator.stop();
       host.stop();
-      void Promise.all([history.flush(), coordinator.flush()]).finally(() => {
+      void Promise.all([history.flush(), settledWithin(coordinator.flush(), AGENT_QUIT_MS)]).finally(() => {
         flushed = true;
         app.quit();
       });

@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   BridgeError,
   MAX_INPUT_BYTES,
   MAX_MESSAGE_BYTES,
+  MAX_PROMPT_CHARS,
   type audience,
   opAllowed,
   opTabId,
@@ -94,14 +97,22 @@ describe("parseMessage: text fields", () => {
 
 describe("parseMessage: home, history and menu", () => {
   it("home.go reads only a mode and a text, never a url", () => {
-    expect(ok({ op: "home.go", mode: "ask", text: " hi ", url: "https://evil.example" })).toEqual({
+    expect(ok({ op: "home.go", mode: "ask", text: " hi ", target: "web", url: "https://evil.example" })).toEqual({
       op: "home.go",
       mode: "ask",
       text: " hi ",
+      target: "web",
     });
+    expect(ok({ op: "home.go", mode: "search", text: "hi", target: "agent" })).toMatchObject({ mode: "search", target: null });
     expect(refusal('{"op":"home.go","mode":"web","text":"x"}')).toBe("field `mode` is out of range");
-    expect(refusal('{"op":"home.go","mode":"ask","text":"  "}')).toBe("field `text` is empty");
-    expect(refusal('{"op":"home.go","mode":"ask","text":"a\\u0001"}')).toBe("field `text` contains control characters");
+    expect(refusal('{"op":"home.go","mode":"ask","target":"web","text":"  "}')).toBe("field `text` is empty");
+    expect(refusal('{"op":"home.go","mode":"ask","target":"web","text":"a\\u0001"}')).toBe("field `text` contains control characters");
+  });
+
+  it("home.go says where the page told the user an ask goes", () => {
+    for (const target of [undefined, null, "", "claude.ai", 1]) {
+      expect(() => ok({ op: "home.go", mode: "ask", text: "hi", target }), String(target)).toThrow("field `target` is out of range");
+    }
   });
 
   it("history.list defaults to an empty query", () => {
@@ -128,7 +139,7 @@ describe("who may send what", () => {
     [{ op: "tab.new", url: null }, "toolbar"],
     [{ op: "history.suggest", text: "", x: 0, y: 0, width: 0 }, "toolbar"],
     [{ op: "blocklist.list" }, "blocklist-page"],
-    [{ op: "home.go", mode: "ask", text: "x" }, "home-page"],
+    [{ op: "home.go", mode: "ask", text: "x", target: "web" }, "home-page"],
     [{ op: "home.state" }, "home-page"],
     [{ op: "home.settings" }, "home-page"],
     [{ op: "history.pick", index: 0 }, "suggest-page"],
@@ -219,7 +230,18 @@ describe("agent ops", () => {
   it("a request keeps its lines, but no other control character", () => {
     expect(ok({ op: "agent.ask", text: "a\n\tb", conversationId: ID })).toMatchObject({ text: "a\n\tb", conversationId: ID });
     expect(() => ok({ op: "agent.ask", text: "a\u0000", conversationId: null })).toThrow(BridgeError);
-    expect(() => ok({ op: "agent.ask", text: "a".repeat(20_000), conversationId: null })).toThrow(BridgeError);
+  });
+
+  it("a request as long as its field is accepted, whatever it is written in", () => {
+    for (const character of ["a", "é", "語", "\n", "\ud83d"]) {
+      const text = character.repeat(MAX_PROMPT_CHARS);
+      expect(ok({ op: "agent.ask", text, conversationId: null }), character).toMatchObject({ text });
+      expect(ok({ op: "agent.reply", requestId: ID, text }), character).toMatchObject({ text });
+      expect(() => ok({ op: "agent.ask", text: `${text}a`, conversationId: null }), character).toThrow("too long");
+    }
+    const ui = join(__dirname, "../../ui");
+    expect(readFileSync(join(ui, "agent.html"), "utf8")).toContain(`maxlength="${String(MAX_PROMPT_CHARS)}"`);
+    expect(readFileSync(join(ui, "js/agent.js"), "utf8")).toContain(`field.maxLength = ${String(MAX_PROMPT_CHARS)};`);
   });
 
   it("the accounts are a list of strings", () => {

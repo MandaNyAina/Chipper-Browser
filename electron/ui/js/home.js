@@ -2,9 +2,10 @@
 //
 // One box, two modes. Search sends the text to the web search of the default engine; Ask
 // starts the agent when a provider is set up, else sends the text as a prompt to claude.ai.
-// The page never builds a URL: it sends only {op: "home.go", mode: "search" | "ask", text}
+// The page never builds a URL: it sends only {op: "home.go", mode: "search" | "ask", text, target}
 // through window.cefQuery (injected only in our own pages; the main process accepts it only
-// from this page) and the main process decides what to do with it. Nothing leaves the
+// from this page) and the main process decides what to do with it. `target` is where the hint says
+// an ask goes, "agent" or "web": when that is no longer true, nothing is sent. Nothing leaves the
 // browser until the person presses Enter or the arrow.
 
 const MAX_CHARS = 4000;
@@ -31,6 +32,13 @@ const AGENT = {
   hint: "Press Enter to run the agent.",
 };
 
+// Ask before the main process said which of the two it is.
+const UNKNOWN = {
+  placeholder: "Ask anything",
+  action: "Ask",
+  hint: "Checking whether the agent is set up…",
+};
+
 const q = $("#q");
 const go = $("#go");
 const hint = $("#hint");
@@ -39,9 +47,10 @@ const segs = [...document.querySelectorAll("#mode [role=radio]")];
 
 let mode = "search";
 let busy = false;
-let agentReady = false;
+// null: not known yet.
+let agentReady = null;
 
-const view = () => (mode === "ask" && agentReady ? AGENT : MODES[mode]);
+const view = () => (mode === "search" || agentReady === false ? MODES[mode] : agentReady ? AGENT : UNKNOWN);
 
 // Control characters other than a line break or a tab are never sent (Rust refuses them too).
 // eslint-disable-next-line no-control-regex
@@ -70,7 +79,7 @@ function setHint(text, isError) {
 // The hint of the current mode; Ask without a provider also offers to set one up.
 function showHint() {
   setHint(view().hint, false);
-  if (mode !== "ask" || agentReady) return;
+  if (mode !== "ask" || agentReady !== false) return;
   const link = document.createElement("button");
   link.type = "button";
   link.className = "link";
@@ -88,8 +97,10 @@ function showMode() {
   go.setAttribute("aria-label", m.action);
 }
 
-// Asked again each time the page comes back: the provider is set up in another tab.
+// Asked again each time the page comes back: the provider is set up in another tab. For Ask only:
+// macOS may then ask the user for the keychain, which a search has no use for.
 async function refresh() {
+  if (mode !== "ask") return;
   let ready;
   try {
     ready = JSON.parse(await send({ op: "home.state" })).agentReady === true;
@@ -130,6 +141,7 @@ function setMode(next) {
   if (next === "search" && /[\r\n]/.test(q.value)) q.value = oneLine(q.value);
   autosize();
   sync();
+  refresh();
 }
 
 for (const s of segs) {
@@ -198,18 +210,27 @@ async function submit() {
     q.focus();
     return;
   }
+  if (mode === "ask" && agentReady === null) {
+    // The hint says so. Not sent anywhere the person was not told of.
+    shake();
+    refresh();
+    return;
+  }
   busy = true;
+  const typed = q.value;
   go.setAttribute("aria-busy", "true");
   try {
-    const reply = await send({ op: "home.go", mode, text: mode === "search" ? oneLine(text) : text });
-    if (reply === "agent") {
-      // The page stays: a second Enter must not run the same task again.
+    const message = mode === "search" ? { mode, text: oneLine(text) } : { mode, text, target: agentReady ? "agent" : "web" };
+    const reply = await send({ op: "home.go", ...message });
+    if (reply === "agent" && q.value === typed) {
+      // The page stays: a second Enter must not run the same task again. What was typed since stays.
       q.value = "";
       autosize();
       sync();
     }
   } catch (e) {
     setHint(e.message, true);
+    refresh();
   } finally {
     busy = false;
     go.removeAttribute("aria-busy");
@@ -228,4 +249,3 @@ window.addEventListener("focus", refresh);
 
 setMode("search");
 q.focus();
-refresh();

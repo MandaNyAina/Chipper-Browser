@@ -16,6 +16,9 @@ export const MAX_ENCODED_QUERY_BYTES = 7000;
 
 export type HomeMode = "search" | "ask";
 
+/** Where an ask goes: to the agent on this computer, or to claude.ai. */
+export type HomeTarget = "agent" | "web";
+
 export type HomeErrorKind = "empty" | "too-long" | "control-chars";
 
 const MESSAGES: Readonly<Record<HomeErrorKind, string>> = {
@@ -35,6 +38,11 @@ export class HomeError extends Error {
 /** Parses the mode sent by the page; anything but the two known values is `null`. */
 export function parseMode(value: string): HomeMode | null {
   return value === "search" || value === "ask" ? value : null;
+}
+
+/** Parses the target sent by the page; anything but the two known values is `null`. */
+export function parseTarget(value: unknown): HomeTarget | null {
+  return value === "agent" || value === "web" ? value : null;
 }
 
 /** The trimmed text, or a {@link HomeError}. Only `\n` and `\t` may be control characters. */

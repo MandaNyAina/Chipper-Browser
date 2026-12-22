@@ -78,11 +78,17 @@ export interface TabManagerDeps {
   readonly userActed?: (webContentsId: number) => void;
 }
 
+/** The tabs of one {@link AgentTab}: the first one and the popups opened from it, oldest first. */
+interface AgentGroup {
+  readonly tabs: Tab[];
+  /** The user clicked, typed or navigated in one: they are not to be closed. */
+  used: boolean;
+}
+
 /** What makes a tab one of the agent's. */
 interface AgentHold {
   readonly control: AgentControl;
-  /** The tabs of one {@link AgentTab}, the first one and the popups opened from it, oldest first. */
-  readonly group: Tab[];
+  readonly group: AgentGroup;
   /** Presses the agent sent: each may open one popup, like the user's. */
   presses: number;
   /** The last press in the tab was the agent's: a popup it opens is the agent's too. */
@@ -177,10 +183,10 @@ export class TabManager {
    */
   createAgentTab(): AgentTab {
     const first = this.addTab({}, true);
-    this.holdForAgent(first, []);
+    const group: AgentGroup = { tabs: [], used: false };
+    this.holdForAgent(first, group);
     this.scheduleChanged();
-    const group = first.agent?.group ?? [first];
-    const current = (): Tab => group.findLast((tab) => this.tabs.has(tab.id)) ?? first;
+    const current = (): Tab => group.tabs.findLast((tab) => this.tabs.has(tab.id)) ?? first;
     const controlOf = (tab: Tab): AgentControl => {
       if (tab.agent === null) {
         throw new Error("not a tab of the agent");
@@ -194,9 +200,36 @@ export class TabManager {
       get driver() {
         return controlOf(current()).driver;
       },
-      owns: (contentsId) => group.some((tab) => tab.contentsId === contentsId),
+      owns: (contentsId) => group.tabs.some((tab) => tab.contentsId === contentsId),
       closed: () => !this.tabs.has(current().id),
+      release: () => {
+        this.releaseGroup(group);
+      },
     };
+  }
+
+  /** The agent is done with these tabs: they close, or become ordinary ones when the user is in one. */
+  private releaseGroup(group: AgentGroup): void {
+    const open = group.tabs.filter((tab) => this.tabs.has(tab.id) && tab.agent !== null);
+    const keep = group.used || open.some((tab) => tab.id === this.active);
+    for (const tab of open) {
+      if (keep) {
+        this.giveBack(tab);
+      } else {
+        this.close(tab.id);
+      }
+    }
+  }
+
+  /** `disableDialogs` cannot be undone: the page still cannot show a dialog of its own. */
+  private giveBack(tab: Tab): void {
+    tab.agent?.control.release();
+    tab.agent = null;
+    tab.view.webContents.setBackgroundThrottling(true);
+    if (tab.id !== this.active) {
+      tab.view.setVisible(false);
+      this.deps.host.window.contentView.addChildView(tab.view); // No longer behind all others.
+    }
   }
 
   private addTab(options: CreateOptions, forAgent: boolean): Tab {
@@ -238,7 +271,7 @@ export class TabManager {
     tab.view.setVisible(true);
   }
 
-  private holdForAgent(tab: Tab, group: Tab[]): void {
+  private holdForAgent(tab: Tab, group: AgentGroup): void {
     const control = controlTab(
       tab.view.webContents,
       (url) => this.isListed(url),
@@ -250,7 +283,7 @@ export class TabManager {
         tab.lastInputAt = Date.now();
       },
     );
-    group.push(tab);
+    group.tabs.push(tab);
     tab.agent = { control, group, presses: 0, pressedLast: false };
     this.watchUser(tab, tab.agent);
   }
@@ -262,8 +295,9 @@ export class TabManager {
   private watchUser(tab: Tab, agent: AgentHold): void {
     const { webContents } = tab.view;
     const seen = (source: InputSource, input: SeenInput): void => {
-      if (isPress(input) && !agent.control.inputs.claims(source, input)) {
+      if (tab.agent === agent && isPress(input) && !agent.control.inputs.claims(source, input)) {
         agent.pressedLast = false;
+        agent.group.used = true;
         this.deps.userActed?.(tab.contentsId);
       }
     };
@@ -282,6 +316,7 @@ export class TabManager {
   private takeOver(tab: Tab): void {
     tab.untouchedPopup = false;
     if (tab.agent !== null) {
+      tab.agent.group.used = true;
       this.deps.userActed?.(tab.contentsId);
     }
   }

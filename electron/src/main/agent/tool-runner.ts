@@ -22,6 +22,11 @@ export interface AgentTab {
   /** Whether this is one of its tabs, the ones behind a popup included. */
   owns(webContentsId: number): boolean;
   closed(): boolean;
+  /**
+   * The agent is done with its tabs. They close, unless the user used or is looking at one: then
+   * they stay, as ordinary tabs. Nothing may be done with them after.
+   */
+  release(): void;
 }
 
 /** The run was stopped while a tool waited. Nothing is sent or recorded. */

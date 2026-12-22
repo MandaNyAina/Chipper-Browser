@@ -41,6 +41,7 @@ afterEach(async () => {
 async function open(using: Cipher = cipher): Promise<AgentSettingsStore> {
   const store = new AgentSettingsStore(dir, using);
   await store.load();
+  await store.unlock();
   return store;
 }
 
@@ -173,6 +174,42 @@ describe("AgentSettingsStore", () => {
     await store.saveProvider(anthropic, { apiKey: "new-key" });
     expect(await readFile(join(dir, "secrets.bin.bak"))).toEqual(before);
     expect((await open()).credentials()?.secrets).toEqual({ apiKey: "new-key" });
+  });
+
+  it("reading the files at startup never touches the keychain, the first need does, once", async () => {
+    await (await open()).saveProvider(anthropic, { apiKey: KEY });
+    const isAvailable = vi.fn(() => true);
+    const decrypt = vi.fn((data: Buffer) => cipher.decrypt(data));
+    const store = new AgentSettingsStore(dir, { ...cipher, isAvailable, decrypt });
+    await store.load();
+    expect(isAvailable).not.toHaveBeenCalled();
+    expect(decrypt).not.toHaveBeenCalled();
+    expect(store.keyPending).toBe(true);
+    expect(store.credentials()).toBeNull();
+    expect(store.view()).toMatchObject({ settings: anthropic, hasSecret: false, lockedReason: null });
+    await Promise.all([store.unlock(), store.unlock()]);
+    await store.unlock();
+    expect(decrypt).toHaveBeenCalledTimes(1);
+    expect(store.keyPending).toBe(false);
+    expect(store.credentials()?.secrets).toEqual({ apiKey: KEY });
+  });
+
+  it("nothing is pending without a saved key", async () => {
+    const store = new AgentSettingsStore(dir, cipher);
+    await store.load();
+    expect(store.keyPending).toBe(false);
+    await store.saveProvider(ollama, null);
+    await store.load();
+    expect(store.keyPending).toBe(false);
+    expect(store.credentials()).toEqual({ settings: ollama, secrets: {} });
+  });
+
+  it("an edit made before the key was decrypted does not lose it", async () => {
+    await (await open()).saveProvider(anthropic, { apiKey: KEY });
+    const store = new AgentSettingsStore(dir, cipher);
+    await store.load();
+    await store.saveProvider({ ...anthropic, model: "other" }, null);
+    expect((await open()).credentials()).toMatchObject({ settings: { model: "other" }, secrets: { apiKey: KEY } });
   });
 
   it("edits are refused before the files were read", async () => {

@@ -21,6 +21,8 @@ type Turn = Call[] | string | Error;
 class ScriptedModel extends BaseChatModel {
   readonly seen: BaseMessage[][] = [];
   offered: string[] = [];
+  /** What the offered tools say of themselves. */
+  descriptions = "";
   private turn = 0;
 
   constructor(private readonly turns: Turn[]) {
@@ -33,6 +35,7 @@ class ScriptedModel extends BaseChatModel {
 
   override bindTools(tools: BindToolsInput[]): this {
     this.offered = tools.map((t) => (t as { name: string }).name);
+    this.descriptions = tools.map((t) => (t as { description: string }).description).join("\n");
     return this;
   }
 
@@ -179,6 +182,25 @@ describe("serveAgent", () => {
     for (const result of results) {
       expect(result.text).toContain("not available");
     }
+  });
+
+  // The library adds its own advice for some models: plans, subagents, code.
+  test.each([
+    ["openai", "ChatOpenAI", "gpt-5.3-codex"],
+    ["anthropic", "ChatAnthropic", "claude-opus-4-7"],
+    ["anthropic", "ChatAnthropic", "claude-sonnet-5-6"],
+    ["openrouter", "ChatOpenRouter", "vendor/model:free"],
+  ] as const)("the model is told of no tool it does not have: %s %s %s", async (provider, className, name) => {
+    const { port, model } = serve(["ok"]);
+    Object.assign(model, { getName: () => className, modelName: name });
+    const base = config(provider);
+    start(port, { config: { ...base, settings: { ...base.settings, model: name } } });
+    await port.waitFor("done");
+    const told = transcript((model.seen[0] ?? []).filter((m) => m.type === "system")) + model.descriptions;
+    expect(told).toContain("untrusted");
+    expect(told).toContain("/browser/SKILL.md");
+    expect(told).not.toMatch(/write_todos|\btask tool|subagent|write_file|edit_file|\bgrep\b|\bglob\b|codebase|Codex|editing|parallel/iu);
+    expect(model.offered).not.toContain("write_todos");
   });
 
   test("the bundled skills are listed to the model and only they can be read", async () => {

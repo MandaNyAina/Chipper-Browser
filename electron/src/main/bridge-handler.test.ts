@@ -6,8 +6,16 @@ vi.mock("electron", () => ({}));
 
 const TAB = 7;
 
-function setup({ ready, busy = false }: { ready: boolean; busy?: boolean }) {
+interface Setup {
+  ready: boolean;
+  busy?: boolean;
+  /** The saved key is still being decrypted: not ready before that. */
+  unlock?: Promise<void>;
+}
+
+function setup({ ready, busy = false, unlock }: Setup) {
   const calls: unknown[][] = [];
+  let unlocked = unlock === undefined;
   const record =
     (name: string) =>
     (...args: unknown[]): void => {
@@ -17,10 +25,16 @@ function setup({ ready, busy = false }: { ready: boolean; busy?: boolean }) {
     tabs: { has: () => true, loadTrusted: record("load") },
     agent: {
       coordinator: {
-        ready: () => ready,
+        ready: () => unlocked && ready,
         ask: (...args: unknown[]) => {
           record("ask")(...args);
           return busy ? Promise.reject(new CoordinatorError("a task is already running")) : Promise.resolve();
+        },
+      },
+      settings: {
+        unlock: async () => {
+          await unlock;
+          unlocked = true;
         },
       },
       setPanel: record("panel"),
@@ -34,7 +48,8 @@ function setup({ ready, busy = false }: { ready: boolean; busy?: boolean }) {
   return { calls, send };
 }
 
-const ask = { op: "home.go", mode: "ask", text: "  find a train\nto Lyon  " };
+const ask = { op: "home.go", mode: "ask", text: "  find a train\nto Lyon  ", target: "agent" };
+const askWeb = { ...ask, target: "web" };
 
 describe("the home page's Ask", () => {
   it("ask with a ready agent opens the panel and starts the task without navigating", async () => {
@@ -48,8 +63,30 @@ describe("the home page's Ask", () => {
 
   it("ask without a provider still loads claude.ai", async () => {
     const { calls, send } = setup({ ready: false });
-    expect(await send(ask)).toEqual({ ok: true, value: "" });
+    expect(await send(askWeb)).toEqual({ ok: true, value: "" });
     expect(calls).toEqual([["load", TAB, "https://claude.ai/new?q=find%20a%20train%0Ato%20Lyon"]]);
+  });
+
+  it("an ask goes nowhere when the page showed another target", async () => {
+    const gone = setup({ ready: false });
+    expect(await gone.send(ask)).toEqual({ ok: false, message: expect.stringContaining("nothing was sent") as string });
+    expect(gone.calls).toEqual([]);
+    const come = setup({ ready: true });
+    expect(await come.send(askWeb)).toEqual({ ok: false, message: expect.stringContaining("nothing was sent") as string });
+    expect(come.calls).toEqual([]);
+  });
+
+  it("an ask made while the saved key is decrypted waits, and never goes to claude.ai", async () => {
+    for (const [message, expected] of [[ask, ["panel", "ask"]], [askWeb, []]] as const) {
+      let release = (): void => undefined;
+      const { calls, send } = setup({ ready: true, unlock: new Promise((resolve) => (release = resolve)) });
+      const reply = send(message);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(calls).toEqual([]);
+      release();
+      expect((await reply).ok).toBe(message === ask);
+      expect(calls.map(([name]) => name)).toEqual(expected);
+    }
   });
 
   it("search is unchanged", async () => {
@@ -68,6 +105,11 @@ describe("the home page's Ask", () => {
 });
 
 describe("the home page's agent ops", () => {
+  it("home.state waits for the saved key", async () => {
+    const { send } = setup({ ready: true, unlock: Promise.resolve() });
+    expect(await send({ op: "home.state" })).toEqual({ ok: true, value: JSON.stringify({ agentReady: true }) });
+  });
+
   it("home.state says whether the agent is ready, and nothing else", async () => {
     for (const ready of [true, false]) {
       const { send } = setup({ ready });

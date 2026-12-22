@@ -59,14 +59,21 @@ const isText = (block: unknown): block is { text: string } =>
 /**
  * The messages with tool results in the shape the provider's library reads. Bedrock's sends the
  * standard image block as base64 text; OpenRouter only takes images in a user message; Ollama's
- * refuses a list of blocks, which is what `read_file` gives for a skill.
+ * refuses a list of blocks, which is what `read_file` gives for a skill. OpenAI's reads one text as
+ * well as a list: it gets the plain form too.
  */
 export function adaptMessages(provider: ProviderId, messages: BaseMessage[]): BaseMessage[] {
-  if (provider === "ollama") {
-    return messages.map((message) => (ToolMessage.isInstance(message) && Array.isArray(message.content) ? withContent(message, textOf(message.content)) : message));
-  }
-  if (provider !== "bedrock" && provider !== "openrouter") {
+  if (provider === "anthropic") {
     return messages;
+  }
+  if (provider === "ollama" || provider === "openai") {
+    return messages.map((message) => {
+      const blocks: unknown = ToolMessage.isInstance(message) ? message.content : null;
+      // Ollama gets no screenshot, so nothing but text is lost there.
+      return ToolMessage.isInstance(message) && Array.isArray(blocks) && (provider === "ollama" || blocks.every(isText))
+        ? withContent(message, textOf(blocks))
+        : message;
+    });
   }
   const out: BaseMessage[] = [];
   let moved: ReturnType<typeof dataUrl>[] = [];

@@ -6,7 +6,15 @@ import type { BaseChatModel } from "@langchain/core/language_models/chat_models"
 import { AIMessage, HumanMessage, ToolMessage, type UsageMetadata } from "@langchain/core/messages";
 import { BaseCallbackHandler } from "@langchain/core/callbacks/base";
 import type { LLMResult } from "@langchain/core/outputs";
-import { createDeepAgent, FilesystemBackend, CompositeBackend, StateBackend } from "deepagents";
+import {
+  CompositeBackend,
+  createDeepAgent,
+  createFilesystemMiddleware,
+  FilesystemBackend,
+  type FilesystemPermission,
+  registerHarnessProfile,
+  StateBackend,
+} from "deepagents";
 import { createMiddleware, tool } from "langchain";
 import { z } from "zod";
 import { type ProviderId, supportsVision } from "../shared/agent-config";
@@ -89,23 +97,46 @@ function onlyTools(names: ReadonlySet<string>) {
   });
 }
 
+/** Every write is refused, whatever tool asks for it. */
+const READ_ONLY: FilesystemPermission[] = [{ operations: ["write"], paths: ["/**"], mode: "deny" }];
+
+/** The library's own descriptions speak of editing, and of tools that are hidden here. */
+const FILE_TOOLS = {
+  ls: "Lists the files in a directory. The only files are your skills.",
+  read_file: "Reads a file: one of your skills, or a long result that was saved to a file. Use offset and limit to read a long file in parts.",
+};
+
+/**
+ * Takes back what the library adds for some models (`gpt-5.3-codex`, `claude-opus-4-7`...): advice on
+ * plans, subagents and code, which contradicts ours and names tools that are hidden here.
+ */
+function dropModelAdvice({ provider, model }: RunConfig["settings"]): void {
+  // The library knows only these two by name, and no name with a colon.
+  if ((provider === "anthropic" || provider === "openai") && model.trim() !== "" && !model.includes(":")) {
+    registerHarnessProfile(`${provider}:${model}`, { systemPromptSuffix: "", excludedMiddleware: ["todoListMiddleware"] });
+  }
+}
+
 function createAgent(model: BaseChatModel, start: Start, calls: Calls) {
   const tools = browserTools(calls, supportsVision(start.config.settings));
+  dropModelAdvice(start.config.settings);
+  // What the library offloads by itself (long histories and results) stays in memory.
+  const backend = new CompositeBackend(new ReadOnlyBackend({ rootDir: start.skillsDir, virtualMode: true }), {
+    "/conversation_history/": new StateBackend(),
+    "/large_tool_results/": new StateBackend(),
+  });
   return createDeepAgent({
     model,
     tools,
     systemPrompt: systemPrompt(start.memory),
     middleware: [
-      onlyTools(new Set([...tools.map((t) => t.name), "read_file", "ls"])),
+      createFilesystemMiddleware({ backend, permissions: READ_ONLY, tools: ["read_file", "ls"], customToolDescriptions: FILE_TOOLS }),
+      onlyTools(new Set([...tools.map((t) => t.name), ...Object.keys(FILE_TOOLS)])),
       providerShape(start.config.settings.provider),
     ],
-    // What the library offloads by itself (long histories and results) stays in memory.
-    backend: new CompositeBackend(new ReadOnlyBackend({ rootDir: start.skillsDir, virtualMode: true }), {
-      "/conversation_history/": new StateBackend(),
-      "/large_tool_results/": new StateBackend(),
-    }),
+    backend,
     skills: ["/"],
-    permissions: [{ operations: ["write"], paths: ["/**"], mode: "deny" }],
+    permissions: READ_ONLY,
   });
 }
 

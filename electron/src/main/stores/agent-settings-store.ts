@@ -9,6 +9,9 @@
  * before anything replaces it.
  *
  * The encrypted secrets name their provider, so they are never handed to another one.
+ *
+ * `load` only reads the files. Decrypting may make macOS ask the user for the keychain, so it waits
+ * for the first need ({@link AgentSettingsStore.unlock}), when there is a window to explain it.
  */
 
 import { unlink } from "node:fs/promises";
@@ -96,10 +99,13 @@ function parseSettingsFile(text: string): StoredSettings {
   return { settings: provider === null ? null : parseProviderSettings(provider), accounts: hosts };
 }
 
-/** The file-backed agent settings. Create it, `await load()`, then read and edit. */
+/** The file-backed agent settings. Create it, `await load()`, then `await unlock()` before the key matters. */
 export class AgentSettingsStore {
   private stored: StoredSettings = EMPTY;
   private secret: StoredSecrets | null = null;
+  /** What `secrets.bin` held at the load, until it is decrypted. */
+  private sealed: Buffer | null = null;
+  private unlocking: Promise<void> | null = null;
   /** `secrets.bin` holds something that could not be decrypted: back it up before replacing it. */
   private undecryptable = false;
   private locked: string | null = "The agent settings are not loaded yet.";
@@ -115,24 +121,34 @@ export class AgentSettingsStore {
     this.secretsFile = join(dir, "secrets.bin");
   }
 
-  /** Reads both files. Missing files are an empty store. Never writes. */
+  /** Reads both files. Missing files are an empty store. Never writes, never decrypts. */
   async load(): Promise<void> {
     this.stored = EMPTY;
     this.secret = null;
+    this.sealed = null;
+    this.unlocking = null;
     this.undecryptable = false;
     try {
       const text = await readCapped(this.settingsFile, MAX_FILE_BYTES);
       const data = await readCappedBuffer(this.secretsFile, MAX_FILE_BYTES);
       this.stored = text === null ? EMPTY : parseSettingsFile(text);
-      if (data !== null) {
-        this.secret = await this.decrypt(data);
-        this.undecryptable = this.secret === null;
-      }
+      this.sealed = data;
       this.locked = null;
     } catch {
       this.stored = EMPTY;
       this.locked = LOCKED_MESSAGE;
     }
+  }
+
+  /** A saved key is not decrypted yet: until then there is none, for {@link view} as for {@link credentials}. */
+  get keyPending(): boolean {
+    return this.sealed !== null;
+  }
+
+  /** Decrypts the saved key, once. May wait for the user's answer to macOS. Never rejects. */
+  unlock(): Promise<void> {
+    this.unlocking ??= this.open();
+    return this.unlocking;
   }
 
   view(): AgentSettingsView {
@@ -192,6 +208,19 @@ export class AgentSettingsStore {
       await this.write(() => this.writeSettings(next));
       this.stored = next;
     });
+  }
+
+  private async open(): Promise<void> {
+    const { sealed } = this;
+    if (sealed === null) {
+      return;
+    }
+    const secret = await this.decrypt(sealed);
+    if (this.sealed === sealed) {
+      this.secret = secret;
+      this.undecryptable = secret === null;
+      this.sealed = null;
+    }
   }
 
   private currentSecrets(): ProviderSecrets {
@@ -288,11 +317,13 @@ export class AgentSettingsStore {
 
   /** Runs one edit at a time. */
   private edit(change: () => Promise<void>): Promise<void> {
-    const run = (): Promise<void> => {
+    const run = async (): Promise<void> => {
       if (this.locked !== null) {
-        return Promise.reject(new ConfigError(this.locked));
+        throw new ConfigError(this.locked);
       }
-      return change();
+      // An edit keeps, replaces or backs up the saved key: it has to know which.
+      await this.unlock();
+      await change();
     };
     const result = this.pending.then(run, run);
     this.pending = result.catch(() => undefined);

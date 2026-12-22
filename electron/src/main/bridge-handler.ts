@@ -1,8 +1,8 @@
 /**
  * Runs the operations our own pages ask for (see `shared/bridge`). Every message is parsed into
  * a typed op, checked against the page that sent it, and only then executed. The page never
- * names a URL to load for itself: `home.go` carries a mode and a text, and the URL is built
- * here.
+ * names a URL to load for itself: `home.go` carries a mode, a text and where the page said the
+ * text goes, and the URL is built here.
  *
  * Replies are JSON strings (or empty) in the shapes the pages already read.
  */
@@ -33,6 +33,17 @@ export interface BridgeDeps {
   readonly agent: PanelDeps;
   /** Logs a message that carries no user data. */
   readonly log: (message: string) => void;
+}
+
+type HomeGo = Extract<Op, { op: "home.go" }>;
+
+/** Runs `work`; what it refuses about the text is shown on the page. */
+function shownHomeError<T>(work: () => T): T {
+  try {
+    return work();
+  } catch (error) {
+    throw error instanceof HomeError ? new BridgeError(error.message) : error;
+  }
 }
 
 const fail = (message: string): BridgeReply => ({ ok: false, message });
@@ -126,8 +137,9 @@ export class BridgeHandler {
         await this.deps.blocklist.setEnabled(op.pattern, op.enabled);
         return this.afterBlocklistEdit();
       case "home.go":
-        return op.mode === "ask" && this.deps.agent.coordinator.ready() ? this.askAgent(op.text) : this.homeGo(op, senderTabId);
+        return op.mode === "ask" ? this.homeAsk(op, senderTabId) : this.homeGo(op, senderTabId);
       case "home.state":
+        await this.deps.agent.settings.unlock();
         return JSON.stringify({ agentReady: this.deps.agent.coordinator.ready() });
       case "home.settings":
         this.deps.agent.openSettings();
@@ -187,26 +199,36 @@ export class BridgeHandler {
     });
   }
 
-  /** The home page's Ask, with a provider set up: a new conversation, shown in the panel. */
+  /** The home page's Ask. It only goes where the page told the user it goes. */
+  private async homeAsk(op: HomeGo, senderTabId: number | null): Promise<string> {
+    const { settings, coordinator } = this.deps.agent;
+    // Before that, an agent that is set up looks like none.
+    await settings.unlock();
+    const target = coordinator.ready() ? "agent" : "web";
+    if (op.target !== target) {
+      throw new BridgeError(
+        target === "agent"
+          ? "The agent is now set up, so nothing was sent. Press Enter again to run it."
+          : "The agent is not ready, so nothing was sent. Press Enter again to send your prompt to claude.ai.",
+      );
+    }
+    return target === "agent" ? this.askAgent(op.text) : this.homeGo(op, senderTabId);
+  }
+
+  /** A new conversation, shown in the panel. */
   private async askAgent(text: string): Promise<string> {
+    const prompt = shownHomeError(() => validateText(text));
     // Opened first: a refusal ("a task is already running") is about what the panel shows.
     this.deps.agent.setPanel(true);
-    await this.deps.agent.coordinator.ask(validateText(text), null);
+    await this.deps.agent.coordinator.ask(prompt, null);
     return "agent";
   }
 
-  private homeGo(op: Extract<Op, { op: "home.go" }>, senderTabId: number | null): string {
+  private homeGo(op: HomeGo, senderTabId: number | null): string {
     if (senderTabId === null) {
       throw new BridgeError("not allowed");
     }
-    try {
-      this.deps.tabs.loadTrusted(senderTabId, submissionUrl(op.mode, op.text));
-    } catch (error) {
-      if (error instanceof HomeError) {
-        throw new BridgeError(error.message);
-      }
-      throw error;
-    }
+    this.deps.tabs.loadTrusted(senderTabId, shownHomeError(() => submissionUrl(op.mode, op.text)));
     return "";
   }
 

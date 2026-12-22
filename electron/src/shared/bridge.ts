@@ -10,7 +10,7 @@
 import type { ProviderSecrets } from "./agent-config";
 import { isMaxAmount } from "./agent-policy";
 import type { Amount } from "./agent-types";
-import { parseMode, validateText, HomeError, type HomeMode } from "./home";
+import { parseMode, parseTarget, validateText, HomeError, type HomeMode, type HomeTarget } from "./home";
 
 /** Longest accepted address-bar input / URL, in bytes. */
 export const MAX_INPUT_BYTES = 8192;
@@ -24,8 +24,8 @@ export const MAX_QUERY_BYTES = 1024;
 export const MAX_HISTORY_URL_BYTES = 2048;
 /** Most rows the suggestion list can have. */
 export const MAX_SUGGESTION_ROWS = 6;
-/** Longest request or answer typed to the agent, in bytes. */
-export const MAX_PROMPT_BYTES = 16 * 1024;
+/** Longest request or answer typed to the agent, in UTF-16 units, as the `maxlength` of its fields. */
+export const MAX_PROMPT_CHARS = 8000;
 /** Longest id, name or settings field, in bytes. */
 const MAX_FIELD_BYTES = 4096;
 /** Most lines of the account list. */
@@ -48,7 +48,13 @@ export type Op =
   | { readonly op: "bookmark.menu"; readonly x: number; readonly y: number }
   | { readonly op: "blocklist.add" | "blocklist.remove"; readonly pattern: string }
   | { readonly op: "blocklist.set_enabled"; readonly pattern: string; readonly enabled: boolean }
-  | { readonly op: "home.go"; readonly mode: HomeMode; readonly text: string }
+  | {
+      readonly op: "home.go";
+      readonly mode: HomeMode;
+      readonly text: string;
+      /** Where the page told the user an ask goes. `null` for a search. */
+      readonly target: HomeTarget | null;
+    }
   | { readonly op: "home.state" | "home.settings" }
   | { readonly op: "history.suggest"; readonly text: string; readonly x: number; readonly y: number; readonly width: number }
   | { readonly op: "history.select"; readonly index: number | null }
@@ -306,7 +312,7 @@ function build(op: string, fields: Fields): Op {
   }
 }
 
-/** `home.go {mode, text}`; every other field is ignored, so a URL sent by the page is never read. */
+/** `home.go {mode, text, target}`; every other field is ignored, so a URL sent by the page is never read. */
 function homeGo(fields: Fields): Op {
   const rawMode = fields.mode;
   if (rawMode === undefined) {
@@ -318,6 +324,10 @@ function homeGo(fields: Fields): Op {
   const mode = parseMode(rawMode);
   if (mode === null) {
     throw new BridgeError("field `mode` is out of range");
+  }
+  const target = mode === "ask" ? parseTarget(fields.target) : null;
+  if (mode === "ask" && target === null) {
+    throw new BridgeError("field `target` is out of range");
   }
   const text = fields.text;
   if (text === undefined) {
@@ -335,7 +345,7 @@ function homeGo(fields: Fields): Op {
     }
     throw error;
   }
-  return { op: "home.go", mode, text };
+  return { op: "home.go", mode, text, target };
 }
 
 /** A settings field of one line. */
@@ -369,7 +379,7 @@ function typedText(fields: Fields, key: string): string {
   if (typeof value !== "string") {
     throw new BridgeError(value === undefined ? `missing field \`${key}\`` : `field \`${key}\` has the wrong type`);
   }
-  if (utf8Length(value) > MAX_PROMPT_BYTES) {
+  if (value.length > MAX_PROMPT_CHARS) {
     throw new BridgeError(`field \`${key}\` is too long`);
   }
   if (/\p{Cc}/u.test(value.replace(/[\n\r\t]/gu, ""))) {

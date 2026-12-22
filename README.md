@@ -72,7 +72,7 @@ Rien d'autre que ceci, et c'est tout :
 | Les noms de domaine visités | Cloudflare (DNS chiffré, repli sur le résolveur du système) | Certains résolveurs ne savent pas résoudre les hôtes des lecteurs vidéo |
 | L'icône d'un site que vous visitez | L'hôte de ce site, sans cookie ni référent, hôtes publics en HTTPS seulement | Afficher le favicon |
 | Votre demande, quand vous validez « Ask » sans fournisseur configuré | claude.ai | Poser la question |
-| Avec l'agent : votre demande **et le contenu des pages qu'il lit** (texte, parfois captures d'écran), la conversation, ses notes et vos réponses à ses questions | Le fournisseur que vous avez choisi : Anthropic, OpenAI, Amazon Bedrock ou OpenRouter. Avec Ollama sur votre Mac, tout reste sur la machine ; si vous donnez l'adresse d'un autre ordinateur, tout part vers lui | Faire travailler le modèle |
+| Avec l'agent : votre demande **et le contenu des pages qu'il lit** (texte, parfois captures d'écran), la conversation, ses notes et vos réponses à ses questions | Le fournisseur que vous avez choisi : Anthropic, OpenAI, Amazon Bedrock ou OpenRouter. Avec Ollama sur votre Mac **et un modèle local**, tout reste sur la machine ; un modèle `-cloud` d'Ollama transmet tout aux serveurs d'Ollama ; si vous donnez l'adresse d'un autre ordinateur, tout part vers lui | Faire travailler le modèle |
 
 L'historique, les favoris et la liste de blocage ne quittent **jamais** la machine. Si vous ne voulez pas du DNS chiffré, c'est une seule ligne à retirer dans `electron/src/main/main.ts`.
 
@@ -80,13 +80,13 @@ L'historique, les favoris et la liste de blocage ne quittent **jamais** la machi
 
 « Cherche des informations sur l'IA et fais un rapport » : l'agent ouvre un onglet, cherche, lit, clique et écrit, pendant que vous continuez à naviguer. Le panneau de droite montre chaque étape, et un bouton **Stop** l'arrête.
 
-**Le configurer.** Ouvrez `chipper://settings` (l'engrenage du panneau), choisissez Anthropic, OpenAI, Amazon Bedrock, OpenRouter ou Ollama, donnez la clé (ou l'adresse du serveur Ollama), puis **Test**. La clé est chiffrée avec le trousseau de macOS et n'est plus jamais affichée. Une seule clé est gardée : enregistrer un autre fournisseur efface la précédente.
+**Le configurer.** Ouvrez `chipper://settings` (l'engrenage du panneau), choisissez Anthropic, OpenAI, Amazon Bedrock, OpenRouter ou Ollama, donnez la clé (ou l'adresse du serveur Ollama), puis **Test**. La clé est chiffrée avec le trousseau de macOS et n'est plus jamais affichée. Une seule clé est gardée : enregistrer un autre fournisseur efface la précédente. macOS peut demander l'accès au trousseau au premier usage de l'agent (choix de **Ask**, panneau ou réglages) ; avec la signature ad hoc, il le redemande après chaque nouvelle compilation. Si vous refusez, l'agent n'est pas prêt jusqu'au prochain démarrage.
 
 **Ce qu'il fait seul** : lire, faire défiler, suivre un lien, remplir un champ, lancer une recherche.
 
 **Ce qu'il demande d'abord** : envoyer un formulaire, acheter, publier, supprimer, utiliser un bouton qu'il ne reconnaît pas, retenir une note pour plus tard. Vous répondez **Yes**, **No** ou **Always**. « Always » vaut pour ce bouton sur cette page, avec un montant maximum pour un achat, et se révoque dans les réglages. Sans réponse, rien ne se passe.
 
-**Ce qu'il ne fait jamais** : lire ou remplir un mot de passe ou un numéro de carte reconnu comme tel, ouvrir `localhost`, votre réseau privé, un fichier ou une page `chipper://`, agir dans vos propres onglets. Pour une connexion, il vous passe la main.
+**Ce qu'il ne fait jamais** : lire ou remplir un mot de passe ou un numéro de carte reconnu comme tel, ouvrir de lui-même une adresse `localhost`, de votre réseau privé, d'un fichier ou d'une page `chipper://` (voir [les limites](#limites-à-connaître)), agir dans vos propres onglets. Pour une connexion, il vous passe la main.
 
 **Mes comptes.** L'agent partage vos sessions connectées. Listez dans les réglages les sites où sont vos données (par exemple `admin.shopify.com`) : dès qu'il en a lu un, tout ce qui part vers un autre site demande votre accord, jusqu'à la fin de la conversation.
 
@@ -102,12 +102,12 @@ La décision de demander est prise par le navigateur, pas par le modèle : une p
 - **Un site peut mentir sur son total.** Le montant maximum d'un « Always » se compare au total affiché par la page, pas à celui qui sera débité.
 - **« Always » ne regarde pas le contenu.** Accordé à un bouton « Send », il couvre tous les envois suivants par ce bouton sur cette page, quel que soit le texte.
 - **Une adresse peut transporter des données.** Avant la lecture d'un compte listé, le modèle peut glisser une information dans le chemin d'une adresse, ou dans les paramètres d'un site déjà visité. Après, une redirection ouverte sur le site du compte peut encore faire sortir de l'information.
-- **Réseau privé.** Le refus porte sur l'adresse écrite : un nom de domaine public qui pointe vers une machine de votre réseau n'est pas reconnu.
+- **Réseau privé.** Le refus porte sur les adresses que l'agent demande à ouvrir et sur les pages qu'il lit. Une page publique peut quand même, par une redirection ou un script, envoyer une requête à `localhost` ou à une machine de votre réseau, comme dans tout onglet ; l'agent refuse alors de lire la page obtenue, mais la requête est partie. Un nom de domaine public qui pointe vers une machine de votre réseau n'est pas reconnu.
 - **Stop n'annule pas l'action en cours.** Un clic déjà parti peut aboutir : vérifiez sur le site.
 - **Le résultat peut être faux.** Le modèle se trompe, et une page peut l'influencer. Relisez un rapport avant de vous en servir.
 - **Ne tapez jamais de mot de passe dans une réponse à l'agent** : elle est envoyée au fournisseur. Connectez-vous dans son onglet.
-- **Pages non prises en charge.** Les boîtes de dialogue d'une page (« Êtes-vous sûr ? ») sont fermées d'office dans l'onglet de l'agent, donc une action qui en dépend échoue. Ni téléchargement ni envoi de fichier.
-- **Une tâche à la fois**, 50 actions au plus par tâche.
+- **Pages non prises en charge.** Les boîtes de dialogue d'une page (« Êtes-vous sûr ? ») sont fermées d'office dans l'onglet de l'agent, donc une action qui en dépend échoue. C'est encore vrai si vous gardez cet onglet pour vous : rouvrez la page dans un nouvel onglet. Ni téléchargement ni envoi de fichier.
+- **Une tâche à la fois**, 50 actions au plus par tâche. L'onglet de l'agent se ferme quand vous passez à une autre conversation, sauf si vous l'avez utilisé ou s'il est affiché.
 - **Ollama** : pas de captures d'écran, et un petit modèle peut échouer là où un grand réussit.
 
 ## Sécurité

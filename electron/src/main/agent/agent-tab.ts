@@ -9,6 +9,8 @@ export interface AgentControl {
   readonly inputs: OwnInputs;
   /** Loads an address in the tab. Fails when it is blocked, or does not load. */
   load(url: string): Promise<void>;
+  /** Gives the tab up: the page is no longer driven, nor told that it has the focus. */
+  release(): void;
 }
 
 /**
@@ -52,7 +54,17 @@ export function controlTab(contents: WebContents, isListed: (url: string) => boo
       crash: () => crash(contents),
     },
   );
-  return { driver, inputs, load };
+  const release = (): void => {
+    // After the start: a tab let go of before that would be attached to for good.
+    void ready
+      .catch(() => undefined)
+      .then(() => {
+        if (!contents.isDestroyed() && cdp.isAttached()) {
+          cdp.detach();
+        }
+      });
+  };
+  return { driver, inputs, load, release };
 }
 
 /** Settles once the page's process is gone, at once when it already is. */

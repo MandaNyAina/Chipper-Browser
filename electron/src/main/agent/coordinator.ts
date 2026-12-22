@@ -104,8 +104,9 @@ export class AgentCoordinator {
     if (this.run !== null) {
       throw new CoordinatorError("a task is already running");
     }
-    if (!this.ready()) {
-      throw new CoordinatorError(this.deps.settings.view().lockedReason ?? NOT_READY);
+    // With a saved key still to be decrypted, `start` tells.
+    if (!this.deps.settings.keyPending) {
+      this.throwIfNotReady();
     }
     if (prompt.trim() === "") {
       throw new CoordinatorError("the request is empty");
@@ -198,7 +199,7 @@ export class AgentCoordinator {
     }
     const { run } = this;
     if (run?.started !== true) {
-      this.tab = null; // Between two tasks it becomes the user's: the next one opens its own.
+      this.dropTab(); // Between two tasks it becomes the user's: the next one opens its own.
     } else if (run.asked === null && !run.isPaused()) {
       // During a question the agent does nothing, and the user may be signing in as it asked.
       run.pause();
@@ -208,6 +209,9 @@ export class AgentCoordinator {
 
   /** Checks the provider: `null` when it works, else what to tell the user. */
   async test(): Promise<string | null> {
+    if (this.deps.settings.keyPending) {
+      await this.deps.settings.unlock();
+    }
     const config = this.deps.settings.credentials();
     if (config === null || !this.ready()) {
       return this.deps.settings.view().lockedReason ?? NOT_READY;
@@ -244,11 +248,31 @@ export class AgentCoordinator {
       return; // A task started while it was read.
     }
     if (conversation.id !== this.conversation?.id) {
-      this.tab = null; // The tab belongs to the conversation left.
+      this.dropTab(); // The tab belongs to the conversation left.
     }
     this.conversation = conversation;
     this.error = null;
     this.notify();
+  }
+
+  private throwIfNotReady(): void {
+    if (!this.ready()) {
+      throw new CoordinatorError(this.deps.settings.view().lockedReason ?? NOT_READY);
+    }
+  }
+
+  /**
+   * Lets go of the tab: it is the user's from now on, or it closes. Once the action under way, if
+   * any, has ended: letting go in the middle would hide what it did.
+   */
+  private dropTab(): void {
+    const { tab } = this;
+    this.tab = null;
+    if (tab !== null) {
+      void this.previous.then(() => {
+        tab.release();
+      });
+    }
   }
 
   private isRunning(): boolean {
@@ -268,6 +292,7 @@ export class AgentCoordinator {
     await this.previous;
     await this.deps.files.delete(id);
     if (this.run === null && this.conversation?.id === id) {
+      this.dropTab();
       this.conversation = null;
       this.error = null;
       this.notify();
@@ -279,6 +304,9 @@ export class AgentCoordinator {
     await this.previous;
     run.throwIfOver();
     const { files, settings, skillsDir } = this.deps;
+    await settings.unlock();
+    run.throwIfOver();
+    this.throwIfNotReady();
     const { conversationId } = run;
     const conversation = conversationId === null ? files.create(prompt) : await files.get(conversationId);
     if (conversation === null) {
@@ -287,7 +315,7 @@ export class AgentCoordinator {
     const memory = await files.memory();
     run.throwIfOver();
     if (conversation.id !== this.conversation?.id || this.tab?.closed() === true) {
-      this.tab = null;
+      this.dropTab();
     }
     // A site listed as an account since it was visited: what was read there is in the history.
     const { accounts } = settings.view();

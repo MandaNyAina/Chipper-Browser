@@ -36,10 +36,14 @@ export function isShownError(error: unknown): error is Error {
   );
 }
 
-/** What the panel shows: the state of the coordinator, and whether a task can start. */
+/**
+ * What the panel shows: the state of the coordinator, and whether a task can start. `loading`: the
+ * saved key is not decrypted yet, so not ready does not mean that nothing is set up.
+ */
 export function panelState(deps: Pick<PanelDeps, "coordinator" | "settings">): unknown {
   return {
     ready: deps.coordinator.ready(),
+    loading: deps.settings.keyPending,
     reason: deps.settings.view().lockedReason,
     state: deps.coordinator.state(),
   };
@@ -85,6 +89,7 @@ function usedSecrets(provider: ProviderId, typed: ProviderSecrets | null): Provi
 async function save(deps: PanelDeps, op: Extract<Op, { op: "settings.save" }>): Promise<string> {
   const settings = parseProviderSettings({ provider: op.provider, model: op.model, region: op.region, baseUrl: op.baseUrl });
   const secrets = usedSecrets(settings.provider, op.secrets);
+  await deps.settings.unlock();
   const view = deps.settings.view();
   if (view.lockedReason !== null) {
     throw new ConfigError(view.lockedReason);
@@ -113,6 +118,7 @@ export async function runAgentOp(op: AgentOp, deps: PanelDeps): Promise<string> 
   const { coordinator } = deps;
   switch (op.op) {
     case "agent.state":
+      await deps.settings.unlock();
       return JSON.stringify(panelState(deps));
     case "agent.ask":
       await coordinator.ask(op.text, op.conversationId);
@@ -149,6 +155,7 @@ export async function runAgentOp(op: AgentOp, deps: PanelDeps): Promise<string> 
       deps.openSettings();
       return "";
     case "settings.get":
+      await deps.settings.unlock();
       return settingsState(deps);
     case "settings.save":
       return save(deps, op);

@@ -6,7 +6,7 @@ import { BridgeError, parseMessage } from "../../shared/bridge";
 import { AgentFiles } from "../stores/agent-files";
 import { AgentSettingsStore } from "../stores/agent-settings-store";
 import { ApprovalStore } from "../stores/approval-store";
-import { type AgentOp, type PanelDeps, runAgentOp } from "./panel-bridge";
+import { type AgentOp, type PanelDeps, panelState, runAgentOp } from "./panel-bridge";
 
 let dir = "";
 let deps: PanelDeps;
@@ -41,6 +41,9 @@ afterEach(async () => {
 const run = (message: object): Promise<string> => runAgentOp(parseMessage(JSON.stringify(message)) as AgentOp, deps);
 const save = (fields: object) =>
   run({ op: "settings.save", provider: "bedrock", model: "", region: "us-east-1", baseUrl: "", apiKey: "", accessKeyId: "", secretAccessKey: "", ...fields });
+
+const anthropicKey = () =>
+  run({ op: "settings.save", provider: "anthropic", model: "", region: "", baseUrl: "", apiKey: "sk-a", accessKeyId: "", secretAccessKey: "" });
 
 describe("settings", () => {
   it("settings.get never contains a secret", async () => {
@@ -121,6 +124,15 @@ describe("settings", () => {
 describe("the panel", () => {
   it("tells the state and whether a task can start", async () => {
     expect(JSON.parse(await run({ op: "agent.state" }))).toMatchObject({ ready: true, state: { running: false } });
+  });
+
+  it("says that the saved key is not decrypted yet, until it is asked for", async () => {
+    await anthropicKey();
+    await deps.settings.load();
+    expect(panelState(deps)).toMatchObject({ loading: true });
+    expect(JSON.parse(await run({ op: "agent.state" }))).toMatchObject({ loading: false });
+    await deps.settings.load();
+    expect(JSON.parse(await run({ op: "settings.get" }))).toMatchObject({ hasSecret: true });
   });
 
   it("hands a request and an answer to the coordinator", async () => {

@@ -55,7 +55,18 @@ async function bodySent(provider: ProviderId, messages: BaseMessage[]): Promise<
     return new Response("{}", { status: 400 });
   });
   try {
-    await createModel(config(provider)).invoke(messages).catch((error: unknown) => {
+    // After the stub: Ollama's library keeps the `fetch` it finds when it is made.
+    const model = createModel(config(provider));
+    if (model instanceof ChatBedrockConverse) {
+      // The AWS client does not use `fetch`: without this the request would really leave.
+      model.client.config.requestHandler = {
+        handle: (request: { body: Uint8Array }) => {
+          body = new TextDecoder().decode(request.body);
+          return Promise.reject(Object.assign(new Error("caught"), { status: 400 }));
+        },
+      };
+    }
+    await model.invoke(messages).catch((error: unknown) => {
       // The library refused the messages itself.
       if (body === "") {
         throw error;
@@ -170,7 +181,7 @@ describe("adaptMessages", () => {
 
   test("leaves the image block where the provider reads it", () => {
     expect(adaptMessages("anthropic", messages)).toBe(messages);
-    expect(adaptMessages("openai", messages)).toBe(messages);
+    expect(adaptMessages("openai", messages)).toEqual(messages);
   });
 
   test("gives bedrock a data address, which its converter reads as an image", () => {
@@ -194,14 +205,14 @@ describe("a skill read by the agent", () => {
     new ToolMessage({ tool_call_id: "call_1", name: "read_file", content: [{ type: "text", text: "Observe," }, { type: "text", text: "act, verify" }] }),
   ];
 
-  test.each(["anthropic", "openai", "openrouter", "ollama"] as const)("is sent to %s", async (provider) => {
+  test.each(["anthropic", "openai", "bedrock", "openrouter", "ollama"] as const)("is sent to %s", async (provider) => {
     const body = await bodySent(provider, adaptMessages(provider, messages));
     expect(body).toContain("Observe,");
     expect(body).toContain("act, verify");
   });
 
-  test("is one text for ollama, whose library refuses blocks", () => {
-    const adapted = adaptMessages("ollama", messages);
+  test.each(["ollama", "openai"] as const)("is one text for %s", (provider) => {
+    const adapted = adaptMessages(provider, messages);
     expect(adapted[2]).toMatchObject({ content: "Observe,\nact, verify", tool_call_id: "call_1", name: "read_file" });
     expect(messages[2]?.content).toHaveLength(2);
   });

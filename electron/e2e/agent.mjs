@@ -108,6 +108,13 @@ const scenarios = {
   "a search, then a report": async () => {
     use("search");
     const home = await app.page("chipper://home/");
+    // A home page that still says claude.ai while the agent is set up: nothing may leave.
+    const refused = await home.evaluate(`new Promise((resolve) => window.cefQuery({
+      request: JSON.stringify({ op: "home.go", mode: "ask", text: "private", target: "web" }),
+      onSuccess: () => resolve("sent"),
+      onFailure: (_code, message) => resolve(message),
+    }))`);
+    assert("a stale home page sent the text", refused.includes("nothing was sent"), refused);
     await home.fill("#q", "Find out about AI and write a report");
     await home.click("#go");
     const page = await panel();

@@ -53,7 +53,7 @@ async function act(message) {
 // ------------------------------------------------------------------ views
 
 function showSetup() {
-  $("setup").hidden = payload === null || payload.ready || view !== "chat";
+  $("setup").hidden = payload === null || payload.ready || payload.loading || view !== "chat";
 }
 
 /** A conversation can be opened once no task runs. */
@@ -320,7 +320,7 @@ function renderCards(state) {
 // ------------------------------------------------------------------ state
 
 function render() {
-  const { state, ready, reason } = payload;
+  const { state, ready, reason, loading } = payload;
   const conversation = current();
   showSetup();
   enableRows();
@@ -335,14 +335,18 @@ function render() {
   $("new-btn").disabled = state.running;
   const tokens = conversation?.tokens;
   const used = tokens && tokens.input + tokens.output > 0 ? `${tokens.input.toLocaleString()} tokens in, ${tokens.output.toLocaleString()} out` : "";
-  $("meta").textContent = [state.running && !state.paused && !state.approval && !state.question ? "Working…" : "", used].filter(Boolean).join(" · ");
+  const working = state.running && !state.paused && !state.approval && !state.question ? "Working…" : "";
+  $("meta").textContent = [loading ? "Reading the saved key…" : working, used].filter(Boolean).join(" · ");
 }
 
 function onEvent(event) {
   if (event?.type !== "agent.state") return;
   const wasRunning = payload?.state.running === true;
   payload = event;
-  if (wasRunning && !event.state.running) $("status").textContent = "The agent is done.";
+  if (wasRunning && !event.state.running) {
+    // The reason is announced by the error itself.
+    $("status").textContent = event.state.error === null ? "The agent is done." : "The agent stopped before the end.";
+  }
   render();
 }
 

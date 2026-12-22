@@ -160,6 +160,8 @@ let driver: FakeDriver;
 let closed: boolean;
 let group: number[];
 let opened: number;
+/** The tabs let go of, by the number they were opened with. */
+let released: number[];
 let agent: AgentCoordinator;
 let calls: number;
 /** The number of steps in each state the panel was told. */
@@ -179,6 +181,7 @@ beforeEach(async () => {
   closed = false;
   group = [];
   opened = 0;
+  released = [];
   calls = 0;
   told = [];
   agent = make();
@@ -197,6 +200,7 @@ function make(): AgentCoordinator {
       opened += 1;
       closed = false;
       group = [6 + opened];
+      const number = opened;
       return {
         get webContentsId() {
           return group.at(-1) ?? 0;
@@ -206,6 +210,9 @@ function make(): AgentCoordinator {
         },
         owns: (id) => group.includes(id),
         closed: () => closed,
+        release: () => {
+          released.push(number);
+        },
       };
     },
     settings, approvals, files, skillsDir: "/skills", allowLoopback: false,
@@ -304,6 +311,40 @@ describe("a task", () => {
     await rm(join(dir, "settings.json"));
     await settings.load();
     await expect(agent.ask("Go", null)).rejects.toThrow("no provider configured");
+    expect(link.sent).toEqual([]);
+  });
+
+  it("waits for the saved key, and a stop meanwhile starts nothing", async () => {
+    let decrypt = (): void => undefined;
+    settings = new AgentSettingsStore(dir, {
+      isAvailable: () => true,
+      encrypt: (text) => Buffer.from(text),
+      decrypt: async (data) => {
+        await new Promise<void>((resolve) => (decrypt = resolve));
+        return data.toString();
+      },
+    });
+    await settings.load();
+    agent = make();
+    const stopped = agent.ask("One", null);
+    await settle();
+    expect(agent.state().running).toBe(true);
+    expect(link.sent).toEqual([]);
+    agent.stop();
+    const asked = agent.ask("Two", null);
+    decrypt();
+    await Promise.all([stopped, asked]);
+    expect(link.of("start")).toMatchObject([{ prompt: "Two", config: { secrets: { apiKey: "sk-secret" } } }]);
+  });
+
+  it("a key that cannot be decrypted starts nothing and saves no conversation", async () => {
+    settings = new AgentSettingsStore(dir, { isAvailable: () => false, encrypt: (text) => Buffer.from(text), decrypt: (data) => data.toString() });
+    await settings.load();
+    agent = make();
+    await expect(agent.ask("Go", null)).rejects.toThrow("no provider configured");
+    expect(agent.state()).toMatchObject({ running: false, conversation: null });
+    expect(await files.list()).toEqual([]);
+    expect(await agent.test()).toBe("no provider configured");
     expect(link.sent).toEqual([]);
   });
 
@@ -934,6 +975,80 @@ describe("the user in the agent's tab", () => {
     expect((await call("snapshot")).ok).toBe(false);
     await call("open_url", { url: SHOP });
     expect(opened).toBe(2);
+  });
+});
+
+describe("letting go of the agent's tab", () => {
+  const end = (): void => {
+    link.emit({ type: "done", runId: runId(), text: "ok" });
+  };
+  const id = (): string => agent.state().conversation?.id ?? "";
+
+  it("it is kept for a follow-up, and let go when another conversation starts", async () => {
+    await start();
+    end();
+    await start(null, id());
+    end();
+    await settle();
+    expect(released).toEqual([]);
+    await start(null);
+    expect(released).toEqual([1]);
+  });
+
+  it("it is let go when the user takes it between two tasks", async () => {
+    await start();
+    agent.userActed(7);
+    agent.resume();
+    await settle();
+    expect(released).toEqual([]);
+    end();
+    agent.userActed(7);
+    await settle();
+    agent.userActed(7);
+    await settle();
+    expect(released).toEqual([1]);
+  });
+
+  it("it is let go when another conversation is opened, not when the same one is", async () => {
+    await start();
+    end();
+    const first = id();
+    await start(SHOP);
+    end();
+    expect(released).toEqual([1]);
+    await agent.open(id());
+    await settle();
+    expect(released).toEqual([1]);
+    await agent.open(first);
+    await settle();
+    expect(released).toEqual([1, 2]);
+  });
+
+  it("it is let go when its conversation is deleted", async () => {
+    await start();
+    await agent.deleteConversation(id());
+    await settle();
+    expect(released).toEqual([1]);
+  });
+
+  it("not before the action under way has ended", async () => {
+    driver.elements.set("e1", TAB);
+    await start();
+    end();
+    const first = id();
+    await start(SHOP);
+    let land = (): void => undefined;
+    driver.during = (operation) => (operation === "act" ? new Promise((resolve) => (land = resolve)) : undefined);
+    send("click", { ref: "e1" });
+    await settle();
+    agent.stop();
+    await agent.open(first);
+    await settle();
+    expect(released).toEqual([1]);
+    land();
+    await agent.flush();
+    await settle();
+    expect(released).toEqual([1, 2]);
   });
 });
 
