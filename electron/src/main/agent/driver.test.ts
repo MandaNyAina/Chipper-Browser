@@ -227,6 +227,14 @@ describe("CdpDriver", () => {
     });
   });
 
+  it("tells the address of every document a read came from, frames included", async () => {
+    port.addChild("s1", { frameId: "account", text: "Sales", elements: new Map(), hit: null });
+    for (const read of [() => driver.snapshot(), () => driver.readText(), () => driver.screenshot()]) {
+      await read();
+      expect(driver.sources()).toEqual(["https://main.example/", "https://account.example/"]);
+    }
+  });
+
   it("click sends press and release at the centre of the box", async () => {
     add(5, "Publish");
     expect(await driver.snapshot()).toBe('[e1] button "Publish"');

@@ -218,7 +218,7 @@ function required(args: Fields, key: string, max: number, multiline = false): st
 
 /** The model may mark an action as sensitive. Absent means it did not. */
 function sensitive(args: Fields): boolean {
-  const value = args.sensitive ?? false;
+  const value = args.sensitive === undefined ? false : args.sensitive;
   if (typeof value !== "boolean") {
     throw new ProtocolError("field `sensitive` must be a boolean");
   }

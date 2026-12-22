@@ -15,6 +15,10 @@ import { clipText } from "../shared/text";
 import { PopupPolicy } from "../shared/popup-policy";
 import { closeOnBlockedNavigation, tabToActivateAfterClose } from "../shared/popups";
 import type { AdEngine } from "./ad-engine";
+import { type AgentControl, controlTab } from "./agent/agent-tab";
+import type { AgentTab } from "./agent/coordinator";
+import { AGENT_VIEW_PREFERENCES } from "./agent/driver";
+import { type InputSource, isPress, type SeenInput } from "./agent/own-inputs";
 import { fetchIcon } from "./favicon-fetch";
 import type { BookmarkStore } from "./stores/bookmark-store";
 import type { BlocklistStore } from "./stores/blocklist-store";
@@ -68,6 +72,19 @@ export interface TabManagerDeps {
   readonly notify: (text: string) => void;
   /** Receives the whole tab list after every change (coalesced). */
   readonly changed: (tabs: readonly TabInfo[]) => void;
+  /** The user clicked, typed or navigated in a tab of the agent. */
+  readonly userActed?: (webContentsId: number) => void;
+}
+
+/** What makes a tab one of the agent's. */
+interface AgentHold {
+  readonly control: AgentControl;
+  /** The tabs of one {@link AgentTab}, the first one and the popups opened from it, oldest first. */
+  readonly group: Tab[];
+  /** Presses the agent sent: each may open one popup, like the user's. */
+  presses: number;
+  /** The last press in the tab was the agent's: a popup it opens is the agent's too. */
+  pressedLast: boolean;
 }
 
 interface Tab {
@@ -85,6 +102,8 @@ interface Tab {
   faviconGeneration: number;
   /** When the user last clicked or typed in the page, in ms since the epoch. */
   lastInputAt: number;
+  /** `null` for the user's own tabs: the agent never gets hold of one. */
+  agent: AgentHold | null;
 }
 
 /** Options of {@link TabManager.create}. */
@@ -141,9 +160,47 @@ export class TabManager {
 
   /** Opens a tab and returns its id. */
   create(options: CreateOptions = {}): number {
+    const tab = this.addTab(options, false);
+    if (options.background !== true) {
+      this.activate(tab.id);
+    }
+    this.load(tab, options.url ?? HOME_URL);
+    this.scheduleChanged();
+    return tab.id;
+  }
+
+  /**
+   * Opens a tab for the agent, behind the one the user looks at. A popup the agent opens from it
+   * becomes the current one, until it closes.
+   */
+  createAgentTab(): AgentTab {
+    const first = this.addTab({}, true);
+    this.holdForAgent(first, []);
+    this.scheduleChanged();
+    const group = first.agent?.group ?? [first];
+    const current = (): Tab => group.findLast((tab) => this.tabs.has(tab.id)) ?? first;
+    const controlOf = (tab: Tab): AgentControl => {
+      if (tab.agent === null) {
+        throw new Error("not a tab of the agent");
+      }
+      return tab.agent.control;
+    };
+    return {
+      get webContentsId() {
+        return current().contentsId;
+      },
+      get driver() {
+        return controlOf(current()).driver;
+      },
+      closed: () => !this.tabs.has(current().id),
+    };
+  }
+
+  private addTab(options: CreateOptions, forAgent: boolean): Tab {
     const id = this.nextId++;
+    const preferences = viewPreferences({ preload: this.deps.preloadPath, devTools: !app.isPackaged });
     const view = new WebContentsView({
-      webPreferences: viewPreferences({ preload: this.deps.preloadPath, devTools: !app.isPackaged }),
+      webPreferences: forAgent ? { ...preferences, ...AGENT_VIEW_PREFERENCES, backgroundThrottling: false } : preferences,
     });
     const openerId = options.openerId ?? null;
     const tab: Tab = {
@@ -156,19 +213,74 @@ export class TabManager {
       favicon: "",
       faviconGeneration: 0,
       lastInputAt: 0,
+      agent: null,
     };
     this.tabs.set(id, tab);
     this.byContents.set(tab.contentsId, id);
     this.order.push(id);
-    view.setVisible(false);
-    this.deps.host.window.contentView.addChildView(view);
-    this.wire(tab);
-    if (options.background !== true) {
-      this.activate(id);
+    if (forAgent) {
+      this.sink(tab);
+    } else {
+      view.setVisible(false);
+      this.deps.host.window.contentView.addChildView(view);
     }
-    this.load(tab, options.url ?? HOME_URL);
-    this.scheduleChanged();
-    return id;
+    this.wire(tab);
+    return tab;
+  }
+
+  /** Puts a tab of the agent behind all others. Not hidden: a hidden page is not drawn. */
+  private sink(tab: Tab): void {
+    this.deps.host.window.contentView.addChildView(tab.view, 0);
+    tab.view.setBounds(this.deps.host.tabArea());
+    tab.view.setVisible(true);
+  }
+
+  private holdForAgent(tab: Tab, group: Tab[]): void {
+    const control = controlTab(
+      tab.view.webContents,
+      (url) => this.isListed(url),
+      () => {
+        if (tab.agent !== null) {
+          tab.agent.presses += 1;
+          tab.agent.pressedLast = true;
+        }
+        tab.lastInputAt = Date.now();
+      },
+    );
+    group.push(tab);
+    tab.agent = { control, group, presses: 0, pressedLast: false };
+    this.watchUser(tab, tab.agent);
+  }
+
+  /**
+   * Tells when the user acts in a tab of the agent. No event reports every input: mouse events in a
+   * frame of another site only come as `before-mouse-event`.
+   */
+  private watchUser(tab: Tab, agent: AgentHold): void {
+    const { webContents } = tab.view;
+    const seen = (source: InputSource, input: SeenInput): void => {
+      if (isPress(input) && !agent.control.inputs.claims(source, input)) {
+        agent.pressedLast = false;
+        this.deps.userActed?.(tab.contentsId);
+      }
+    };
+    webContents.on("input-event", (_event, input) => {
+      seen("input-event", input);
+    });
+    webContents.on("before-mouse-event", (_event, input) => {
+      seen("before-mouse-event", input);
+    });
+    webContents.on("before-input-event", (_event, input) => {
+      seen("before-input-event", input);
+    });
+  }
+
+  /** The user sends a tab somewhere from the toolbar: it is theirs to drive. */
+  private takeOver(tab: Tab): void {
+    tab.untouchedPopup = false;
+    if (tab.agent !== null) {
+      this.deps.userActed?.(tab.contentsId);
+    }
   }
 
   /** Brings a tab to the foreground. */
@@ -180,9 +292,16 @@ export class TabManager {
     this.runFullscreen({ kind: "tab-activated", tab: id });
     const previous = this.active === null ? undefined : this.tabs.get(this.active);
     if (previous !== undefined && previous !== tab) {
-      previous.view.setVisible(false);
+      if (previous.agent === null) {
+        previous.view.setVisible(false);
+      } else {
+        this.sink(previous);
+      }
     }
     this.active = id;
+    if (tab.agent !== null) {
+      this.deps.host.window.contentView.addChildView(tab.view); // Back above the others.
+    }
     tab.view.setBounds(this.deps.host.tabArea());
     tab.view.setVisible(true);
     tab.view.webContents.focus();
@@ -230,7 +349,7 @@ export class TabManager {
     if (tab === undefined) {
       return;
     }
-    tab.untouchedPopup = false;
+    this.takeOver(tab);
     this.load(tab, resolveInput(input));
   }
 
@@ -238,7 +357,7 @@ export class TabManager {
   loadTrusted(id: number, url: string): void {
     const tab = this.tabs.get(id);
     if (tab !== undefined) {
-      tab.untouchedPopup = false;
+      this.takeOver(tab);
       this.load(tab, url);
     }
   }
@@ -287,10 +406,13 @@ export class TabManager {
     }
   }
 
-  /** Places the foreground tab's page under the toolbar (after a resize or a layout change). */
+  /** Places the pages that are drawn under the toolbar (after a resize or a layout change). */
   relayout(): void {
-    const tab = this.activeTab();
-    tab?.view.setBounds(this.deps.host.tabArea());
+    for (const tab of this.tabs.values()) {
+      if (tab.id === this.active || tab.agent !== null) {
+        tab.view.setBounds(this.deps.host.tabArea());
+      }
+    }
   }
 
   /**
@@ -346,7 +468,7 @@ export class TabManager {
   private drive(id: number, command: (contents: WebContents) => void): void {
     const tab = this.tabs.get(id);
     if (tab !== undefined) {
-      tab.untouchedPopup = false;
+      this.takeOver(tab);
       command(tab.view.webContents);
     }
   }
@@ -418,12 +540,18 @@ export class TabManager {
       this.deps.notify("This tab crashed. Reload it to try again.");
     });
     contents.on("input-event", (_event, input) => {
-      if (USER_GESTURE_INPUTS.has(input.type)) {
+      // The agent's presses are counted when they are sent.
+      if (USER_GESTURE_INPUTS.has(input.type) && tab.agent?.control.inputs.isSending(input) !== true) {
         tab.lastInputAt = Date.now();
         this.inputCount += 1;
       }
     });
     contents.on("enter-html-full-screen", () => {
+      if (tab.agent !== null && tab.id !== this.active) {
+        // The agent's click let a page behind ask for it: the user's window is not its to take.
+        leaveFullscreen(contents);
+        return;
+      }
       this.runFullscreen({ kind: "html-enter", tab: tab.id, osNow: this.deps.host.isOsFullscreen() });
     });
     contents.on("leave-html-full-screen", () => {
@@ -449,15 +577,30 @@ export class TabManager {
         targetUrl: url,
         isBlocked: (target) => this.deps.blocklist.isBlocked(target),
         adBlocked: this.deps.ads.shouldBlockPopup(url, opener.view.webContents.getURL()),
-        input: this.inputCount,
+        input: this.inputCount + (opener.agent?.presses ?? 0),
       },
       now,
     );
-    if (verdict.kind === "allow") {
+    if (verdict.kind === "allow" && opener.agent?.pressedLast === true) {
+      this.openForAgent(opener, opener.agent, url);
+    } else if (verdict.kind === "allow") {
       this.create({ url, openerId: opener.id, background: disposition === "background-tab" });
     } else if ("notify" in verdict && verdict.notify) {
       this.deps.notify(verdict.kind === "deny-no-gesture" ? "Pop-up blocked: the page opened it without a click" : "Pop-up blocked: one at a time");
     }
+  }
+
+  /** A popup the agent's own click opened. It comes to the front only where the user is watching. */
+  private openForAgent(opener: Tab, agent: AgentHold, url: string): void {
+    const tab = this.addTab({ openerId: opener.id }, true);
+    this.holdForAgent(tab, agent.group);
+    if (opener.id === this.active) {
+      this.activate(tab.id);
+    }
+    tab.agent?.control.load(url).catch(() => {
+      // `did-fail-load` reports it, and the agent sees what is on the page.
+    });
+    this.scheduleChanged();
   }
 
   /** Feeds the fullscreen reducer and runs what it decides (see `shared/fullscreen`). */
@@ -467,11 +610,7 @@ export class TabManager {
     if (effects.exitHtmlOf !== null) {
       const owner = this.tabs.get(effects.exitHtmlOf);
       if (owner !== undefined && !owner.view.webContents.isDestroyed()) {
-        // Electron has no exit call for HTML fullscreen: the top document's `exitFullscreen`
-        // unwinds the whole stack, iframes (where video players live) included.
-        owner.view.webContents.executeJavaScript("document.exitFullscreen()").catch(() => {
-          // Nothing was fullscreen any more, or the page is going away: nothing to undo.
-        });
+        leaveFullscreen(owner.view.webContents);
       }
     }
     if (effects.setOs !== null || effects.chromeHidden !== null) {
@@ -503,6 +642,14 @@ export class TabManager {
       }
     }
   }
+}
+
+function leaveFullscreen(contents: WebContents): void {
+  // Electron has no exit call for HTML fullscreen: the top document's `exitFullscreen`
+  // unwinds the whole stack, iframes (where video players live) included.
+  contents.executeJavaScript("document.exitFullscreen()").catch(() => {
+    // Nothing was fullscreen any more, or the page is going away: nothing to undo.
+  });
 }
 
 function hostOf(url: string): string {

@@ -131,6 +131,7 @@ describe("parseToolArgs", () => {
       ["click", {}],
       ["click", { ref: 1 }],
       ["click", { ref: "e1", sensitive: "no" }],
+      ["click", { ref: "e1", sensitive: null }],
       ["type", { ref: "e1" }],
       ["type", { ref: "e1", text: "a\u0000" }],
       ["select", { ref: "e1", value: 2 }],

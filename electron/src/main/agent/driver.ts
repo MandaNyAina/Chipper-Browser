@@ -47,6 +47,11 @@ export interface BrowserDriver {
   open(url: string): Promise<void>;
   snapshot(): Promise<string>;
   readText(): Promise<string>;
+  /**
+   * The addresses of the documents the latest snapshot, text or picture came from, frames included:
+   * a frame may show the user's account inside another site's page. Set even when the read failed.
+   */
+  sources(): readonly string[];
   /** `null`: the ref is stale. */
   inspect(ref: string): Promise<Inspected | null>;
   /** The element that gets the keys, or `null` when none has the focus. */
@@ -202,6 +207,14 @@ function sameLabel(name: string): string {
 /** Refused before anything was done, and trying again changes nothing. */
 class Refusal extends Error {}
 
+/** The input was sent, and what it did is not known. */
+export class UncertainError extends Error {}
+
+/** Whether an action that failed with `error` may have been done all the same: never repeat it. */
+export function mayHaveHappened(error: unknown): boolean {
+  return error instanceof UncertainError || error instanceof PageTimeoutError;
+}
+
 export class CdpDriver implements BrowserDriver {
   private readonly tracker: FrameTracker;
   /** The frames of the latest snapshot: a ref is only looked up in the documents it was made from. */
@@ -213,6 +226,7 @@ export class CdpDriver implements BrowserDriver {
   /** Fields once seen as secret, by node: they stay so in another frame, or shown as text. */
   private readonly secrets = new Set<string>();
   private queue: Promise<unknown> = Promise.resolve();
+  private readFrom = new Set<string>();
 
   constructor(
     port: DebuggerPort,
@@ -250,24 +264,15 @@ export class CdpDriver implements BrowserDriver {
   }
 
   snapshot(): Promise<string> {
-    return this.exclusive(() => this.settled(() => this.takeSnapshot()));
+    return this.exclusive(() => this.reading(() => this.settled(() => this.takeSnapshot())));
+  }
+
+  sources(): readonly string[] {
+    return [...this.readFrom];
   }
 
   readText(): Promise<string> {
-    return this.exclusive(() =>
-      this.settled(async () => {
-        const { list, complete } = await this.tracker.frames();
-        const scan = await this.scan(list);
-        const redact = redactor(scan.fields.values(), HIDDEN);
-        // Read past the limit, so that a secret cut by it is still recognised.
-        const read = await this.textOf(list, false);
-        const text = redact(read.text);
-        if (complete && read.complete && !scan.hidesText) {
-          return clipText(text, MAX_PAGE_TEXT_CHARS);
-        }
-        return `${PARTIAL}\n${clipText(text, MAX_PAGE_TEXT_CHARS - PARTIAL.length - 1)}`;
-      }),
-    );
+    return this.exclusive(() => this.reading(() => this.settled(() => this.takeText())));
   }
 
   inspect(ref: string): Promise<Inspected | null> {
@@ -393,15 +398,23 @@ export class CdpDriver implements BrowserDriver {
   }
 
   screenshot(): Promise<string> {
-    return this.exclusive(async () => {
-      for (let attempt = 1; attempt <= STABLE_ATTEMPTS; attempt++) {
-        const picture = await this.takePicture();
-        if (picture !== null) {
-          return picture;
-        }
-      }
-      throw new Error("the page keeps changing, or a part of it could not be checked for secret fields: no picture was taken");
-    });
+    return this.exclusive(() => this.reading(() => this.takeWholePicture()));
+  }
+
+  /** Runs a read, and notes the documents that are there before and after it. */
+  private async reading<T>(read: () => Promise<T>): Promise<T> {
+    this.readFrom = new Set([this.navigation.url()]);
+    const result = await read();
+    this.readFrom.add(this.navigation.url());
+    await this.settled(async () => this.noteSources((await this.tracker.frames()).list));
+    return result;
+  }
+
+  /** Fails when a document cannot be told: what it shows could be the user's account. */
+  private async noteSources(frames: readonly Frame[]): Promise<void> {
+    for (const frame of frames) {
+      this.readFrom.add(await this.tracker.call(frame, "address"));
+    }
   }
 
   /** One operation at a time, each with its own time limit. */
@@ -433,6 +446,7 @@ export class CdpDriver implements BrowserDriver {
     this.forget();
     await this.tracker.release();
     const { list, complete } = await this.tracker.frames();
+    await this.noteSources(list);
     const trees = await this.trees(list);
     // After the tree: a field that became secret meanwhile is seen as such.
     const { fields } = await this.scan(list);
@@ -452,6 +466,20 @@ export class CdpDriver implements BrowserDriver {
     this.frames = list;
     this.refs = refs;
     return complete && trees.complete ? text : `${PARTIAL}\n${text}`;
+  }
+
+  private async takeText(): Promise<string> {
+    const { list, complete } = await this.tracker.frames();
+    await this.noteSources(list);
+    const scan = await this.scan(list);
+    const redact = redactor(scan.fields.values(), HIDDEN);
+    // Read past the limit, so that a secret cut by it is still recognised.
+    const read = await this.textOf(list, false);
+    const text = redact(read.text);
+    if (complete && read.complete && !scan.hidesText) {
+      return clipText(text, MAX_PAGE_TEXT_CHARS);
+    }
+    return `${PARTIAL}\n${clipText(text, MAX_PAGE_TEXT_CHARS - PARTIAL.length - 1)}`;
   }
 
   private async scrollMiddle(down: boolean): Promise<void> {
@@ -495,6 +523,16 @@ export class CdpDriver implements BrowserDriver {
     }
   }
 
+  private async takeWholePicture(): Promise<string> {
+    for (let attempt = 1; attempt <= STABLE_ATTEMPTS; attempt++) {
+      const picture = await this.takePicture();
+      if (picture !== null) {
+        return picture;
+      }
+    }
+    throw new Error("the page keeps changing, or a part of it could not be checked for secret fields: no picture was taken");
+  }
+
   /** A picture without the secret fields, or `null` when the page changed while it was taken. */
   private async takePicture(): Promise<string | null> {
     const { version } = this.tracker;
@@ -502,6 +540,7 @@ export class CdpDriver implements BrowserDriver {
     if (!complete) {
       return null;
     }
+    await this.noteSources(list);
     const view = await this.tracker.call(this.rootOf(list), "viewport");
     const masked = new Map<string, { readonly field: Field; readonly before: string }>();
     try {
@@ -609,10 +648,10 @@ export class CdpDriver implements BrowserDriver {
       throw new Error(stopped);
     }
     if (outcome === "unknown") {
-      throw new Error(UNKNOWN);
+      throw new UncertainError(UNKNOWN);
     }
     if (this.tracker.dialogs > 0) {
-      throw new Error(DIALOG);
+      throw new UncertainError(DIALOG);
     }
   }
 
@@ -991,7 +1030,7 @@ export class CdpDriver implements BrowserDriver {
       });
     } catch (error) {
       await this.disarm(armed);
-      throw state.sent && !(error instanceof Refusal) ? new Error(UNKNOWN) : error;
+      throw state.sent && !(error instanceof Refusal) ? new UncertainError(UNKNOWN) : error;
     }
     const seen = await this.disarm(armed);
     const results = [...seen.values()];

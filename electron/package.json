@@ -13,6 +13,7 @@
     "lint": "eslint .",
     "test": "vitest run",
     "e2e:driver": "npm run build && electron e2e/driver",
+    "e2e:agent-tab": "npm run build && electron e2e/agent-tab",
     "start": "npm run build && electron .",
     "package": "npm run build && node scripts/package.mjs"
   },
