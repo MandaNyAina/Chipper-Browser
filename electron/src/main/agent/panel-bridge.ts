@@ -86,6 +86,9 @@ async function save(deps: PanelDeps, op: Extract<Op, { op: "settings.save" }>): 
   const settings = parseProviderSettings({ provider: op.provider, model: op.model, region: op.region, baseUrl: op.baseUrl });
   const secrets = usedSecrets(settings.provider, op.secrets);
   const view = deps.settings.view();
+  if (view.lockedReason !== null) {
+    throw new ConfigError(view.lockedReason);
+  }
   // Saved for this provider, and readable: otherwise nothing could run, and saving would drop the
   // key of the provider left.
   if (secrets === null && settings.provider !== "ollama" && !(view.hasSecret && view.settings?.provider === settings.provider)) {

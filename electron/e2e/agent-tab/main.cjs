@@ -3,8 +3,8 @@
 // per check, exit code 1 when one fails. No network; the window stays off the screen.
 "use strict";
 
-const { app, BaseWindow, utilityProcess, webContents } = require("electron");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { app, BaseWindow, BrowserWindow, utilityProcess, webContents } = require("electron");
+const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
@@ -67,7 +67,58 @@ const SCRIPT = (site) => ({
   text: "All done",
 });
 
+/**
+ * A link of the panel (ui/js/markdown.js): no way of clicking it may send a request. Chromium turns
+ * an Option-click on an `href` into a download, which leaves before anyone can ask.
+ */
+async function checkPanelLinks() {
+  const hits = [];
+  const server = createServer((request, response) => {
+    const files = {
+      "/panel": ["text/html", '<style>a{position:fixed;left:0;top:0;width:200px;height:200px}</style><script type="module" src="/page.js"></script>'],
+      "/page.js": ["text/javascript", 'import { renderMarkdown } from "./markdown.js";\ndocument.body.append(renderMarkdown(document, "[x](http://localhost:" + location.port + "/leak)"));'],
+      "/markdown.js": ["text/javascript", readFileSync(join(__dirname, "..", "..", "ui", "js", "markdown.js"))],
+    };
+    const [type, body] = files[request.url] ?? ["text/plain", "ok"];
+    if (files[request.url] === undefined && request.url !== "/favicon.ico") {
+      hits.push(request.url);
+    }
+    response.setHeader("content-type", type);
+    response.end(body);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const window = new BrowserWindow({ show: false, paintWhenInitiallyHidden: true, width: 400, height: 400 });
+  const { webContents: contents } = window;
+  let asked = 0;
+  let downloads = 0;
+  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  contents.session.on("will-download", (event) => {
+    downloads += 1;
+    event.preventDefault();
+  });
+  // As the panel does: the navigation is refused, and the question is asked instead.
+  contents.on("will-frame-navigate", (event) => {
+    asked += 1;
+    event.preventDefault();
+  });
+  await window.loadURL(`http://127.0.0.1:${server.address().port}/panel`);
+  await sleep(500);
+  contents.debugger.attach();
+  for (const [name, button, modifiers] of [["plain", "left", 0], ["option", "left", 1], ["command", "left", 4], ["shift", "left", 8], ["middle", "middle", 0]]) {
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await contents.debugger.sendCommand("Input.dispatchMouseEvent", { type, x: 50, y: 50, button, modifiers, clickCount: 1 });
+    }
+    await sleep(500);
+    check(`${name} click on a panel link sends nothing`, hits.length === 0 && downloads === 0, { hits, downloads });
+    check(`${name} click on a panel link ${button === "left" ? "asks" : "does nothing"}`, asked === (button === "left" ? 1 : 0), asked);
+    asked = 0;
+  }
+  window.destroy();
+  server.close();
+}
+
 async function run() {
+  await checkPanelLinks();
   const server = createServer((request, response) => {
     response.setHeader("content-type", "text/html;charset=utf-8");
     response.end((pages[request.url] ?? "none").replaceAll("PORT", String(server.address().port)));

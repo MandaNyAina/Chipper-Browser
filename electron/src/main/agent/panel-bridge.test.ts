@@ -86,6 +86,12 @@ describe("settings", () => {
     expect(JSON.parse(await anthropic({ apiKey: "sk-new" }))).toMatchObject({ hasSecret: true, secretUnreadable: false });
   });
 
+  it("a locked store says why, whatever was typed", async () => {
+    await writeFile(join(dir, "settings.json"), "{");
+    await deps.settings.load();
+    await expect(anthropic()).rejects.toThrow("could not be read");
+  });
+
   it("a provider that needs no key is saved without one", async () => {
     expect(JSON.parse(await anthropic({ provider: "ollama" }))).toMatchObject({ settings: { provider: "ollama" } });
   });

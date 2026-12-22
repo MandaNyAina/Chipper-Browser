@@ -6,7 +6,13 @@ import { beforeAll, describe, expect, it } from "vitest";
 class Fake {
   readonly children: (Fake | string)[] = [];
   readonly attributes: Record<string, string> = {};
+  readonly listeners: Record<string, (event: object) => void> = {};
+  readonly opened: string[] = [];
+  readonly ownerDocument = { location: { assign: (url: string) => this.opened.push(url) } };
   constructor(readonly tag: string) {}
+  addEventListener(type: string, listener: (event: object) => void): void {
+    this.listeners[type] = listener;
+  }
   append(...nodes: (Fake | string)[]): void {
     this.children.push(...nodes);
   }
@@ -59,8 +65,24 @@ describe("renderMarkdown", () => {
 
   it("an http link is shown with its address", () => {
     const out = render("see [the shop](https://example.com/a?b=1).");
-    expect(out.all("a").map((a) => a.attributes.href)).toEqual(["https://example.com/a?b=1"]);
+    expect(out.all("a")).toHaveLength(1);
     expect(out.textContent).toBe("see the shop (https://example.com/a?b=1).");
+  });
+
+  it("a link has no href, so that no modified click can download it, and opens by its handler", () => {
+    const [link] = render("[x](https://example.com/a)").all("a");
+    if (link === undefined) {
+      throw new Error("no link");
+    }
+    expect(link.attributes).toEqual({ role: "link", tabindex: "0" });
+    let prevented = 0;
+    const event = (key?: string) => ({ key, preventDefault: () => (prevented += 1) });
+    link.listeners.click?.(event());
+    link.listeners.keydown?.(event("Enter"));
+    link.listeners.keydown?.(event("a"));
+    expect(link.opened).toEqual(["https://example.com/a", "https://example.com/a"]);
+    expect(prevented).toBe(2);
+    expect(Object.keys(link.listeners).sort()).toEqual(["click", "keydown"]);
   });
 
   it("an address that is its own text is written once", () => {

@@ -23,6 +23,26 @@ function element(document, tag, text) {
   return node;
 }
 
+/**
+ * A link without `href`: Chromium makes a download of an Option-click on one that has it, and the
+ * request leaves before anyone is asked. Going there from a script always passes the main
+ * process's guard, which asks.
+ */
+function linkTo(document, address, label) {
+  const link = element(document, "a", label);
+  link.setAttribute("role", "link");
+  link.setAttribute("tabindex", "0");
+  const open = (event) => {
+    event.preventDefault();
+    link.ownerDocument.location.assign(address);
+  };
+  link.addEventListener("click", open);
+  link.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") open(event);
+  });
+  return link;
+}
+
 function inline(document, parent, text) {
   let from = 0;
   for (const match of text.matchAll(INLINE)) {
@@ -38,9 +58,7 @@ function inline(document, parent, text) {
     } else {
       // The address is always readable: the label is the model's, or the page's.
       const written = label === url || label === address;
-      const link = element(document, "a", written ? address : label);
-      link.href = address;
-      parent.append(link);
+      parent.append(linkTo(document, address, written ? address : label));
       if (!written) {
         const shown = element(document, "span", address);
         shown.className = "address";
