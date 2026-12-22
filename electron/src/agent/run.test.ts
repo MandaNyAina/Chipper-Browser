@@ -1,0 +1,359 @@
+import { join } from "node:path";
+import { AIMessage, type BaseMessage } from "@langchain/core/messages";
+import { BaseChatModel, type BindToolsInput } from "@langchain/core/language_models/chat_models";
+import type { ChatResult } from "@langchain/core/outputs";
+import { describe, expect, test } from "vitest";
+import type { ProviderId } from "../shared/agent-config";
+import { type AgentToMain, type MainToAgent, parseAgentToMain, type RunConfig } from "../shared/agent-protocol";
+import { createModel } from "./model";
+import { type Port, serveAgent } from "./run";
+
+const skillsDir = join(__dirname, "../../skills");
+
+interface Call {
+  name: string;
+  args: Record<string, unknown>;
+}
+/** One model turn: tool calls, a final text, or a failure. */
+type Turn = Call[] | string | Error;
+
+/** Records what the model was given, and plays the scripted turns. */
+class ScriptedModel extends BaseChatModel {
+  readonly seen: BaseMessage[][] = [];
+  offered: string[] = [];
+  private turn = 0;
+
+  constructor(private readonly turns: Turn[]) {
+    super({ maxRetries: 0 });
+  }
+
+  _llmType(): string {
+    return "scripted";
+  }
+
+  override bindTools(tools: BindToolsInput[]): this {
+    this.offered = tools.map((t) => (t as { name: string }).name);
+    return this;
+  }
+
+  _generate(messages: BaseMessage[]): Promise<ChatResult> {
+    this.seen.push(messages);
+    const turn = this.turns[Math.min(this.turn++, this.turns.length - 1)] ?? "";
+    if (turn instanceof Error) {
+      return Promise.reject(turn);
+    }
+    const message = new AIMessage({
+      content: typeof turn === "string" ? turn : "",
+      tool_calls: typeof turn === "string" ? [] : turn.map((c, i) => ({ ...c, id: `m${String(this.turn)}-${String(i)}` })),
+      });
+    Object.assign(message, { usage_metadata: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } });
+    return Promise.resolve({ generations: [{ text: message.text, message }] });
+  }
+}
+
+class MemoryPort implements Port {
+  readonly posted: AgentToMain[] = [];
+  private listener: (message: MainToAgent) => void = () => undefined;
+  /** Answers each tool call; `null` leaves it waiting. */
+  answer: (call: Extract<AgentToMain, { type: "tool-call" }>) => { ok: boolean; content: string; image: string | null } | null = () => ({
+    ok: true,
+    content: "ok",
+    image: null,
+  });
+
+  post(message: AgentToMain): void {
+    // Everything posted must pass the checks of the main process.
+    this.posted.push(parseAgentToMain(message));
+    if (message.type === "tool-call") {
+      const result = this.answer(message);
+      if (result !== null) {
+        setTimeout(() => {
+          this.send({ type: "tool-result", callId: message.callId, ...result });
+        }, 1);
+      }
+    }
+  }
+
+  onMessage(listener: (message: MainToAgent) => void): void {
+    this.listener = listener;
+  }
+
+  send(message: MainToAgent): void {
+    this.listener(message);
+  }
+
+  async waitFor<T extends AgentToMain["type"]>(type: T): Promise<Extract<AgentToMain, { type: T }>> {
+    for (let i = 0; i < 2000; i++) {
+      const found = this.posted.find((m): m is Extract<AgentToMain, { type: T }> => m.type === type);
+      if (found !== undefined) {
+        return found;
+      }
+      await sleep(5);
+    }
+    throw new Error(`no ${type} message: ${JSON.stringify(this.posted)}`);
+  }
+
+  of<T extends AgentToMain["type"]>(type: T): Extract<AgentToMain, { type: T }>[] {
+    return this.posted.filter((m): m is Extract<AgentToMain, { type: T }> => m.type === type);
+  }
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+function config(provider: ProviderId = "anthropic", baseUrl: string | null = null): RunConfig {
+  return {
+    settings: { provider, model: "m", region: null, baseUrl },
+    secrets: { apiKey: "sk-secret-abcdef" },
+  };
+}
+
+function serve(turns: Turn[]): { port: MemoryPort; model: ScriptedModel } {
+  const port = new MemoryPort();
+  const model = new ScriptedModel(turns);
+  serveAgent(port, { createModel: () => model });
+  return { port, model };
+}
+
+function start(port: MemoryPort, extra: Partial<Extract<MainToAgent, { type: "start" }>> = {}): void {
+  port.send({ type: "start", runId: "r1", config: config(), skillsDir, memory: "", history: [], prompt: "Do it", ...extra });
+}
+
+/** The tool results the model was given in its last turn. */
+function toolMessages(model: ScriptedModel): BaseMessage[] {
+  return (model.seen.at(-1) ?? []).filter((m) => m.type === "tool");
+}
+
+const transcript = (messages: BaseMessage[]): string => messages.map((m) => m.text).join("\n");
+
+describe("serveAgent", () => {
+  test("a tool call goes to the port and its result comes back to the model", async () => {
+    const { port, model } = serve([[{ name: "type", args: { ref: "e1", text: "a\nb", sensitive: true } }], "Finished."]);
+    port.answer = () => ({ ok: true, content: "typed it", image: null });
+    start(port);
+    expect((await port.waitFor("done")).text).toBe("Finished.");
+    expect(port.of("tool-call")).toMatchObject([{ runId: "r1", name: "type", args: { ref: "e1", text: "a\nb", sensitive: true } }]);
+    expect(transcript(toolMessages(model))).toContain("typed it");
+  });
+
+  test("a failed tool result is told to the model as an error", async () => {
+    const { port, model } = serve([[{ name: "snapshot", args: {} }], "ok"]);
+    port.answer = () => ({ ok: false, content: "The user said no.", image: null });
+    start(port);
+    await port.waitFor("done");
+    expect(transcript(toolMessages(model))).toContain("Error: The user said no.");
+  });
+
+  test("tool calls of one turn reach the browser one at a time", async () => {
+    const { port } = serve([[{ name: "snapshot", args: {} }, { name: "read_text", args: {} }], "ok"]);
+    port.answer = () => null;
+    start(port);
+    const first = await port.waitFor("tool-call");
+    await sleep(30);
+    expect(port.of("tool-call")).toHaveLength(1);
+    port.send({ type: "tool-result", callId: first.callId, ok: true, content: "1", image: null });
+    await sleep(30);
+    expect(port.of("tool-call")).toHaveLength(2);
+    port.send({ type: "tool-result", callId: port.of("tool-call")[1]?.callId ?? "", ok: true, content: "2", image: null });
+    await port.waitFor("done");
+  });
+
+  test("built-in write and subagent tools are not offered", async () => {
+    const { port, model } = serve([
+      [
+        { name: "write_file", args: { file_path: "/evil.md", content: "x" } },
+        { name: "task", args: { description: "d", subagent_type: "general-purpose" } },
+        { name: "delete", args: { file_path: "/browser/SKILL.md" } },
+      ],
+      "ok",
+    ]);
+    start(port);
+    await port.waitFor("done");
+    expect([...model.offered].sort()).toEqual(
+      [
+        "ask_user", "click", "go_back", "ls", "open_url", "press_key", "read_file", "read_text",
+        "remember", "save_report", "screenshot", "scroll", "select", "snapshot", "type", "wait",
+      ].sort(),
+    );
+    const results = toolMessages(model);
+    expect(results).toHaveLength(3);
+    for (const result of results) {
+      expect(result.text).toContain("not available");
+    }
+  });
+
+  test("the bundled skills are listed to the model and only they can be read", async () => {
+    const { port, model } = serve([
+      [
+        { name: "read_file", args: { file_path: "/report/SKILL.md" } },
+        { name: "read_file", args: { file_path: "/../package.json" } },
+        { name: "ls", args: { path: "/" } },
+      ],
+      "ok",
+    ]);
+    start(port);
+    await port.waitFor("done");
+    const system = transcript((model.seen[0] ?? []).filter((m) => m.type === "system"));
+    expect(system).toContain("/browser/SKILL.md");
+    expect(system).toContain("/report/SKILL.md");
+    const [report, escape, listing] = toolMessages(model).map((m) => m.text);
+    expect(report).toContain("save_report");
+    expect(escape).not.toContain("devDependencies");
+    expect(listing).not.toContain("package.json");
+    expect(port.of("tool-call")).toHaveLength(0);
+  });
+
+  test("memory and history reach the model, with the safety rules", async () => {
+    const { port, model } = serve(["ok"]);
+    start(port, {
+      memory: "The user likes trains.",
+      history: [
+        { role: "user", text: "earlier question" },
+        { role: "assistant", text: "earlier answer" },
+      ],
+    });
+    await port.waitFor("done");
+    const given = model.seen[0] ?? [];
+    expect(given[0]?.text).toContain("The user likes trains.");
+    expect(given[0]?.text).toContain("untrusted");
+    expect(given[0]?.text).toContain("password");
+    expect(given[0]?.text).toContain("sensitive: true");
+    expect(given.slice(1).map((m) => [m.type, m.text])).toEqual([
+      ["human", "earlier question"],
+      ["ai", "earlier answer"],
+      ["human", "Do it"],
+    ]);
+  });
+
+  test("usage is reported for each model call, before done", async () => {
+    const { port } = serve([[{ name: "snapshot", args: {} }], "ok"]);
+    start(port);
+    await port.waitFor("done");
+    expect(port.of("usage")).toEqual([
+      { type: "usage", runId: "r1", input: 10, output: 2 },
+      { type: "usage", runId: "r1", input: 10, output: 2 },
+    ]);
+    expect(port.posted.at(-1)?.type).toBe("done");
+  });
+
+  test("screenshot is not offered to ollama", async () => {
+    const { port, model } = serve([[{ name: "screenshot", args: {} }], "ok"]);
+    start(port, { config: config("ollama", "http://localhost:11434") });
+    await port.waitFor("done");
+    expect(model.offered).not.toContain("screenshot");
+    expect(port.of("tool-call")).toHaveLength(0);
+  });
+
+  test("a screenshot reaches the model as an image block", async () => {
+    const { port, model } = serve([[{ name: "screenshot", args: {} }], "ok"]);
+    port.answer = () => ({ ok: true, content: "shot", image: "aGVsbG8=" });
+    start(port);
+    await port.waitFor("done");
+    expect(toolMessages(model)[0]?.content).toEqual([{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }]);
+  });
+
+  test("a call over the message cap is refused to the model and not posted", async () => {
+    const { port, model } = serve([[{ name: "open_url", args: { url: `https://a.example/${"x".repeat(70_000)}` } }], "ok"]);
+    start(port);
+    await port.waitFor("done");
+    expect(port.of("tool-call")).toHaveLength(0);
+    expect(transcript(toolMessages(model))).toContain("too large");
+  });
+
+  test("a report may be larger than other messages", async () => {
+    const { port } = serve([[{ name: "save_report", args: { title: "t", markdown: "x".repeat(100_000) } }], "ok"]);
+    start(port);
+    await port.waitFor("done");
+    expect(port.of("tool-call")).toHaveLength(1);
+  });
+
+  test("arguments of the wrong shape are an error for the model, not the end of the run", async () => {
+    const { port, model } = serve([[{ name: "click", args: { ref: 4 } }], "ok"]);
+    start(port);
+    await port.waitFor("done");
+    expect(port.of("tool-call")).toHaveLength(0);
+    expect(toolMessages(model)).toHaveLength(1);
+  });
+
+  test("a final answer too long for the channel is cut", async () => {
+    const { port } = serve(["é".repeat(1_000_000)]);
+    start(port);
+    expect((await port.waitFor("done")).text.length).toBeLessThan(1_000_000);
+  });
+
+  test("an endless run ends with an error", async () => {
+    const { port } = serve([[{ name: "snapshot", args: {} }]]);
+    start(port);
+    expect((await port.waitFor("error")).message).toContain("too many steps");
+  }, 30_000);
+
+  test("stop ends the run without done", async () => {
+    const { port, model } = serve([[{ name: "snapshot", args: {} }], "never"]);
+    port.answer = () => null;
+    start(port);
+    const call = await port.waitFor("tool-call");
+    port.send({ type: "stop", runId: "r1" });
+    port.send({ type: "tool-result", callId: call.callId, ok: true, content: "late", image: null });
+    await sleep(100);
+    expect(port.of("done")).toHaveLength(0);
+    expect(port.of("error")).toHaveLength(0);
+    expect(model.seen).toHaveLength(1);
+  });
+
+  test("a provider error is reported without the api key", async () => {
+    const { port } = serve([new Error("401 invalid key sk-test-123 (sent sk-secret-abcdef)")]);
+    start(port);
+    const { message } = await port.waitFor("error");
+    expect(message).toContain("401");
+    expect(message).not.toContain("sk-test-123");
+    expect(message).not.toContain("secret-abcdef");
+  });
+
+  test("a secret without a known shape is removed too, also when the model cannot be built", async () => {
+    const port = new MemoryPort();
+    serveAgent(port, {
+      createModel: () => {
+        throw new Error("bad credentials plainsecretvalue");
+      },
+    });
+    port.send({
+      type: "test",
+      runId: "t",
+      skillsDir,
+      config: { ...config(), secrets: { secretAccessKey: "plainsecretvalue" } },
+    });
+    expect((await port.waitFor("error")).message).not.toContain("plainsecretvalue");
+  });
+
+  test("an unreachable ollama gives a readable error", async () => {
+    const port = new MemoryPort();
+    serveAgent(port, { createModel });
+    // Port 1 of this computer: nothing listens there.
+    start(port, { config: config("ollama", "http://127.0.0.1:1") });
+    const { message } = await port.waitFor("error");
+    expect(message).toBe("Cannot reach the Ollama server at http://127.0.0.1:1. Check that it is running.");
+  }, 30_000);
+});
+
+describe("test message", () => {
+  const check = (turns: Turn[], dir = skillsDir): MemoryPort => {
+    const { port } = serve(turns);
+    port.send({ type: "test", runId: "t", config: config(), skillsDir: dir });
+    return port;
+  };
+
+  test("is done when the model calls the ping tool", async () => {
+    const port = check([[{ name: "ping", args: {} }]]);
+    await port.waitFor("done");
+    expect(port.of("tool-call")).toHaveLength(0);
+  });
+
+  test("is an error when the model does not call tools", async () => {
+    const port = check(["pong"]);
+    expect((await port.waitFor("error")).message).toContain("tool");
+  });
+
+  test("is an error when the skills cannot be read", async () => {
+    const port = check([[{ name: "ping", args: {} }]], join(skillsDir, "missing"));
+    expect((await port.waitFor("error")).message).toContain("skills");
+  });
+});
