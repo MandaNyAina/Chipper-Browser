@@ -1,0 +1,71 @@
+/** Types shared by the parts of the Ask agent: actions, decisions and remembered approvals. */
+
+export type ActionKind = "open_url" | "click" | "type" | "select" | "press_key" | "remember";
+
+/** What the browser found about the element an action aims at. The page controls all of it. */
+export interface ElementFacts {
+  readonly role: string;
+  readonly name: string;
+  readonly tag: string;
+  readonly inputType: string | null;
+  readonly href: string | null;
+  readonly inForm: boolean;
+  readonly searchField: boolean;
+  /** A password or card field: never read, never filled. */
+  readonly secret: boolean;
+  readonly expandable: boolean;
+}
+
+export interface Amount {
+  readonly value: number;
+  /** ISO 4217 code. */
+  readonly currency: string;
+}
+
+/** Everything the policy knows about one action. */
+export interface ActionFacts {
+  readonly kind: ActionKind;
+  readonly pageUrl: string | null;
+  /** The address of an `open_url`, or the href of the link acted on. */
+  readonly targetUrl: string | null;
+  readonly element: ElementFacts | null;
+  readonly key: string | null;
+  readonly visitedOrigins: readonly string[];
+  /** Accounts already read in this conversation: their data is in the model's context. */
+  readonly taintedOrigins: readonly string[];
+  readonly accounts: readonly string[];
+  readonly modelFlaggedSensitive: boolean;
+  /** The total shown on the page, `null` when it cannot be read without ambiguity. */
+  readonly total: Amount | null;
+  /** Tests only: lets the agent reach pages served on this computer. */
+  readonly allowLoopback: boolean;
+}
+
+export type AskReason =
+  | "leaves-account"
+  | "composed-url"
+  | "purchase"
+  | "write"
+  | "form-submit"
+  | "unknown-control"
+  | "memory";
+
+export type Decision =
+  | { readonly verdict: "allow" }
+  | { readonly verdict: "ask"; readonly reason: AskReason }
+  | { readonly verdict: "deny"; readonly reason: "forbidden-target" | "secret-field" };
+
+/** One "Always" the user granted: this action, on this element, at this address. */
+export interface ApprovalRule {
+  readonly id: string;
+  readonly kind: ActionKind;
+  readonly reason: AskReason;
+  readonly origin: string;
+  /** Path, query and fragment: `?post=1` and `?post=2` are different pages. */
+  readonly path: string;
+  readonly role: string;
+  readonly name: string;
+  /** The most a purchase may cost; `null` for every other reason. */
+  readonly maxAmount: Amount | null;
+  readonly createdAt: string;
+}

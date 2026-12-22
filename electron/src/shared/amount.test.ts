@@ -1,0 +1,45 @@
+import { describe, expect, it } from "vitest";
+import { extractTotal } from "./amount";
+
+describe("extractTotal", () => {
+  it.each([
+    ["Total: 49,90 €", 49.9, "EUR"],
+    ["Total $1,249.00", 1249, "USD"],
+    ["Subtotal $40.00\nShipping $9.00\nOrder total:\n\n$49.00\nPay now", 49, "USD"],
+    ["Sous-total 40 €\nTotal TTC\t1\u202f249,50\u00a0€", 1249.5, "EUR"],
+    ["Total (3 items): £12", 12, "GBP"],
+    ["Total: $50.00 CAD", 50, "CAD"],
+    ["Total: CA$50.00", 50, "CAD"],
+    ["Total: EUR 1.249,00", 1249, "EUR"],
+    ["Total: $20\nTotal to pay: $20.00", 20, "USD"],
+    // Three digits after the only separator: thousands, the larger reading.
+    ["Total: 1.249 €", 1249, "EUR"],
+  ])("reads %j", (text, value, currency) => {
+    expect(extractTotal(text)).toEqual({ value, currency });
+  });
+
+  it.each([
+    ["no total", "Shoes 49,90 €"],
+    ["an empty page", ""],
+    ["only a subtotal", "Subtotal: $40\nSub-total: $40\nSous-total : 40 €"],
+    ["two different totals", "Total: $20\nTotal: $30"],
+    ["the same value in two currencies", "Total: $20\nTotal: 20 €"],
+    ["two amounts on the line", "Total: $20 $30"],
+    ["a total without a currency", "Total: 1249.00"],
+    ["an unreadable total next to a readable one", "Total: 1249.00\nTotal: $5"],
+    ["an amount before the word", "$900 total\nTotal: $5"],
+    ["a total that is not the price", "Total savings: $5\nAmount due: $500"],
+    ["a recurring total", "Total: $5 / month"],
+    ["a partial total", "Total due today: $5"],
+    ["a negative total", "Total: -$5"],
+    ["mixed separators", "Total: $1,249,00"],
+    ["split decimals", "Total: 49€90"],
+    ["contradicting currencies", "Total: €50 USD"],
+    ["an unknown currency", "Total: ¥500"],
+    ["digits of another script", "Total: $5\u0660"],
+    ["an invisible character", "Total: $5\u200b0"],
+    ["a word holding total", "Totally free: $5"],
+  ])("finds nothing with %s", (_name, text) => {
+    expect(extractTotal(text)).toBeNull();
+  });
+});
