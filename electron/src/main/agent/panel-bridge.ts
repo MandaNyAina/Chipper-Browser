@@ -4,7 +4,7 @@
  */
 
 import { BridgeError, type Op } from "../../shared/bridge";
-import { ConfigError, DEFAULT_MODELS, parseProviderSettings, type ProviderSecrets } from "../../shared/agent-config";
+import { ConfigError, DEFAULT_MODELS, parseProviderSettings, type ProviderId, type ProviderSecrets } from "../../shared/agent-config";
 import { type AgentFiles, AgentFilesError } from "../stores/agent-files";
 import type { AgentSettingsStore } from "../stores/agent-settings-store";
 import { ApprovalError, type ApprovalStore } from "../stores/approval-store";
@@ -22,6 +22,8 @@ export interface PanelDeps {
   readonly approvals: ApprovalStore;
   readonly files: AgentFiles;
   readonly setPanel: (open: boolean) => void;
+  /** The settings changed: the panel has to hear whether a task can start. */
+  readonly changed: () => void;
   readonly openSettings: () => void;
   /** Shows a file in the Finder. */
   readonly reveal: (path: string) => void;
@@ -63,23 +65,34 @@ function settingsState({ settings, approvals }: PanelDeps): string {
   });
 }
 
-async function save(deps: PanelDeps, op: Extract<Op, { op: "settings.save" }>): Promise<string> {
-  const settings = parseProviderSettings({ provider: op.provider, model: op.model, region: op.region, baseUrl: op.baseUrl });
-  let secrets: ProviderSecrets | null = op.secrets;
-  if (secrets !== null && settings.provider === "bedrock" && (secrets.accessKeyId?.trim() === "" || secrets.secretAccessKey?.trim() === "")) {
+/** The typed keys this provider uses, or `null` when none was typed. */
+function usedSecrets(provider: ProviderId, typed: ProviderSecrets | null): ProviderSecrets | null {
+  if (typed === null || provider === "ollama") {
+    return null;
+  }
+  const { apiKey = "", accessKeyId = "", secretAccessKey = "" } = typed;
+  if (provider !== "bedrock") {
+    return apiKey.trim() === "" ? null : { apiKey };
+  }
+  const given = [accessKeyId, secretAccessKey].filter((key) => key.trim() !== "").length;
+  if (given === 1) {
     // The two replace the saved pair together: one alone would drop the other.
     throw new ConfigError("Enter both AWS keys, or leave both empty to keep the saved ones.");
   }
-  // Only the keys this provider uses: a field left filled for another one is not stored.
-  if (secrets !== null) {
-    secrets =
-      settings.provider === "bedrock"
-        ? { accessKeyId: secrets.accessKeyId ?? "", secretAccessKey: secrets.secretAccessKey ?? "" }
-        : settings.provider === "ollama"
-          ? null
-          : { apiKey: secrets.apiKey ?? "" };
+  return given === 0 ? null : { accessKeyId, secretAccessKey };
+}
+
+async function save(deps: PanelDeps, op: Extract<Op, { op: "settings.save" }>): Promise<string> {
+  const settings = parseProviderSettings({ provider: op.provider, model: op.model, region: op.region, baseUrl: op.baseUrl });
+  const secrets = usedSecrets(settings.provider, op.secrets);
+  const view = deps.settings.view();
+  // Saved for this provider, and readable: otherwise nothing could run, and saving would drop the
+  // key of the provider left.
+  if (secrets === null && settings.provider !== "ollama" && !(view.hasSecret && view.settings?.provider === settings.provider)) {
+    throw new ConfigError(settings.provider === "bedrock" ? "Enter both AWS keys." : "Enter the API key.");
   }
   await deps.settings.saveProvider(settings, secrets);
+  deps.changed();
   return settingsState(deps);
 }
 

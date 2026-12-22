@@ -61,7 +61,7 @@ const TEST_TIMEOUT_MS = 45_000;
 const NOT_READY = "no provider configured";
 const DIED = "The agent stopped unexpectedly.";
 const FAILED = "The task failed.";
-const STOPPED = "The task was stopped.";
+const STOPPED = "The task was stopped. An action already under way may still have gone through: check the site.";
 const NOT_SAVED = "The conversation could not be saved, so the task was stopped.";
 
 interface Test {
@@ -439,6 +439,12 @@ export class AgentCoordinator {
       // After the action in progress, if any: it cannot be taken back, so it is recorded.
       this.previous = run.work
         .then(() => this.save(conversation))
+        .then(() => {
+          // What the action under way did is only now in the conversation.
+          if (this.conversation === conversation) {
+            this.notify();
+          }
+        })
         .catch((cause: unknown) => {
           if (this.run === null && this.conversation === conversation) {
             this.error ??= failureOf(cause);

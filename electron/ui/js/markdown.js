@@ -9,7 +9,9 @@ const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|\[([^[\]\n]{1,500})\]\(([^()[\]\s]
 function webAddress(url) {
   try {
     const parsed = new URL(url);
-    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : null;
+    const web = parsed.protocol === "http:" || parsed.protocol === "https:";
+    // A name before the host passes for the host.
+    return web && parsed.username === "" && parsed.password === "" ? parsed.href : null;
   } catch {
     return null;
   }

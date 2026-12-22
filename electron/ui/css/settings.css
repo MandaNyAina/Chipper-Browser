@@ -55,6 +55,11 @@ textarea {
   resize: vertical;
 }
 
+.hint {
+  margin-top: calc(-1 * var(--s-3));
+  font-size: var(--t-small);
+}
+
 .saved {
   display: inline-block;
   margin-bottom: var(--s-3);

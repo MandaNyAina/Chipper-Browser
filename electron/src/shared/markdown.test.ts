@@ -50,7 +50,7 @@ describe("renderMarkdown", () => {
   });
 
   it("a javascript: link is not a link", () => {
-    for (const url of ["javascript:alert", "data:text/html,x", "file:///etc/passwd", "chipper://settings/", "/relative"]) {
+    for (const url of ["javascript:alert", "data:text/html,x", "file:///etc/passwd", "chipper://settings/", "/relative", "https://me@evil.example/", "https://a:b@evil.example/"]) {
       const out = render(`[click](${url})`);
       expect(out.all("a"), url).toEqual([]);
       expect(out.textContent, url).toBe(`[click](${url})`);

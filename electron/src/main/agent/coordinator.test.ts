@@ -13,6 +13,8 @@ import { type BrowserDriver, type Inspected, UncertainError } from "./driver";
 
 type Result = Extract<MainToAgent, { type: "tool-result" }>;
 
+const STOPPED = "The task was stopped. An action already under way may still have gone through: check the site.";
+
 const BUTTON: ElementFacts = {
   role: "button", name: "Publish", tag: "button", inputType: "button", href: null,
   inForm: false, searchField: false, secret: false, expandable: false, unique: true,
@@ -160,6 +162,8 @@ let group: number[];
 let opened: number;
 let agent: AgentCoordinator;
 let calls: number;
+/** The number of steps in each state the panel was told. */
+let told: number[];
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "chipper-coordinator-"));
@@ -176,6 +180,7 @@ beforeEach(async () => {
   group = [];
   opened = 0;
   calls = 0;
+  told = [];
   agent = make();
 });
 
@@ -204,7 +209,7 @@ function make(): AgentCoordinator {
       };
     },
     settings, approvals, files, skillsDir: "/skills", allowLoopback: false,
-    changed: () => undefined,
+    changed: ({ conversation }) => told.push(conversation?.steps.length ?? 0),
   });
 }
 
@@ -713,12 +718,39 @@ describe("the user's accounts", () => {
 });
 
 describe("the end of a run", () => {
+  it("an action that lands after a stop is shown once it is saved", async () => {
+    driver.elements.set("e1", TAB);
+    await start();
+    let land = (): void => undefined;
+    let clicking = false;
+    driver.during = (operation) => {
+      if (operation !== "act") {
+        return undefined;
+      }
+      clicking = true;
+      return new Promise<void>((resolve) => {
+        land = resolve;
+      });
+    };
+    send("click", { ref: "e1" });
+    await until(() => clicking);
+    agent.stop();
+    expect(agent.state().error).toBe(STOPPED);
+    expect(told.at(-1)).toBe(2);
+    land();
+    await agent.flush();
+    await settle();
+    expect(driver.done).toEqual(["click e1"]);
+    expect(told.at(-1)).toBe(3);
+    expect((await saved())?.steps.at(-1)).toMatchObject({ tool: "click", status: "done" });
+  });
+
   it("a late answer after stop does nothing", async () => {
     await start();
     send("click", { ref: "e1" });
     const asked = await request();
     agent.stop();
-    expect(agent.state()).toMatchObject({ running: false, approval: null, error: "The task was stopped." });
+    expect(agent.state()).toMatchObject({ running: false, approval: null, error: STOPPED });
     await agent.answer(asked.id, "once", null);
     await agent.answer(asked.id, "always", null);
     await settle();

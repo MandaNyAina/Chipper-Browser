@@ -197,8 +197,9 @@ export class AppWindow implements TabHost {
         resolve();
       });
     });
-    // The navigation itself is refused by the rules of every view (see `main`).
-    view.webContents.on("will-navigate", (event) => {
+    // The navigation itself is refused by the rules of every view (see `main`), already at
+    // `will-frame-navigate`: `will-navigate` then never comes.
+    view.webContents.on("will-frame-navigate", (event) => {
       if (/^https?:/iu.test(event.url)) {
         this.openLink(event.url);
       }

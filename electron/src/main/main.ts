@@ -4,8 +4,9 @@
  */
 
 import { join } from "node:path";
-import { Menu, app, ipcMain, safeStorage, session, shell, utilityProcess, type MenuItemConstructorOptions } from "electron";
+import { Menu, app, dialog, ipcMain, safeStorage, session, shell, utilityProcess, type MenuItemConstructorOptions } from "electron";
 import { secureDnsOptions } from "../shared/dns";
+import { linkQuestion } from "../shared/link";
 import { classifySender } from "../shared/sender";
 import { browserUserAgent } from "../shared/user-agent";
 import { AdEngine } from "./ad-engine";
@@ -202,8 +203,32 @@ async function main(): Promise<void> {
       coordinator?.userActed(id);
     },
   });
+  // Asked here, not in the panel page: nothing the page shows can stand in for the answer.
+  let asking = false;
   openLink = (url) => {
-    tabs.create({ url });
+    const question = linkQuestion(url);
+    if (question === null) {
+      appWindow.emit({ type: "notice", text: "This link cannot be opened." });
+      return;
+    }
+    if (asking) {
+      return;
+    }
+    asking = true;
+    const { address, message, detail } = question;
+    void dialog
+      .showMessageBox(appWindow.window, { type: "warning", message, detail, buttons: ["Cancel", "Open"], defaultId: 0, cancelId: 0 })
+      .then(({ response }) => {
+        if (response === 1) {
+          tabs.create({ url: address });
+        }
+      })
+      .catch((error: unknown) => {
+        log(`agent: a link could not be asked about (${describeError(error)})`);
+      })
+      .finally(() => {
+        asking = false;
+      });
   };
 
   const host = new AgentHost({ fork: (path, args, options) => utilityProcess.fork(path, args, options), isPackaged: app.isPackaged, env: process.env });
@@ -245,6 +270,7 @@ async function main(): Promise<void> {
     approvals,
     files: agentFiles,
     setPanel,
+    changed: tellAgentState,
     openSettings: () => {
       tabs.openInternal(SETTINGS_URL);
     },

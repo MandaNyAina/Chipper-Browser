@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -32,7 +32,7 @@ beforeEach(async () => {
   });
   const approvals = new ApprovalStore(dir);
   await Promise.all([settings.load(), approvals.load()]);
-  deps = { coordinator, settings, approvals, files: new AgentFiles(dir), setPanel: vi.fn(), openSettings: vi.fn(), reveal: vi.fn() };
+  deps = { coordinator, settings, approvals, files: new AgentFiles(dir), changed: vi.fn(), setPanel: vi.fn(), openSettings: vi.fn(), reveal: vi.fn() };
 });
 afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
@@ -62,6 +62,37 @@ describe("settings", () => {
     await save({ accessKeyId: "a", secretAccessKey: "b" });
     await expect(save({ accessKeyId: "new" })).rejects.toThrow("Enter both AWS keys");
     expect(deps.settings.credentials()?.secrets).toEqual({ accessKeyId: "a", secretAccessKey: "b" });
+  });
+
+  const anthropic = (fields: object = {}) =>
+    run({ op: "settings.save", provider: "anthropic", model: "", region: "", baseUrl: "", apiKey: "", accessKeyId: "", secretAccessKey: "", ...fields });
+
+  it("a provider without a typed or saved key is refused, and the working key stays", async () => {
+    await anthropic({ apiKey: "sk-a" });
+    for (const fields of [{ provider: "openai" }, { provider: "openai", accessKeyId: "left-over" }]) {
+      await expect(anthropic(fields)).rejects.toThrow("Enter the API key.");
+    }
+    await expect(save({})).rejects.toThrow("Enter both AWS keys.");
+    expect(deps.settings.credentials()).toMatchObject({ settings: { provider: "anthropic" }, secrets: { apiKey: "sk-a" } });
+    await anthropic({ model: "other", accessKeyId: "left-over" });
+    expect(deps.settings.credentials()?.secrets).toEqual({ apiKey: "sk-a" });
+  });
+
+  it("a saved key that cannot be read has to be typed again", async () => {
+    await writeFile(join(dir, "secrets.bin"), "garbage");
+    await deps.settings.load();
+    await expect(anthropic()).rejects.toThrow("Enter the API key.");
+    expect(await readFile(join(dir, "secrets.bin"), "utf8")).toBe("garbage");
+    expect(JSON.parse(await anthropic({ apiKey: "sk-new" }))).toMatchObject({ hasSecret: true, secretUnreadable: false });
+  });
+
+  it("a provider that needs no key is saved without one", async () => {
+    expect(JSON.parse(await anthropic({ provider: "ollama" }))).toMatchObject({ settings: { provider: "ollama" } });
+  });
+
+  it("the panel is told after a save", async () => {
+    await anthropic({ apiKey: "sk-a" });
+    expect(deps.changed).toHaveBeenCalledTimes(1);
   });
 
   it("the accounts are saved as hosts", async () => {

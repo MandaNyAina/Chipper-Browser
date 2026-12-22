@@ -52,11 +52,22 @@ async function act(message) {
 
 // ------------------------------------------------------------------ views
 
+function showSetup() {
+  $("setup").hidden = payload === null || payload.ready || view !== "chat";
+}
+
+/** A conversation can be opened once no task runs. */
+function enableRows() {
+  const running = payload?.state.running === true;
+  for (const open of document.querySelectorAll("#conversations .open")) open.disabled = running || open.dataset.readable !== "true";
+}
+
 function show(next) {
   view = next;
   $("list").hidden = view !== "list";
   $("report").hidden = view !== "report";
   $("chat").hidden = view !== "chat";
+  showSetup();
   $("list-btn").setAttribute("aria-expanded", String(view === "list"));
 }
 
@@ -68,14 +79,13 @@ async function openList() {
 }
 
 function fillList(conversations) {
-  const running = payload?.state.running === true;
   $("no-conversations").hidden = conversations.length > 0;
   $("conversations").replaceChildren(
     ...conversations.map((conversation) => {
       const item = node("li");
       const open = node("button", "open");
       open.type = "button";
-      open.disabled = !conversation.readable || running;
+      open.dataset.readable = String(conversation.readable);
       open.append(node("span", "", conversation.title));
       const date = conversation.createdAt ? new Date(conversation.createdAt).toLocaleString() : "Cannot be read";
       open.append(node("small", "", date));
@@ -103,6 +113,7 @@ function fillList(conversations) {
       return item;
     }),
   );
+  enableRows();
 }
 
 async function openReport(name) {
@@ -311,7 +322,8 @@ function renderCards(state) {
 function render() {
   const { state, ready, reason } = payload;
   const conversation = current();
-  $("setup").hidden = ready || view !== "chat";
+  showSetup();
+  enableRows();
   $("setup-text").textContent = reason ?? "No provider configured. Choose a model provider and give its key to use the agent.";
   renderLog(conversation);
   renderCards(state);
