@@ -8,11 +8,12 @@
  * anything else is stopped. Refs only name elements of the latest snapshot.
  */
 
+import { randomUUID } from "node:crypto";
 import type { ElementFacts } from "../../shared/agent-types";
 import { type AxNode, type AxRef, buildSnapshot, MAX_PAGE_TEXT_CHARS, nameOf, propertyOf, roleOf } from "../../shared/ax-snapshot";
 import { clipText, plainWords } from "../../shared/text";
 import { type DebuggerPort, type Frame, FrameTracker, type Handle, PageTimeoutError } from "./frames";
-import type { DomFacts } from "./page-library";
+import type { DomFacts, GuardResult } from "./page-library";
 
 export type { DebuggerPort } from "./frames";
 
@@ -23,7 +24,7 @@ export interface Inspected {
   readonly position: string;
   /**
    * The text of the whole page, frames included, to read a total from. Empty when it could not
-   * be read whole: a second total may be in what is missing.
+   * be read whole, or would hold a secret: a second total may be in what is missing.
    */
   readonly pageText: string;
   /**
@@ -31,6 +32,11 @@ export interface Inspected {
    * clicked goes there, not to the site of the tab.
    */
   readonly frameUrl: string;
+  /**
+   * Stands for this element as it was described here. An action needs it, once: it is refused when
+   * the element is not the same any more, even if it was inspected again since.
+   */
+  readonly token: string;
 }
 
 export interface BrowserDriver {
@@ -44,10 +50,11 @@ export interface BrowserDriver {
   inspect(ref: string): Promise<Inspected | null>;
   /** The element that gets the keys, or `null` when none has the focus. */
   inspectFocused(): Promise<Inspected | null>;
-  click(ref: string): Promise<void>;
-  type(ref: string, text: string): Promise<void>;
-  select(ref: string, value: string): Promise<void>;
-  pressKey(key: string): Promise<void>;
+  click(ref: string, token: string): Promise<void>;
+  type(ref: string, text: string, token: string): Promise<void>;
+  select(ref: string, value: string, token: string): Promise<void>;
+  /** `token` is that of `inspectFocused`, or `null` if it found nothing: Enter is then refused. */
+  pressKey(key: string, token: string | null): Promise<void>;
   scroll(direction: "up" | "down"): Promise<void>;
   goBack(): Promise<void>;
   /** A PNG in base64, at most {@link MAX_SCREENSHOT_WIDTH} pixels wide. */
@@ -73,9 +80,30 @@ const MAX_BOXES = 5;
 const READ_ATTEMPTS = 3;
 const READ_RETRY_MS = 300;
 
+/** More text fields than this are not checked for secrets: the page is not read at all. */
+const MAX_FIELDS = 2000;
+const MAX_TOKENS = 100;
+const OPEN_TIMEOUT_MS = 30_000;
+const STABLE_ATTEMPTS = 3;
+/** A guard stops by itself after this. The input must be sent well before. */
+const GUARD_MS = 10_000;
+const ACT_WITHIN_MS = 5000;
+
+const HIDDEN = "•••";
+/**
+ * In the name of an element, with an invisible character: the policy asks about a name it cannot
+ * read. Otherwise a page could blank "Buy" out of a label by putting that word in a password field.
+ */
+const HIDDEN_NAME = "•••\u2060";
+const PARTIAL = "(a part of the page could not be read)";
+
 const STALE = "this ref is stale: take a new snapshot";
 const CHANGED = "the element changed since it was checked: take a new snapshot";
 const COVERED = "another element covers this one: nothing was clicked";
+const UNCHECKED = "this element was not checked: inspect it first";
+const UNSTABLE = "the page keeps changing, or a part of it does not respond: nothing was done";
+const UNKNOWN = "the result is unknown: take a new snapshot to see it, and do not repeat the action";
+const DIALOG = "the page opened a dialog, which was closed without accepting it: take a new snapshot to see the result";
 
 const POINTER_EVENTS = ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "auxclick"];
 const TEXT_EVENTS = ["beforeinput"];
@@ -116,6 +144,7 @@ interface DomNode {
   readonly children?: readonly DomNode[];
   readonly shadowRoots?: readonly DomNode[];
   readonly contentDocument?: DomNode;
+  readonly shadowRootType?: string;
 }
 
 /** An element found again, in the frame it was seen in. */
@@ -124,6 +153,22 @@ interface Located {
   readonly handle: Handle;
   readonly backendNodeId: number;
 }
+
+/** What `inspect` told, and of which element. */
+interface Checked {
+  /** `null` for the focused element. */
+  readonly ref: string | null;
+  readonly at: Located;
+  readonly facts: string;
+}
+
+interface Scan {
+  readonly fields: ReadonlyMap<string, Field>;
+  /** The page has shadow roots whose text cannot be read. */
+  readonly hidesText: boolean;
+}
+
+type Outcome = "hit" | "stray" | "gone" | "unknown";
 
 interface Field extends Located {
   readonly secret: boolean;
@@ -139,6 +184,9 @@ function sameLabel(name: string): string {
   return plainWords(name).join(" ") || name.trim();
 }
 
+/** Refused before anything was done, and trying again changes nothing. */
+class Refusal extends Error {}
+
 export class CdpDriver implements BrowserDriver {
   private readonly tracker: FrameTracker;
   /** The frames of the latest snapshot: a ref is only looked up in the documents it was made from. */
@@ -146,10 +194,10 @@ export class CdpDriver implements BrowserDriver {
   private refs: ReadonlyMap<string, AxRef> = new Map();
   /** Never reused, so an old ref cannot name an element of a new snapshot. */
   private nextRef = 1;
-  /** What was last said of each ref; an action on something else is refused. */
-  private readonly checked = new Map<string, string>();
-  /** The element `inspectFocused` described; `null` for none, `undefined` before any call. */
-  private focused: { readonly at: Located; readonly facts: string } | null | undefined;
+  private readonly tokens = new Map<string, Checked>();
+  /** Fields once seen as secret, by node: they stay so in another frame, or shown as text. */
+  private readonly secrets = new Set<string>();
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(
     port: DebuggerPort,
@@ -166,24 +214,214 @@ export class CdpDriver implements BrowserDriver {
     return this.navigation.title();
   }
 
-  async open(url: string): Promise<void> {
-    this.forget();
-    await this.navigation.load(url);
+  open(url: string): Promise<void> {
+    return this.exclusive(async () => {
+      this.forget();
+      this.secrets.clear();
+      this.tracker.start();
+      const loading = this.navigation.load(url);
+      let timer: NodeJS.Timeout | undefined;
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error("the page is still loading: take a snapshot to see what is there"));
+        }, OPEN_TIMEOUT_MS);
+      });
+      try {
+        await Promise.race([loading, timeout]);
+      } finally {
+        clearTimeout(timer);
+      }
+    });
   }
 
-  async snapshot(): Promise<string> {
-    return this.settled(() => this.takeSnapshot());
+  snapshot(): Promise<string> {
+    return this.exclusive(() => this.settled(() => this.takeSnapshot()));
+  }
+
+  readText(): Promise<string> {
+    return this.exclusive(() =>
+      this.settled(async () => {
+        const { list, complete } = await this.tracker.frames();
+        const scan = await this.scan(list);
+        const redact = redactor(scan.fields.values(), HIDDEN);
+        // Read past the limit, so that a secret cut by it is still recognised.
+        const read = await this.textOf(list, false);
+        const text = redact(read.text);
+        if (complete && read.complete && !scan.hidesText) {
+          return clipText(text, MAX_PAGE_TEXT_CHARS);
+        }
+        return `${PARTIAL}\n${clipText(text, MAX_PAGE_TEXT_CHARS - PARTIAL.length - 1)}`;
+      }),
+    );
+  }
+
+  inspect(ref: string): Promise<Inspected | null> {
+    return this.exclusive(async () => {
+      const at = await this.locate(ref);
+      return at === null ? null : this.describe(at, ref);
+    });
+  }
+
+  inspectFocused(): Promise<Inspected | null> {
+    return this.exclusive(async () => {
+      const at = await this.findFocused();
+      if (at === null) {
+        return null;
+      }
+      const inspected = await this.describe(at, null);
+      if (inspected === null) {
+        throw new Error("the focus moved: try again");
+      }
+      return inspected;
+    });
+  }
+
+  click(ref: string, token: string): Promise<void> {
+    return this.exclusive(async () => {
+      const { at, facts } = await this.require(ref, token);
+      if (await this.tracker.call(at.frame, "disabled", at.handle)) {
+        throw new Error("the element is disabled");
+      }
+      if (await this.tracker.call(at.frame, "isFrame", at.handle)) {
+        throw new Error("this is a frame: act on an element inside it");
+      }
+      await this.tracker.send("DOM.scrollIntoViewIfNeeded", { objectId: at.handle.objectId }, at.frame.sessionId);
+      await this.tracker.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...(await this.clickPoint(at)) });
+      const outcome = await this.guarded(at, POINTER_EVENTS, async (sending) => {
+        // The page saw the pointer come: everything is checked again.
+        await this.ensureUnchanged(at, facts);
+        const press = { ...(await this.clickPoint(at)), button: "left", clickCount: 1 };
+        sending();
+        await this.tracker.send("Input.dispatchMouseEvent", { type: "mousePressed", buttons: 1, ...press });
+        await this.tracker.send("Input.dispatchMouseEvent", { type: "mouseReleased", buttons: 0, ...press });
+      });
+      this.report(outcome, COVERED);
+    });
+  }
+
+  type(ref: string, text: string, token: string): Promise<void> {
+    return this.exclusive(async () => {
+      const { at, facts } = await this.require(ref, token);
+      const state = { byValue: false };
+      const outcome = await this.guarded(at, TEXT_EVENTS, async (sending) => {
+        await this.ensureUnchanged(at, facts);
+        sending();
+        const prepared = await this.tracker.call(at.frame, "prepare", at.handle, text);
+        if ("error" in prepared) {
+          throw new Refusal(prepared.error);
+        }
+        if ("insert" in prepared) {
+          // Text, never keys: a line break in it cannot send a form.
+          await this.tracker.send("Input.insertText", { text: prepared.insert });
+        } else {
+          state.byValue = true; // No input event to wait for.
+        }
+      });
+      this.report(state.byValue && outcome === "unknown" ? "hit" : outcome, "the focus moved to another element: nothing was typed");
+    });
+  }
+
+  select(ref: string, value: string, token: string): Promise<void> {
+    return this.exclusive(async () => {
+      const { at } = await this.require(ref, token);
+      const failure = await this.tracker.call(at.frame, "choose", at.handle, value);
+      if (failure !== null) {
+        throw new Error(failure);
+      }
+      this.report("hit", "");
+    });
+  }
+
+  pressKey(key: string, token: string | null): Promise<void> {
+    return this.exclusive(async () => {
+      const known = KEYS.get(key);
+      if (known === undefined) {
+        throw new Error("this key is not allowed");
+      }
+      if (token === null && key === "Enter") {
+        throw new Error("no element has the focus: Enter was not pressed");
+      }
+      const checked = token === null ? null : this.take(token, null);
+      const { code, command } = known;
+      const event = { key, code: key, windowsVirtualKeyCode: code };
+      const outcome = await this.guarded(checked?.at ?? null, KEY_EVENTS, async (sending) => {
+        const now = await this.findFocused();
+        const same =
+          checked === null || now === null
+            ? checked === now
+            : now.backendNodeId === checked.at.backendNodeId &&
+              now.frame.frameId === checked.at.frame.frameId &&
+              // The handle dies with its document: this also tells a new page from the old one.
+              (await this.factsOf(checked.at)) === checked.facts;
+        if (!same) {
+          throw new Error("the focus moved since it was checked: nothing was pressed");
+        }
+        sending();
+        await this.tracker.send(
+          "Input.dispatchKeyEvent",
+          key === "Enter"
+            ? { type: "keyDown", ...event, text: "\r", unmodifiedText: "\r" }
+            : { type: "rawKeyDown", ...event, commands: command === undefined ? [] : [command] },
+        );
+        await this.tracker.send("Input.dispatchKeyEvent", { type: "keyUp", ...event });
+      });
+      this.report(outcome, "the focus moved: nothing was pressed");
+    });
+  }
+
+  scroll(direction: "up" | "down"): Promise<void> {
+    return this.exclusive(() => this.scrollMiddle(direction === "down"));
+  }
+
+  goBack(): Promise<void> {
+    return this.exclusive(() => this.openPrevious());
+  }
+
+  screenshot(): Promise<string> {
+    return this.exclusive(async () => {
+      for (let attempt = 1; attempt <= STABLE_ATTEMPTS; attempt++) {
+        const picture = await this.takePicture();
+        if (picture !== null) {
+          return picture;
+        }
+      }
+      throw new Error("the page keeps changing, or a part of it could not be checked for secret fields: no picture was taken");
+    });
+  }
+
+  /** One operation at a time, each with its own time limit. */
+  private exclusive<T>(operation: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(() => {
+      this.tracker.begin();
+      return operation();
+    });
+    this.queue = next.catch(() => undefined);
+    return next;
+  }
+
+  /** Reads again when the page was being replaced, as it is right after a click. */
+  private async settled<T>(read: () => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await read();
+      } catch (error) {
+        if (error instanceof PageTimeoutError || error instanceof Refusal || attempt === READ_ATTEMPTS) {
+          throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, READ_RETRY_MS));
+      }
+    }
   }
 
   private async takeSnapshot(): Promise<string> {
     this.forget();
     await this.tracker.release();
-    const { list } = await this.tracker.frames();
-    const nodes = (await this.trees(list)).nodes;
+    const { list, complete } = await this.tracker.frames();
+    const trees = await this.trees(list);
     // After the tree: a field that became secret meanwhile is seen as such.
-    const fields = await this.fields(list);
-    const redact = redactor([...fields.values()]);
-    const readable = nodes.map((node): AxNode => {
+    const { fields } = await this.scan(list);
+    const redact = redactor(fields.values(), HIDDEN);
+    const readable = trees.nodes.map((node): AxNode => {
       const field = fields.get(keyOf(node.sessionId ?? "", node.backendDOMNodeId ?? -1));
       return {
         ...node,
@@ -197,149 +435,10 @@ export class CdpDriver implements BrowserDriver {
     this.nextRef += refs.size;
     this.frames = list;
     this.refs = refs;
-    return text;
+    return complete && trees.complete ? text : `${PARTIAL}\n${text}`;
   }
 
-  async readText(): Promise<string> {
-    return this.settled(async () => {
-      const { list } = await this.tracker.frames();
-      const redact = redactor([...(await this.fields(list)).values()]);
-      // Read past the limit, so that a secret cut by it is still recognised.
-      const { text } = await this.textOf(list, MAX_TOTAL_TEXT_CHARS);
-      return clipText(redact(text), MAX_PAGE_TEXT_CHARS);
-    });
-  }
-
-  /** Reads again when the page was being replaced, as it is right after a click. */
-  private async settled<T>(read: () => Promise<T>): Promise<T> {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await read();
-      } catch (error) {
-        if (error instanceof PageTimeoutError || attempt === READ_ATTEMPTS) {
-          throw error;
-        }
-        await new Promise((resolve) => setTimeout(resolve, READ_RETRY_MS));
-      }
-    }
-  }
-
-  async inspect(ref: string): Promise<Inspected | null> {
-    const at = await this.locate(ref);
-    if (at === null) {
-      return null;
-    }
-    const inspected = await this.describe(at);
-    if (inspected === null) {
-      return null;
-    }
-    this.checked.set(ref, inspected.facts);
-    return inspected.result;
-  }
-
-  async inspectFocused(): Promise<Inspected | null> {
-    this.focused = undefined;
-    const at = await this.findFocused();
-    if (at === null) {
-      this.focused = null;
-      return null;
-    }
-    const inspected = await this.describe(at);
-    if (inspected === null) {
-      throw new Error("the focus moved: try again");
-    }
-    this.focused = { at, facts: inspected.facts };
-    return inspected.result;
-  }
-
-  async click(ref: string): Promise<void> {
-    const at = await this.require(ref);
-    if (await this.tracker.call(at.frame, "disabled", at.handle)) {
-      throw new Error("the element is disabled");
-    }
-    await this.tracker.send("DOM.scrollIntoViewIfNeeded", { objectId: at.handle.objectId }, at.frame.sessionId);
-    await this.tracker.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...(await this.clickPoint(at)) });
-    // The page saw the pointer come: everything is checked again.
-    await this.ensureUnchanged(ref, at);
-    const point = await this.clickPoint(at);
-    const seen = await this.guarded(at, POINTER_EVENTS, async () => {
-      const press = { ...point, button: "left", clickCount: 1 };
-      await this.tracker.send("Input.dispatchMouseEvent", { type: "mousePressed", buttons: 1, ...press });
-      await this.tracker.send("Input.dispatchMouseEvent", { type: "mouseReleased", buttons: 0, ...press });
-    });
-    if (seen === "stray") {
-      throw new Error(COVERED);
-    }
-    if (seen === "none") {
-      throw new Error("the click did not reach the element: nothing was clicked");
-    }
-  }
-
-  async type(ref: string, text: string): Promise<void> {
-    const at = await this.require(ref);
-    const sent = { text: false };
-    const seen = await this.guarded(at, TEXT_EVENTS, async () => {
-      const prepared = await this.tracker.call(at.frame, "prepare", at.handle, text);
-      if ("error" in prepared) {
-        throw new Error(prepared.error);
-      }
-      if ("insert" in prepared) {
-        // Text, never keys: a line break in it cannot send a form.
-        await this.tracker.send("Input.insertText", { text: prepared.insert });
-        sent.text = true;
-      }
-    });
-    if (seen === "stray") {
-      throw new Error("the focus moved to another element: nothing was typed");
-    }
-    if (sent.text && seen === "none") {
-      throw new Error("the text did not reach the field");
-    }
-  }
-
-  async select(ref: string, value: string): Promise<void> {
-    const at = await this.require(ref);
-    const failure = await this.tracker.call(at.frame, "choose", at.handle, value);
-    if (failure !== null) {
-      throw new Error(failure);
-    }
-  }
-
-  async pressKey(key: string): Promise<void> {
-    const known = KEYS.get(key);
-    if (known === undefined) {
-      throw new Error("this key is not allowed");
-    }
-    const checked = this.focused;
-    this.focused = undefined;
-    const now = await this.findFocused();
-    if (checked !== undefined) {
-      const same =
-        checked === null || now === null
-          ? checked === now
-          : now.backendNodeId === checked.at.backendNodeId &&
-            now.frame.frameId === checked.at.frame.frameId &&
-            // The handle dies with its document: this also tells a new page from the old one.
-            (await this.factsOf(checked.at)) === checked.facts;
-      if (!same) {
-        throw new Error("the focus moved since it was checked: nothing was pressed");
-      }
-    }
-    const { code, command } = known;
-    const event = { key, code: key, windowsVirtualKeyCode: code };
-    const seen = await this.guarded(now, KEY_EVENTS, async () => {
-      await this.tracker.send(
-        "Input.dispatchKeyEvent",
-        key === "Enter" ? { type: "keyDown", ...event, text: "\r", unmodifiedText: "\r" } : { type: "rawKeyDown", ...event, commands: command === undefined ? [] : [command] },
-      );
-      await this.tracker.send("Input.dispatchKeyEvent", { type: "keyUp", ...event });
-    });
-    if (seen === "stray") {
-      throw new Error("the focus moved: nothing was pressed");
-    }
-  }
-
-  async scroll(direction: "up" | "down"): Promise<void> {
+  private async scrollMiddle(down: boolean): Promise<void> {
     const { list } = await this.tracker.frames();
     // What is in the middle of the page, down to the innermost frame there.
     const path: { readonly frame: Frame; readonly middle: Handle | null }[] = [];
@@ -351,13 +450,13 @@ export class CdpDriver implements BrowserDriver {
     }
     // Not a wheel event: its scrolling is animated, and nothing moves while the tab is hidden.
     for (const { frame, middle } of path.reverse()) {
-      if (await this.tracker.call(frame, "scroll", middle, direction === "down")) {
+      if (await this.tracker.call(frame, "scroll", middle, down)) {
         return;
       }
     }
   }
 
-  async goBack(): Promise<void> {
+  private async openPrevious(): Promise<void> {
     const { currentIndex, entries } = await this.tracker.send<History>("Page.getNavigationHistory");
     const previous = entries[currentIndex - 1];
     if (previous === undefined || !/^https?:/iu.test(previous.url)) {
@@ -380,36 +479,39 @@ export class CdpDriver implements BrowserDriver {
     }
   }
 
-  async screenshot(): Promise<string> {
+  /** A picture without the secret fields, or `null` when the page changed while it was taken. */
+  private async takePicture(): Promise<string | null> {
+    const { version } = this.tracker;
     const { list, complete } = await this.tracker.frames();
     if (!complete) {
-      throw new Error("a part of the page could not be checked for secret fields: try again");
+      return null;
     }
-    const root = this.rootOf(list);
-    const view = await this.tracker.call(root, "viewport");
-    const masked: { readonly field: Field; readonly before: string }[] = [];
+    const view = await this.tracker.call(this.rootOf(list), "viewport");
+    const masked = new Map<string, { readonly field: Field; readonly before: string }>();
     try {
-      for (const field of (await this.fields(list, true)).values()) {
+      for (const [key, field] of (await this.scan(list)).fields) {
         if (field.secret) {
           const before = await this.tracker.call(field.frame, "mask", field.handle);
           if (before === null) {
             throw new Error("a secret field could not be hidden");
           }
-          masked.push({ field, before });
+          masked.set(key, { field, before });
         }
       }
       // The picture has `scale` pixels per CSS pixel on this screen.
       let scale = Math.min(1, MAX_SCREENSHOT_WIDTH / (view.width * view.scale));
-      for (;;) {
+      let picture: string;
+      do {
         const clip = { x: view.scrollX, y: view.scrollY, width: view.width, height: view.height, scale };
-        const { data } = await this.tracker.send<{ data: string }>("Page.captureScreenshot", { format: "png", clip });
-        if (data.length <= MAX_SCREENSHOT_CHARS) {
-          return data;
-        }
+        ({ data: picture } = await this.tracker.send<{ data: string }>("Page.captureScreenshot", { format: "png", clip }));
         scale /= 2;
-      }
+      } while (picture.length > MAX_SCREENSHOT_CHARS);
+      const after = (await this.scan(list)).fields;
+      const isWhole = this.tracker.version === version && [...after].every(([key, field]) => !field.secret || masked.has(key));
+      return isWhole ? picture : null;
     } finally {
-      await Promise.allSettled(masked.map(({ field, before }) => this.tracker.call(field.frame, "unmask", field.handle, before)));
+      this.tracker.allowCleanup();
+      await Promise.allSettled([...masked.values()].map(({ field, before }) => this.tracker.call(field.frame, "unmask", field.handle, before)));
     }
   }
 
@@ -428,8 +530,7 @@ export class CdpDriver implements BrowserDriver {
   private forget(): void {
     this.refs = new Map();
     this.frames = [];
-    this.checked.clear();
-    this.focused = undefined;
+    this.tokens.clear();
   }
 
   private rootOf(frames: readonly Frame[]): Frame {
@@ -455,35 +556,66 @@ export class CdpDriver implements BrowserDriver {
     return (await this.domFacts(at)) === null ? null : at;
   }
 
-  /** The element of a ref, unchanged since `inspect` described it. */
-  private async require(ref: string): Promise<Located> {
+  /** What a token stands for. It serves once. */
+  private take(token: string, ref: string | null): Checked {
+    const checked = this.tokens.get(token);
+    if (checked?.ref !== ref) {
+      throw new Error(UNCHECKED);
+    }
+    this.tokens.delete(token);
+    return checked;
+  }
+
+  /** The element of a ref, as it was when `token` was given. */
+  private async require(ref: string, token: string): Promise<{ readonly at: Located; readonly facts: string }> {
     const at = await this.locate(ref);
     if (at === null) {
       throw new Error(STALE);
     }
-    await this.ensureUnchanged(ref, at);
-    return at;
+    const { facts } = this.take(token, ref);
+    await this.ensureUnchanged(at, facts);
+    return { at, facts };
   }
 
-  private async ensureUnchanged(ref: string, at: Located): Promise<void> {
+  private async ensureUnchanged(at: Located, checked: string): Promise<void> {
     const facts = await this.factsOf(at);
     if (facts === null) {
       throw new Error(STALE);
     }
-    const checked = this.checked.get(ref);
-    if (checked !== undefined && checked !== facts) {
+    if (checked !== facts) {
       throw new Error(CHANGED);
+    }
+  }
+
+  /** Turns what the guards saw into an answer. Only a stopped event is sure to have done nothing. */
+  private report(outcome: Outcome, stopped: string): void {
+    if (outcome === "stray") {
+      throw new Error(stopped);
+    }
+    if (outcome === "unknown") {
+      throw new Error(UNKNOWN);
+    }
+    if (this.tracker.dialogs > 0) {
+      throw new Error(DIALOG);
     }
   }
 
   private async domFacts(at: Located): Promise<DomFacts | null> {
     try {
-      return await this.tracker.call(at.frame, "facts", at.handle);
+      const facts = await this.tracker.call(at.frame, "facts", at.handle);
+      if (facts === null) {
+        return null;
+      }
+      const key = keyOf(at.frame.sessionId, at.backendNodeId);
+      if (facts.secret) {
+        this.secrets.add(key);
+      }
+      return { ...facts, secret: this.secrets.has(key) };
     } catch (error) {
       if (error instanceof PageTimeoutError) {
         throw error;
       }
-      return null; // The document of the handle is gone.
+      return null; // Its document is gone, or it cannot be read.
     }
   }
 
@@ -499,12 +631,13 @@ export class CdpDriver implements BrowserDriver {
       at.frame.sessionId,
     );
     const node = nodes.find((one) => one.backendDOMNodeId === at.backendNodeId);
-    return factsText(dom, node);
+    return factsText(dom, node, await this.tracker.call(at.frame, "address"));
   }
 
-  private async describe(at: Located): Promise<{ readonly result: Inspected; readonly facts: string } | null> {
+  private async describe(at: Located, ref: string | null): Promise<Inspected | null> {
     const { list, complete } = await this.tracker.frames();
     const trees = await this.trees(list);
+    const scan = await this.scan(list);
     const dom = await this.domFacts(at);
     if (dom === null) {
       return null;
@@ -514,18 +647,28 @@ export class CdpDriver implements BrowserDriver {
     const name = node === undefined ? "" : nameOf(node);
     const label = sameLabel(name);
     const twins = trees.nodes.filter((one) => one.ignored !== true && roleOf(one) === role && sameLabel(nameOf(one)) === label);
-    const whole = complete && trees.complete;
-    const text = await this.textOf(list, MAX_TOTAL_TEXT_CHARS);
+    const read = await this.textOf(list, true);
+    const isWhole = complete && read.complete && !scan.hidesText && redactor(scan.fields.values(), HIDDEN)(read.text) === read.text;
     const place = await this.tracker.call(at.frame, "place", at.handle);
     const index = node === undefined ? 0 : twins.indexOf(node) + 1;
+    const frameUrl = await this.tracker.call(at.frame, "address");
+    const token = randomUUID();
+    this.tokens.set(token, { ref, at, facts: factsText(dom, node, frameUrl) });
+    const [oldest] = this.tokens.keys();
+    if (this.tokens.size > MAX_TOKENS && oldest !== undefined) {
+      this.tokens.delete(oldest);
+    }
     return {
-      facts: factsText(dom, node),
-      result: {
-        element: { role, name, ...dom, unique: whole && node !== undefined && twins.length === 1 },
-        position: `${place} (${String(index)} of ${String(twins.length)})`,
-        pageText: complete && text.complete ? text.text : "",
-        frameUrl: await this.tracker.call(at.frame, "address"),
+      element: {
+        role,
+        name: redactor(scan.fields.values(), HIDDEN_NAME)(name),
+        ...dom,
+        unique: complete && trees.complete && node !== undefined && twins.length === 1,
       },
+      position: `${place} (${String(index)} of ${String(twins.length)})`,
+      pageText: isWhole ? read.text : "",
+      frameUrl,
+      token,
     };
   }
 
@@ -558,13 +701,13 @@ export class CdpDriver implements BrowserDriver {
     return { nodes: all, complete };
   }
 
-  private async textOf(frames: readonly Frame[], limit: number): Promise<{ readonly text: string; readonly complete: boolean }> {
+  private async textOf(frames: readonly Frame[], withFields: boolean): Promise<{ readonly text: string; readonly complete: boolean }> {
     const texts: string[] = [];
     let complete = true;
-    let left = limit;
+    let left = MAX_TOTAL_TEXT_CHARS;
     for (const frame of frames) {
       try {
-        const read = await this.tracker.call(frame, "text", left);
+        const read = await this.tracker.call(frame, "text", left, withFields);
         complete &&= read.complete;
         left -= read.text.length;
         if (read.text !== "") {
@@ -581,17 +724,20 @@ export class CdpDriver implements BrowserDriver {
   }
 
   /**
-   * The fields that hold typed text, in every frame and shadow root, closed ones included. With
-   * `strict`, fails when one is in a frame that appeared meanwhile.
+   * The fields that hold typed text, in every frame and shadow root, closed ones included. A field
+   * that cannot be read is secret. Fails when there are too many, or one in a frame that is not in
+   * `frames`: nothing of the page is then shown.
    */
-  private async fields(frames: readonly Frame[], strict = false): Promise<ReadonlyMap<string, Field>> {
-    const found = new Map<string, Field>();
+  private async scan(frames: readonly Frame[]): Promise<Scan> {
+    const fields = new Map<string, Field>();
+    let hidesText = false;
     for (const root of frames.filter((frame) => frame.isSessionRoot)) {
       const { sessionId } = root;
       const document = await this.tracker.send<{ root: DomNode }>("DOM.getDocument", { depth: -1, pierce: true }, sessionId);
       const stack: { readonly node: DomNode; readonly frameId: string }[] = [{ node: document.root, frameId: root.frameId }];
       for (let item = stack.pop(); item !== undefined; item = stack.pop()) {
         const { node, frameId } = item;
+        hidesText ||= node.shadowRootType === "closed";
         for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? [])]) {
           stack.push({ node: child, frameId });
         }
@@ -601,21 +747,45 @@ export class CdpDriver implements BrowserDriver {
         if (!holdsText(node)) {
           continue;
         }
+        if (fields.size >= MAX_FIELDS) {
+          throw new Refusal("the page has too many fields to be read safely");
+        }
         const frame = frames.find((one) => one.sessionId === sessionId && one.frameId === frameId);
-        if (frame === undefined && strict) {
+        if (frame === undefined) {
           throw new Error("the page is changing: try again");
         }
-        const handle = frame === undefined ? null : await this.tracker.resolve(frame, node.backendNodeId);
-        if (frame === undefined || handle === null) {
-          continue; // Removed meanwhile; its value is not shown, as it was not checked.
-        }
-        const state = await this.tracker.call(frame, "field", handle);
-        if (state !== null) {
-          found.set(keyOf(sessionId, node.backendNodeId), { frame, handle, backendNodeId: node.backendNodeId, ...state });
+        const field = await this.fieldAt(frame, node.backendNodeId);
+        if (field !== null) {
+          fields.set(keyOf(sessionId, node.backendNodeId), field);
         }
       }
     }
-    return found;
+    return { fields, hidesText };
+  }
+
+  /** `null` when the field was removed meanwhile: it is on no page any more. */
+  private async fieldAt(frame: Frame, backendNodeId: number): Promise<Field | null> {
+    const handle = await this.tracker.resolve(frame, backendNodeId);
+    if (handle === null) {
+      return null;
+    }
+    const key = keyOf(frame.sessionId, backendNodeId);
+    let state: { readonly secret: boolean; readonly value: string } | null;
+    try {
+      state = await this.tracker.call(frame, "field", handle, this.secrets.has(key));
+    } catch (error) {
+      if (error instanceof PageTimeoutError) {
+        throw error;
+      }
+      state = { secret: true, value: "" };
+    }
+    if (state === null) {
+      return null;
+    }
+    if (state.secret) {
+      this.secrets.add(key);
+    }
+    return { frame, handle, backendNodeId, ...state };
   }
 
   private async findFocused(): Promise<Located | null> {
@@ -784,60 +954,87 @@ export class CdpDriver implements BrowserDriver {
   }
 
   /**
-   * Runs `act` while every frame stops events that are not for `at`, and tells what came. "none"
-   * is also what a page that went away leaves, so it is only told when the page is still there.
+   * Runs `act` while every frame stops events that are not for `at`, and tells what came. `act`
+   * calls `sending` right before its first input: until then a failure means nothing was done.
+   * Refuses when a frame cannot be guarded, or comes while the guards are set.
    */
-  private async guarded(at: Located | null, types: readonly string[], act: () => Promise<void>): Promise<"hit" | "stray" | "none" | "gone"> {
-    const { list } = await this.tracker.frames();
-    const root = this.rootOf(list);
-    const target = at?.frame ?? root;
-    // The same document, through the handle that is known to be alive.
-    const guarded = [target, ...list.filter((frame) => frame.frameId !== target.frameId)];
-    const armed: Frame[] = [];
+  private async guarded(at: Located | null, types: readonly string[], act: (sending: () => void) => Promise<void>): Promise<Outcome> {
+    const { armed, target, version } = await this.arm(at, types);
+    const since = Date.now();
+    const state = { sent: false };
     try {
-      for (const frame of guarded) {
-        try {
-          await this.tracker.call(frame, "guard", frame === target ? (at?.handle ?? null) : null, types, at === null && frame === root);
-          armed.push(frame);
-        } catch (error) {
-          if (frame === target || error instanceof PageTimeoutError) {
-            throw error;
-          }
-          // A frame that just went away cannot receive anything.
+      await act(() => {
+        if (this.tracker.version !== version || Date.now() - since > ACT_WITHIN_MS) {
+          throw new Error(UNSTABLE);
         }
-      }
-      await act();
+        state.sent = true;
+      });
     } catch (error) {
       await this.disarm(armed);
-      throw error;
+      throw state.sent && !(error instanceof Refusal) ? new Error(UNKNOWN) : error;
     }
     const seen = await this.disarm(armed);
-    if (seen.includes("stray")) {
-      return "stray";
+    const results = [...seen.values()];
+    if (results.includes("timeout") || results.includes("mixed")) {
+      return "unknown";
     }
-    if (seen.includes("hit")) {
+    const isHit = results.includes("hit");
+    if (results.includes("stray")) {
+      return isHit ? "unknown" : "stray";
+    }
+    if (isHit) {
       return "hit";
     }
-    return seen[0] === undefined ? "gone" : "none";
+    // The page went away, as it does when a link is followed.
+    return seen.get(target) === "gone" ? "gone" : "unknown";
   }
 
-  /** What each guard saw; `undefined` when its document is gone. */
-  private async disarm(frames: readonly Frame[]): Promise<readonly ("hit" | "stray" | "none" | undefined)[]> {
-    return Promise.all(frames.map((frame) => this.tracker.call(frame, "release").catch(() => undefined)));
+  private async arm(
+    at: Located | null,
+    types: readonly string[],
+  ): Promise<{ readonly armed: readonly Frame[]; readonly target: Frame; readonly version: number }> {
+    for (let attempt = 1; attempt <= STABLE_ATTEMPTS; attempt++) {
+      const { version } = this.tracker;
+      const { list, complete } = await this.tracker.frames();
+      const root = this.rootOf(list);
+      const target = at?.frame ?? root;
+      // The target's document through the handle its element belongs to.
+      const frames = [target, ...list.filter((frame) => frame.frameId !== target.frameId)];
+      const results = complete
+        ? await Promise.allSettled(
+            frames.map((frame) =>
+              this.tracker.call(frame, "guard", frame === target ? (at?.handle ?? null) : null, types, at === null && frame === root, GUARD_MS),
+            ),
+          )
+        : [];
+      if (complete && results.every(({ status }) => status === "fulfilled") && this.tracker.version === version) {
+        return { armed: frames, target, version };
+      }
+      await this.disarm(frames);
+    }
+    throw new Error(UNSTABLE);
+  }
+
+  private async disarm(frames: readonly Frame[]): Promise<ReadonlyMap<Frame, GuardResult | "gone" | "timeout">> {
+    this.tracker.allowCleanup();
+    const results = await Promise.all(
+      frames.map((frame) => this.tracker.call(frame, "release").catch((error: unknown) => (error instanceof PageTimeoutError ? "timeout" : "gone"))),
+    );
+    return new Map(frames.map((frame, index) => [frame, results[index] ?? "gone"]));
   }
 }
 
-function factsText(dom: DomFacts, node: AxNode | undefined): string {
+function factsText(dom: DomFacts, node: AxNode | undefined, frameUrl: string): string {
   const shown = node !== undefined && node.ignored !== true;
-  return JSON.stringify([shown ? roleOf(node) : "", shown ? nameOf(node) : "", dom]);
+  return JSON.stringify([shown ? roleOf(node) : "", shown ? nameOf(node) : "", dom, frameUrl]);
 }
 
 /** Removes what the secret fields hold from any text: a page may repeat it in a label. */
-function redactor(fields: readonly Field[]): (text: string) => string {
-  const secrets = [...new Set(fields.filter((field) => field.secret).map((field) => field.value))]
+function redactor(fields: Iterable<Field>, mark: string): (text: string) => string {
+  const secrets = [...new Set([...fields].filter((field) => field.secret).map((field) => field.value))]
     .filter((value) => value.length >= MIN_REDACTED_CHARS)
     .sort((a, b) => b.length - a.length);
-  return (text) => secrets.reduce((result, secret) => result.replaceAll(secret, "•••"), text);
+  return (text) => secrets.reduce((result, secret) => result.replaceAll(secret, mark), text);
 }
 
 function holdsText(node: DomNode): boolean {

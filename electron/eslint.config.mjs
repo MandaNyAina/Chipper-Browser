@@ -2,7 +2,7 @@ import js from "@eslint/js";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["dist/**", "node_modules/**", "out/**", "scripts/**", "ui/**", "*.config.mjs", "*.config.mts"] },
+  { ignores: ["dist/**", "node_modules/**", "out/**", "scripts/**", "e2e/**", "ui/**", "*.config.mjs", "*.config.mts"] },
   js.configs.recommended,
   ...tseslint.configs.strictTypeChecked,
   ...tseslint.configs.stylisticTypeChecked,

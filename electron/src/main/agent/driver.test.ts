@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { decide } from "../../shared/agent-policy";
 import type { AxNode } from "../../shared/ax-snapshot";
 import { CdpDriver, type DebuggerPort } from "./driver";
 import type { DomFacts } from "./page-library";
@@ -38,6 +39,8 @@ class FakePort implements DebuggerPort {
   guard = "hit";
   prepared: object = { insert: "text" };
   failing = new Set<string>();
+  /** Sessions that never answer. */
+  silent = new Set<string>();
   /** Runs before a command is answered. */
   before: (sent: Sent) => void = () => undefined;
   private listener: (method: string, params: unknown, sessionId: string) => void = () => undefined;
@@ -67,6 +70,10 @@ class FakePort implements DebuggerPort {
     this.listener = listener;
   }
 
+  emit(method: string, params: object, sessionId = ""): void {
+    this.listener(method, params, sessionId);
+  }
+
   inputs(): string[] {
     return this.sent.filter(({ method }) => method.startsWith("Input.")).map(({ method, params }) => `${method.slice(6)} ${typeof params.type === "string" ? params.type : ""}`.trim());
   }
@@ -75,6 +82,9 @@ class FakePort implements DebuggerPort {
     const sent = { method, params: params as Record<string, unknown>, sessionId };
     this.sent.push(sent);
     this.before(sent);
+    if (this.silent.has(sessionId)) {
+      return new Promise(() => undefined);
+    }
     return this.failing.has(`${sessionId}:${method}`) ? Promise.reject(new Error("failed")) : Promise.resolve().then(() => this.answer(sent));
   }
 
@@ -139,7 +149,7 @@ class FakePort implements DebuggerPort {
 
   private call(params: Record<string, unknown>, frame: FakeFrame): unknown {
     this.idOf(params.objectId);
-    const operation = /\)\(\)\.(\w+)\(\.\.\.args\)\}$/u.exec(String(params.functionDeclaration))?.[1];
+    const operation = /\.(\w+)\(\.\.\.args\)\}$/u.exec(String(params.functionDeclaration))?.[1];
     const args = params.arguments as { objectId?: string; value?: unknown }[];
     const id = args[0]?.objectId === undefined ? 0 : this.idOf(args[0].objectId);
     const element = frame.elements.get(id);
@@ -164,6 +174,7 @@ class FakePort implements DebuggerPort {
         return { result: { value: `https://${frame.frameId}.example/` } };
       case "place":
         return { result: { value: "1,2" } };
+      case "isFrame":
       case "disabled":
       case "accepts":
         return { result: { value: false } };
@@ -188,6 +199,15 @@ describe("CdpDriver", () => {
     add(id, name, { role: "textbox", value, facts: { ...BUTTON, tag: "input", inputType: "password", secret: true } });
   }
 
+  /** Inspects, then clicks with the token, as the coordinator does. */
+  async function click(ref: string): Promise<void> {
+    await driver.click(ref, (await driver.inspect(ref))?.token ?? "");
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   beforeEach(() => {
     port = new FakePort();
     driver = new CdpDriver(port, {
@@ -203,7 +223,7 @@ describe("CdpDriver", () => {
   it("click sends press and release at the centre of the box", async () => {
     add(5, "Publish");
     expect(await driver.snapshot()).toBe('[e1] button "Publish"');
-    await driver.click("e1");
+    await click("e1");
     expect(port.inputs()).toEqual(["dispatchMouseEvent mouseMoved", "dispatchMouseEvent mousePressed", "dispatchMouseEvent mouseReleased"]);
     for (const { params } of port.sent.filter(({ method }) => method === "Input.dispatchMouseEvent")) {
       expect(params).toMatchObject({ x: 60, y: 40 });
@@ -217,14 +237,14 @@ describe("CdpDriver", () => {
     port.addChild("s1", frame);
     port.main.hit = 900;
     await driver.snapshot();
-    await driver.click("e1");
+    await click("e1");
     const press = port.sent.find(({ params }) => params.type === "mousePressed");
     // The frame shows its 1000x800 viewport in a box of 500x400 at (100, 200).
     expect(press).toMatchObject({ sessionId: "", params: { x: 130, y: 220 } });
 
     port.sent.length = 0;
     port.main.hit = 7;
-    await expect(driver.click("e1")).rejects.toThrow("covers");
+    await expect(click("e1")).rejects.toThrow("covers");
     expect(port.inputs()).toEqual([]);
   });
 
@@ -233,7 +253,7 @@ describe("CdpDriver", () => {
     await driver.snapshot();
     add(6, "Buy");
     port.main.hit = 6;
-    await expect(driver.click("e1")).rejects.toThrow("covers");
+    await expect(click("e1")).rejects.toThrow("covers");
     expect(port.inputs()).toEqual([]);
   });
 
@@ -245,7 +265,7 @@ describe("CdpDriver", () => {
         port.main.hit = 6;
       }
     };
-    await expect(driver.click("e1")).rejects.toThrow();
+    await expect(click("e1")).rejects.toThrow();
     expect(port.inputs()).toEqual(["dispatchMouseEvent mouseMoved"]);
   });
 
@@ -253,18 +273,137 @@ describe("CdpDriver", () => {
     add(5, "Show details");
     await driver.snapshot();
     port.guard = "stray";
-    await expect(driver.click("e1")).rejects.toThrow("nothing was clicked");
+    await expect(click("e1")).rejects.toThrow("nothing was clicked");
+  });
+
+  it("does not claim to know what a click did when no guard saw it", async () => {
+    add(5, "Send");
+    await driver.snapshot();
+    for (const guard of ["none", "mixed"]) {
+      port.guard = guard;
+      await expect(click("e1")).rejects.toThrow("result is unknown");
+    }
+    port.guard = "hit";
+    port.failing.add(":Input.dispatchMouseEvent");
+    port.before = ({ params }) => {
+      if (params.type === "mouseMoved") {
+        port.failing.clear();
+      } else if (params.type === "mousePressed") {
+        port.failing.add(":Input.dispatchMouseEvent");
+      }
+    };
+    port.failing.clear();
+    await expect(click("e1")).rejects.toThrow("result is unknown");
+  });
+
+  it("an action needs the token of its element, once", async () => {
+    add(5, "Details");
+    add(6, "Delete", { box: [10, 200, 100, 40] });
+    await driver.snapshot();
+    const token = (await driver.inspect("e1"))?.token ?? "";
+    await expect(driver.click("e2", token)).rejects.toThrow("inspect it first");
+    await expect(driver.click("e1", "")).rejects.toThrow("inspect it first");
+    await expect(driver.pressKey("Tab", token)).rejects.toThrow("inspect it first");
+    expect(port.inputs()).toEqual([]);
+    await driver.click("e1", token);
+    await expect(driver.click("e1", token)).rejects.toThrow("inspect it first");
+  });
+
+  it("does nothing while a frame cannot be guarded", async () => {
+    add(5, "Details");
+    const frame: FakeFrame = { frameId: "ad", text: "", elements: new Map(), hit: null };
+    await driver.snapshot();
+    port.addChild("s1", frame);
+    port.failing.add("s1:Page.getFrameTree");
+    await expect(click("e1")).rejects.toThrow("nothing was done");
+    port.failing.clear();
+    port.before = ({ method }) => {
+      if (method === "DOM.getContentQuads") {
+        port.emit("Page.frameAttached", {});
+      }
+    };
+    await expect(click("e1")).rejects.toThrow("nothing was done");
+    expect(port.inputs().filter((input) => !input.endsWith("mouseMoved"))).toEqual([]);
+  });
+
+  it("a frame that never answers costs seconds, not the page", async () => {
+    vi.useFakeTimers();
+    add(5, "Details");
+    const first = driver.snapshot();
+    await vi.advanceTimersByTimeAsync(0);
+    await first;
+    port.silent.add("s1");
+    port.addChild("s1", { frameId: "ad", text: "", elements: new Map(), hit: null });
+    const read = driver.snapshot();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await read).toBe('(a part of the page could not be read)\n[e2] button "Details"');
+  });
+
+  it("a page that never answers ends the operation, and the next one still runs", async () => {
+    vi.useFakeTimers();
+    add(5, "Details");
+    port.silent.add("");
+    const stuck = expect(driver.snapshot()).rejects.toThrow("does not respond");
+    await vi.advanceTimersByTimeAsync(21_000);
+    await stuck;
+    port.silent.clear();
+    const next = driver.snapshot();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await next).toContain("Details");
+  });
+
+  it("closes a dialog without accepting it, and says so", async () => {
+    add(5, "Delete");
+    await driver.snapshot();
+    port.before = ({ params }) => {
+      if (params.type === "mousePressed") {
+        port.emit("Page.javascriptDialogOpening", { type: "confirm" });
+      }
+    };
+    await expect(click("e1")).rejects.toThrow("dialog");
+    expect(port.sent.find(({ method }) => method === "Page.handleJavaScriptDialog")?.params).toEqual({ accept: false });
+  });
+
+  it("runs one operation at a time", async () => {
+    add(5, "Details");
+    await driver.snapshot();
+    const [stale, text] = await Promise.all([driver.inspect("e1"), driver.snapshot(), driver.inspect("e1")]);
+    expect(stale).not.toBeNull();
+    expect(text).toBe('[e2] button "Details"');
+  });
+
+  it("a secret in a label is hidden, and the policy then asks", async () => {
+    addSecret(5, "Password", "Buy");
+    add(6, "Buy", { role: "tab" });
+    await driver.snapshot();
+    const inspected = await driver.inspect("e2");
+    expect(inspected?.element.name).not.toContain("Buy");
+    const facts = {
+      kind: "click", pageUrl: "https://main.example/", targetUrl: null, element: inspected?.element ?? null, key: null, visitedOrigins: [],
+      taintedOrigins: [], accounts: [], modelFlaggedSensitive: false, total: null, allowLoopback: false,
+    } as const;
+    expect(decide(facts).verdict).toBe("ask");
+  });
+
+  it("does not read a page with too many fields", async () => {
+    for (let id = 1; id <= 2001; id++) {
+      add(id, "", { role: "textbox" });
+    }
+    await expect(driver.snapshot()).rejects.toThrow("too many fields");
   });
 
   it("an element that changed since it was inspected is not clicked", async () => {
     const element = add(5, "Show details");
     await driver.snapshot();
-    await driver.inspect("e1");
+    const first = await driver.inspect("e1");
+    const second = await driver.inspect("e1");
     element.name = "Buy now";
-    await expect(driver.click("e1")).rejects.toThrow("changed");
+    // A new inspection does not renew what was approved before it.
+    await driver.inspect("e1");
+    await expect(driver.click("e1", first?.token ?? "")).rejects.toThrow("changed");
     element.name = "Show details";
     element.facts = { ...BUTTON, inForm: true };
-    await expect(driver.click("e1")).rejects.toThrow("changed");
+    await expect(driver.click("e1", second?.token ?? "")).rejects.toThrow("changed");
     expect(port.inputs()).toEqual([]);
   });
 
@@ -273,7 +412,7 @@ describe("CdpDriver", () => {
     await driver.snapshot();
     expect(await driver.snapshot()).toBe('[e2] button "Publish"');
     expect(await driver.inspect("e1")).toBeNull();
-    await expect(driver.click("e1")).rejects.toThrow("stale");
+    await expect(click("e1")).rejects.toThrow("stale");
     expect(await driver.inspect("e2")).not.toBeNull();
     expect(port.inputs()).toEqual([]);
   });
@@ -283,7 +422,7 @@ describe("CdpDriver", () => {
     await driver.snapshot();
     port.main.elements.clear();
     expect(await driver.inspect("e1")).toBeNull();
-    await expect(driver.click("e1")).rejects.toThrow("stale");
+    await expect(click("e1")).rejects.toThrow("stale");
     expect(port.inputs()).toEqual([]);
   });
 
@@ -293,7 +432,7 @@ describe("CdpDriver", () => {
     port.generation++;
     add(5, "Delete everything");
     expect(await driver.inspect("e1")).toBeNull();
-    await expect(driver.click("e1")).rejects.toThrow("stale");
+    await expect(click("e1")).rejects.toThrow("stale");
     expect(port.inputs()).toEqual([]);
   });
 
@@ -344,10 +483,11 @@ describe("CdpDriver", () => {
     add(5, "Comment", { role: "textbox", facts: { ...BUTTON, tag: "textarea", inputType: null } });
     port.prepared = { insert: "a\nb" };
     await driver.snapshot();
-    await driver.type("e1", "a\nb");
+    const token = async (): Promise<string> => (await driver.inspect("e1"))?.token ?? "";
+    await driver.type("e1", "a\nb", await token());
     expect(port.inputs()).toEqual(["insertText"]);
     port.prepared = { error: "this field is secret" };
-    await expect(driver.type("e1", "x")).rejects.toThrow("secret");
+    await expect(driver.type("e1", "x", await token())).rejects.toThrow("secret");
     expect(port.inputs()).toEqual(["insertText"]);
   });
 
@@ -355,23 +495,24 @@ describe("CdpDriver", () => {
     add(5, "Search");
     add(6, "Pay");
     expect(await driver.inspectFocused()).toBeNull();
+    await expect(driver.pressKey("Enter", null)).rejects.toThrow("not pressed");
     port.active = 5;
-    await expect(driver.pressKey("Enter")).rejects.toThrow("moved");
-    expect((await driver.inspectFocused())?.element.name).toBe("Search");
+    await expect(driver.pressKey("Tab", null)).rejects.toThrow("moved");
+    const search = await driver.inspectFocused();
+    expect(search?.element.name).toBe("Search");
     port.active = 6;
-    await expect(driver.pressKey("Enter")).rejects.toThrow("moved");
+    await expect(driver.pressKey("Enter", search?.token ?? "")).rejects.toThrow("moved");
     expect(port.inputs()).toEqual([]);
 
-    await driver.inspectFocused();
-    await driver.pressKey("Enter");
+    await driver.pressKey("Enter", (await driver.inspectFocused())?.token ?? "");
     expect(port.inputs()).toEqual(["dispatchKeyEvent keyDown", "dispatchKeyEvent keyUp"]);
-    await expect(driver.pressKey("F5")).rejects.toThrow("not allowed");
+    await expect(driver.pressKey("F5", null)).rejects.toThrow("not allowed");
   });
 
   it("sends page and model text as arguments, never inside a function", async () => {
     add(5, "Color", { role: "combobox" });
     await driver.snapshot();
-    await driver.select("e1", '");steal("').catch(() => undefined);
+    await driver.select("e1", '");steal("', (await driver.inspect("e1"))?.token ?? "").catch(() => undefined);
     const calls = port.sent.filter(({ method }) => method === "Runtime.callFunctionOn");
     expect(calls.some(({ params }) => JSON.stringify(params.arguments).includes("steal"))).toBe(true);
     expect(calls.some(({ params }) => String(params.functionDeclaration).includes("steal"))).toBe(false);

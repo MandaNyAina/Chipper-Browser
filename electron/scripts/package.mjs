@@ -29,6 +29,7 @@ const paths = await packager({
     /^\/src($|\/)/u,
     /^\/out($|\/)/u,
     /^\/scripts($|\/)/u,
+    /^\/e2e($|\/)/u,
     /^\/tsconfig[^/]*\.json$/u,
     /^\/(vitest|eslint)\.config\.m[jt]s$/u,
     /^\/\.gitignore$/u,

@@ -11,6 +11,7 @@ npm install
 npm run typecheck     # tsc --noEmit
 npm run lint          # eslint (strict, type-checked)
 npm test              # vitest
+npm run e2e:driver    # the agent's tab driver against hostile local pages, in a real Electron
 npm start             # build + run
 npm run package       # build + out/Chipper Browser-darwin-<arch>/*.app (ad-hoc signed)
 ```

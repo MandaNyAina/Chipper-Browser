@@ -12,6 +12,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
+    "e2e:driver": "npm run build && electron e2e/driver",
     "start": "npm run build && electron .",
     "package": "npm run build && node scripts/package.mjs"
   },

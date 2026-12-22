@@ -7,7 +7,7 @@
  * with it, and no element is used without checking that it belongs to that document.
  */
 
-import { operationSource, type PageOperations } from "./page-library";
+import { operationSource, type PageOperations, STARTUP_SOURCE } from "./page-library";
 
 /** The DevTools protocol of one tab, as Electron's `webContents.debugger` gives it. */
 export interface DebuggerPort {
@@ -47,8 +47,15 @@ interface FrameTree {
 type Operation = keyof PageOperations;
 type Argument = Handle | string | number | boolean | null | readonly string[];
 
-/** Longest wait for one protocol answer: a page can block its own renderer for ever. */
-const ANSWER_TIMEOUT_MS = 10_000;
+/** Longest one operation may take, whatever the page does. */
+const OPERATION_MS = 20_000;
+/** Longest wait for a frame of another site: an advert that hangs must not stop the rest. */
+const FRAME_ANSWER_MS = 3000;
+/** Left to clean the page up when an operation ran out of time. */
+const CLEANUP_MS = 2000;
+/** More frames than this, and the page is not read whole. */
+const MAX_FRAMES = 200;
+const MAX_ATTACH_ROUNDS = 5;
 const GROUP = "chipper-agent";
 
 /** The page did not answer in time. Not a sign that an element is gone. */
@@ -66,8 +73,14 @@ export class FrameTracker {
   /** The sessions of the frames of other sites, with the session each one is embedded in. */
   private readonly children = new Map<string, string>();
   private readonly attaching = new Set<Promise<void>>();
+  /** Sessions that could not be set up: their own frames may be unseen. */
   private readonly failed = new Set<string>();
+  /** Sessions that let a command time out during this operation. */
+  private readonly hung = new Set<string>();
   private started: Promise<void> | null = null;
+  private deadline = 0;
+  private changes = 0;
+  private closedDialogs = 0;
 
   constructor(private readonly port: DebuggerPort) {
     port.onEvent((method, params, sessionId) => {
@@ -75,48 +88,101 @@ export class FrameTracker {
     });
   }
 
-  /** Sends one command; refuses after {@link ANSWER_TIMEOUT_MS}. */
+  /** Starts the clock of an operation. */
+  begin(): void {
+    this.deadline = Date.now() + OPERATION_MS;
+    this.hung.clear();
+    this.closedDialogs = 0;
+  }
+
+  /** Leaves time to undo what an operation did to the page. */
+  allowCleanup(): void {
+    this.deadline = Math.max(this.deadline, Date.now() + CLEANUP_MS);
+  }
+
+  /** Grows whenever a document or a frame comes. */
+  get version(): number {
+    return this.changes;
+  }
+
+  /** The JavaScript dialogs closed since the operation began. */
+  get dialogs(): number {
+    return this.closedDialogs;
+  }
+
+  /** Sends one command, and refuses when the time of the operation, or of the frame, is over. */
   async send<T = unknown>(method: string, params: object = {}, sessionId = ""): Promise<T> {
+    if (this.hung.has(sessionId)) {
+      throw new PageTimeoutError();
+    }
+    return (await this.inTime(() => this.post(method, params, sessionId), sessionId)) as T;
+  }
+
+  private async inTime<T>(work: () => Promise<T>, sessionId = ""): Promise<T> {
+    const left = this.deadline - Date.now();
+    if (left <= 0) {
+      throw new PageTimeoutError();
+    }
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => {
-        reject(new PageTimeoutError());
-      }, ANSWER_TIMEOUT_MS);
+      timer = setTimeout(
+        () => {
+          this.hung.add(sessionId);
+          reject(new PageTimeoutError());
+        },
+        sessionId === "" ? left : Math.min(left, FRAME_ANSWER_MS),
+      );
     });
     try {
-      const answer = sessionId === "" ? this.port.send(method, params) : this.port.send(method, params, sessionId);
-      return (await Promise.race([answer, timeout])) as T;
+      return await Promise.race([work(), timeout]);
     } finally {
       clearTimeout(timer);
     }
   }
 
+  /** Prepares the tab. Does not wait: before its first page a tab does not answer. */
+  start(): void {
+    if (this.started === null) {
+      const started = this.setUp("");
+      this.started = started;
+      started.catch(() => {
+        this.abandon(started); // Tried again, and reported, by `frames`.
+      });
+    }
+  }
+
+  private abandon(started: Promise<void> | null): void {
+    if (this.started === started) {
+      this.started = null;
+    }
+  }
+
   /** Lists the frames as they are now. Fails when the page itself cannot be read. */
   async frames(): Promise<Frames> {
-    this.started ??= this.attach("");
+    this.start();
+    const { started } = this;
     try {
-      await this.started;
+      await this.inTime(() => started ?? Promise.resolve());
     } catch (error) {
-      this.started = null;
+      this.abandon(started);
       throw error;
     }
-    while (this.attaching.size > 0) {
-      await Promise.all(this.attaching);
+    for (const sessionId of this.failed) {
+      this.track(sessionId);
     }
-    const list = await this.framesOf("");
-    let complete = list.complete && this.failed.size === 0;
-    const all = [...list.list];
-    for (const sessionId of [...this.children.keys()]) {
-      try {
-        const found = await this.framesOf(sessionId);
-        all.push(...found.list);
-        complete &&= found.complete;
-      } catch {
-        // Gone meanwhile, or unreadable: either way the page was not read whole.
-        complete = false;
-      }
+    for (let round = 0; this.attaching.size > 0 && round < MAX_ATTACH_ROUNDS; round++) {
+      await this.inTime(() => Promise.all(this.attaching));
     }
-    return { list: all, complete };
+    const sessions = [...this.children.keys()];
+    const main = await this.framesOf("");
+    // Together: each frame that hangs costs its whole wait.
+    const others = await Promise.all(
+      sessions.slice(0, MAX_FRAMES).map((id) => this.framesOf(id).catch((): Frames => ({ list: [], complete: false }))),
+    );
+    const list = [main, ...others].flatMap((found) => found.list);
+    const complete =
+      [main, ...others].every((found) => found.complete) && this.failed.size === 0 && this.attaching.size === 0 && sessions.length <= MAX_FRAMES;
+    return { list: list.slice(0, MAX_FRAMES), complete: complete && list.length <= MAX_FRAMES };
   }
 
   parentSession(sessionId: string): string {
@@ -196,6 +262,9 @@ export class FrameTracker {
     for (let tree = queue.shift(); tree !== undefined; tree = queue.shift()) {
       const isSessionRoot = tree === frameTree;
       queue.push(...(tree.childFrames ?? []));
+      if (list.length >= MAX_FRAMES) {
+        return { list, complete: false };
+      }
       try {
         list.push(await this.enter(tree.frame.id, sessionId, isSessionRoot));
       } catch (error) {
@@ -225,29 +294,89 @@ export class FrameTracker {
     return { frameId, sessionId, isSessionRoot, contextId: executionContextId, document: result.objectId };
   }
 
-  private async attach(sessionId: string): Promise<void> {
-    await this.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId);
+  private post(method: string, params: object, sessionId: string): Promise<unknown> {
+    return sessionId === "" ? this.port.send(method, params) : this.port.send(method, params, sessionId);
+  }
+
+  /**
+   * Asks for the frames of other sites, for the dialogs, and for our library at the start of every
+   * document. A new frame waits for this before its first script runs.
+   */
+  private async setUp(sessionId: string): Promise<void> {
+    const wait = sessionId === "" ? OPERATION_MS : FRAME_ANSWER_MS;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(new PageTimeoutError());
+      }, wait);
+    });
+    const commands = [
+      this.post("Page.enable", {}, sessionId),
+      this.post("Page.addScriptToEvaluateOnNewDocument", { source: STARTUP_SOURCE, worldName: GROUP, runImmediately: true }, sessionId),
+      this.post(
+        "Target.setAutoAttach",
+        // No type filter: a worker it leaves out would still wait, for ever.
+        { autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
+        sessionId,
+      ),
+    ];
+    try {
+      await Promise.race([Promise.all(commands), timeout]);
+    } finally {
+      clearTimeout(timer);
+      if (sessionId !== "") {
+        // Even after a failure, or the frame never loads. Only now: sent along with the others it
+        // comes before the frame starts to wait, and is lost.
+        void this.post("Runtime.runIfWaitingForDebugger", {}, sessionId).catch(() => undefined);
+      }
+    }
+  }
+
+  private track(child: string): void {
+    const work: Promise<void> = this.setUp(child)
+      .then(
+        () => {
+          this.failed.delete(child);
+        },
+        () => {
+          if (this.children.has(child)) {
+            this.failed.add(child);
+          }
+        },
+      )
+      .finally(() => this.attaching.delete(work));
+    this.attaching.add(work);
   }
 
   private onEvent(method: string, params: unknown, sessionId: string): void {
-    if (method === "Target.attachedToTarget") {
-      const { sessionId: child, targetInfo } = params as { sessionId: string; targetInfo: { type: string } };
-      if (targetInfo.type !== "iframe") {
-        return;
+    switch (method) {
+      case "Page.frameAttached":
+      case "Page.frameNavigated":
+        this.changes++;
+        break;
+      case "Page.javascriptDialogOpening":
+        // A dialog stops the page, and "yes" is the user's to say.
+        this.closedDialogs++;
+        void this.post("Page.handleJavaScriptDialog", { accept: false }, sessionId).catch(() => undefined);
+        break;
+      case "Target.attachedToTarget": {
+        const { sessionId: child, targetInfo } = params as { sessionId: string; targetInfo: { type: string } };
+        this.changes++;
+        if (targetInfo.type === "iframe") {
+          this.children.set(child, sessionId);
+          this.track(child);
+        } else {
+          // Not ours to examine, but it waits for a debugger all the same.
+          void this.post("Runtime.runIfWaitingForDebugger", {}, child).catch(() => undefined);
+        }
+        break;
       }
-      this.children.set(child, sessionId);
-      const work = this.attach(child)
-        .catch(() => {
-          if (this.children.has(child)) {
-            this.failed.add(child); // Its own frames of other sites stay unseen.
-          }
-        })
-        .finally(() => this.attaching.delete(work));
-      this.attaching.add(work);
-    } else if (method === "Target.detachedFromTarget") {
-      const { sessionId: child } = params as { sessionId: string };
-      this.children.delete(child);
-      this.failed.delete(child);
+      case "Target.detachedFromTarget": {
+        const { sessionId: child } = params as { sessionId: string };
+        this.children.delete(child);
+        this.failed.delete(child);
+        break;
+      }
     }
   }
 }

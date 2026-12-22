@@ -3,7 +3,12 @@
  * its objects, so overriding `Element.prototype.getAttribute` in the page changes nothing here.
  *
  * What still reaches it is DOM clobbering: `<input name="parentNode">` replaces `form.parentNode`
- * in every world. So every DOM property is read through its prototype's getter, never on the node.
+ * in every world. So a property of a form, a document or an unknown node is read through its
+ * prototype's getter, never on the node.
+ *
+ * `instanceof` is not used: an element moved here from another frame keeps that frame's classes.
+ * Elements are told by namespace and name, which cannot change; what cannot be read throws, and
+ * the driver then knows nothing of the element (no facts, or a secret field).
  *
  * `pageLibrary` is sent as text (`toString()`): it may use nothing from outside its own body.
  */
@@ -19,8 +24,8 @@ export interface DomFacts {
   readonly expandable: boolean;
 }
 
-/** What a guard saw: whether the first event it watched was for its element. */
-export type GuardResult = "hit" | "stray" | "none";
+/** What a guard saw since it was armed: events for its element, for others, both or none. */
+export type GuardResult = "hit" | "stray" | "mixed" | "none";
 
 export type Preparation = { readonly insert: string } | { readonly done: true } | { readonly error: string };
 
@@ -38,12 +43,16 @@ export function pageLibrary() {
   };
   const parentNodeOf = getter(Node.prototype, "parentNode") as (node: Node) => Node | null;
   const childNodesOf = getter(Node.prototype, "childNodes") as (node: Node) => NodeListOf<ChildNode>;
+  const kindOf = getter(Node.prototype, "nodeType") as (node: Node) => number;
+  const textIn = getter(Node.prototype, "textContent") as (node: Node) => string | null;
+  const namespaceOf = getter(Element.prototype, "namespaceURI") as (element: Element) => string | null;
   const connected = getter(Node.prototype, "isConnected") as (node: Node) => boolean;
   const documentOf = getter(Node.prototype, "ownerDocument") as (node: Node) => Document | null;
   const baseOf = getter(Node.prototype, "baseURI") as (node: Node) => string;
   const nameOf = getter(Element.prototype, "localName") as (element: Element) => string;
   const slotOf = getter(Element.prototype, "assignedSlot") as (element: Element) => HTMLSlotElement | null;
   const shadowOf = getter(Element.prototype, "shadowRoot") as (element: Element) => ShadowRoot | null;
+  const hostOf = getter(ShadowRoot.prototype, "host") as (root: Node) => Element | null;
   const activeInDocument = getter(Document.prototype, "activeElement") as (root: Document) => Element | null;
   const activeInShadow = getter(ShadowRoot.prototype, "activeElement") as (root: ShadowRoot) => Element | null;
   const rootElement = getter(Document.prototype, "documentElement") as (root: Document) => Element | null;
@@ -55,12 +64,32 @@ export function pageLibrary() {
   const attribute = (element: Element, name: string): string | null => Element.prototype.getAttribute.call(element, name);
   const matches = (element: Element, selector: string): boolean => Element.prototype.matches.call(element, selector);
 
-  const isElement = (node: Node | null): node is Element => node instanceof Element;
+  const HTML = "http://www.w3.org/1999/xhtml";
+  const SVG = "http://www.w3.org/2000/svg";
+  const isElement = (node: Node | null): node is Element => node !== null && kindOf(node) === Node.ELEMENT_NODE;
+  const isHtml = (node: Node | null): node is HTMLElement => isElement(node) && namespaceOf(node) === HTML;
+  const isInput = (node: Node | null): node is HTMLInputElement => isHtml(node) && nameOf(node) === "input";
+  const isButton = (node: Node | null): node is HTMLButtonElement => isHtml(node) && nameOf(node) === "button";
+  const isSelect = (node: Node | null): node is HTMLSelectElement => isHtml(node) && nameOf(node) === "select";
+  const isTextArea = (node: Node | null): node is HTMLTextAreaElement => isHtml(node) && nameOf(node) === "textarea";
+  const isLabel = (node: Node | null): node is HTMLLabelElement => isHtml(node) && nameOf(node) === "label";
+  const isForm = (node: Node | null): node is HTMLFormElement => isHtml(node) && nameOf(node) === "form";
+  const isSvgLink = (node: Node | null): node is SVGAElement => isElement(node) && namespaceOf(node) === SVG && nameOf(node) === "a";
+  const isShadow = (node: Node | null): node is ShadowRoot => {
+    if (node === null || kindOf(node) !== Node.DOCUMENT_FRAGMENT_NODE) {
+      return false;
+    }
+    try {
+      return hostOf(node) !== null;
+    } catch {
+      return false; // Another kind of fragment.
+    }
+  };
 
   /** The parent as rendered: through slots and out of shadow roots. */
   const parentOf = (node: Node): Node | null => {
-    if (node instanceof ShadowRoot) {
-      return node.host;
+    if (isShadow(node)) {
+      return hostOf(node);
     }
     return (isElement(node) ? slotOf(node) : null) ?? parentNodeOf(node);
   };
@@ -75,26 +104,35 @@ export function pageLibrary() {
   }
 
   type Native = HTMLInputElement | HTMLButtonElement | HTMLSelectElement | HTMLTextAreaElement;
-  const isNative = (node: Node): node is Native =>
-    node instanceof HTMLInputElement ||
-    node instanceof HTMLButtonElement ||
-    node instanceof HTMLSelectElement ||
-    node instanceof HTMLTextAreaElement;
+  const isNative = (node: Node): node is Native => isInput(node) || isButton(node) || isSelect(node) || isTextArea(node);
 
-  const typeOf = (element: Element): string | null =>
-    element instanceof HTMLInputElement || element instanceof HTMLButtonElement ? element.type : null;
+  const typeOf = (element: Element): string | null => {
+    if (!isInput(element) && !isButton(element)) {
+      return null;
+    }
+    const type: unknown = element.type;
+    if (typeof type !== "string") {
+      throw new Error("unreadable type");
+    }
+    return type;
+  };
 
   const isSubmit = (element: Element): boolean => {
     const type = typeOf(element);
     return type === "submit" || type === "image";
   };
 
-  const isLink = (element: Element): boolean =>
-    (element instanceof HTMLAnchorElement || element instanceof HTMLAreaElement || element instanceof SVGAElement) && rawHref(element) !== null;
+  /** For an SVG link the animated value: that is the one a click follows. */
+  const rawHref = (element: Element): string | null => {
+    if (isSvgLink(element)) {
+      const shown = element.href.animVal;
+      const written = attribute(element, "href") ?? Element.prototype.getAttributeNS.call(element, "http://www.w3.org/1999/xlink", "href");
+      return shown === "" ? written : shown;
+    }
+    return isHtml(element) && (nameOf(element) === "a" || nameOf(element) === "area") ? attribute(element, "href") : null;
+  };
 
-  const rawHref = (element: Element): string | null =>
-    attribute(element, "href") ??
-    (element instanceof SVGAElement ? Element.prototype.getAttributeNS.call(element, "http://www.w3.org/1999/xlink", "href") : null);
+  const isLink = (element: Element): boolean => rawHref(element) !== null;
 
   /** Where a link leads: absolute, but only the fragment when it stays on its own document. */
   const hrefOf = (link: Element): string => {
@@ -125,7 +163,7 @@ export function pageLibrary() {
       if (native === null && isNative(node)) {
         native = node;
       }
-      if (native === null && node instanceof HTMLLabelElement && node.control !== null) {
+      if (native === null && isLabel(node) && node.control !== null) {
         native = node.control;
         if (isSubmit(native)) {
           return native;
@@ -135,11 +173,69 @@ export function pageLibrary() {
     return native ?? element;
   };
 
-  const isSecret = (element: Element): boolean => {
-    if (element instanceof HTMLInputElement && element.type === "password") {
+  /** Fields once seen as secret: a password stays one when the page shows it as text. */
+  const known = new WeakSet<Element>();
+
+  // Matched against lower-case words without accents, "cardNumber" and "card_number" split.
+  const SECRET_WORDS = new RegExp(
+    "(?:^| )(?:" +
+      "pass ?(?:word|phrase|code|wd)s?|pwd|passwd|mot de passe|mdp|pin|otp|totp|one time (?:code|password)|" +
+      "(?:credit|debit|bank|payment|cc) ?card|card ?(?:number|num|no|nr|holder|code|verification|expiry|exp|cvv|cvc|csc)|" +
+      "cc ?(?:number|num|no|nr|name|exp|month|year|csc|cvc|cvv)|ccnumber|" +
+      "carte (?:bancaire|bleue|de credit|de paiement)|numero (?:de )?(?:la |votre )?carte|" +
+      "cvv ?2?|cvc ?2?|csc|cvn|security ?code|secure ?code|cryptogramme(?: visuel)?|code de securite|" +
+      "exp|expiry|expiration|expires|expire|exp ?(?:date|month|year|mm|yy|yyyy)|expiry ?(?:date|month|year)|" +
+      "expiration ?(?:date|month|year)|valid thru|mm (?:yy|yyyy|aa|aaaa)" +
+      ")(?: |$)",
+    "u",
+  );
+
+  const wordsOf = (text: string): string =>
+    text
+      .slice(0, 300)
+      .replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2")
+      .normalize("NFKD")
+      .replace(/[\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+
+  /** Whether a text holds a card number: 13 to 19 digits with a valid check digit. */
+  const holdsCard = (text: string): boolean =>
+    (text.match(/\d(?:[ -]?\d){12,18}/gu) ?? []).some((run) => {
+      const digits = Array.from(run.replace(/\D/gu, ""), Number).reverse();
+      const sum = digits.reduce((total, digit, index) => {
+        const doubled = index % 2 === 1 ? digit * 2 : digit;
+        return total + (doubled > 9 ? doubled - 9 : doubled);
+      }, 0);
+      return sum % 10 === 0;
+    });
+
+  const labelsOf = (element: Native): string[] => {
+    const texts = ["name", "id", "placeholder", "aria-label", "title"].map((name) => attribute(element, name) ?? "");
+    for (const label of Array.from(element.labels ?? [])) {
+      texts.push(textIn(label) ?? "");
+    }
+    const root = Node.prototype.getRootNode.call(element);
+    for (const id of (attribute(element, "aria-labelledby") ?? "").split(/\s+/u)) {
+      const prototype = isShadow(root) ? DocumentFragment.prototype : Document.prototype;
+      const label = id === "" ? null : prototype.getElementById.call(root as Document & ShadowRoot, id);
+      texts.push(label === null ? "" : (textIn(label) ?? ""));
+    }
+    return texts;
+  };
+
+  const VALUELESS = ["button", "submit", "reset", "image", "checkbox", "radio", "hidden", "file", "range", "color"];
+
+  const looksSecret = (element: Element): boolean => {
+    if (!isNative(element) || isButton(element)) {
+      return false;
+    }
+    const type = typeOf(element) ?? "";
+    if (type === "password") {
       return true;
     }
-    if (!isNative(element) || element instanceof HTMLButtonElement) {
+    if (VALUELESS.includes(type)) {
       return false;
     }
     const tokens = (attribute(element, "autocomplete") ?? "").toLowerCase().split(/\s+/u);
@@ -148,7 +244,17 @@ export function pageLibrary() {
     }
     // A password box made of a text field that shows dots.
     const dots = getComputedStyle(element).getPropertyValue("-webkit-text-security");
-    return dots !== "" && dots !== "none";
+    if (dots !== "" && dots !== "none") {
+      return true;
+    }
+    return holdsCard(element.value) || labelsOf(element).some((text) => SECRET_WORDS.test(wordsOf(text)));
+  };
+
+  const isSecret = (element: Element): boolean => {
+    if (!known.has(element) && looksSecret(element)) {
+      known.add(element);
+    }
+    return known.has(element);
   };
 
   const formOf = (element: Element): HTMLFormElement | null => {
@@ -156,7 +262,7 @@ export function pageLibrary() {
       return element.form; // Follows the form="id" attribute.
     }
     for (const node of around(element)) {
-      if (node instanceof HTMLFormElement) {
+      if (isForm(node)) {
         return node;
       }
     }
@@ -165,7 +271,7 @@ export function pageLibrary() {
 
   const TYPED = ["text", "search", "email", "tel", "url", "password", "number"];
   const isTyped = (element: Element): boolean =>
-    element instanceof HTMLTextAreaElement || (element instanceof HTMLInputElement && TYPED.includes(element.type));
+    isTextArea(element) || (isInput(element) && TYPED.includes(element.type));
 
   /** Whether sending `form` can only be a search: a GET to the same site with one thing typed. */
   const isSearchForm = (form: HTMLFormElement): boolean => {
@@ -183,14 +289,14 @@ export function pageLibrary() {
     let typed = 0;
     // Not `form.elements`: it leaves out image buttons.
     const root = Node.prototype.getRootNode.call(form) as Document | ShadowRoot;
-    const prototype = root instanceof ShadowRoot ? DocumentFragment.prototype : Document.prototype;
+    const prototype = isShadow(root) ? DocumentFragment.prototype : Document.prototype;
     for (const field of prototype.querySelectorAll.call(root, "input,button,textarea,select")) {
       if (!isNative(field) || field.form !== form) {
         continue;
       }
       typed += isTyped(field) ? 1 : 0;
       // Enter goes through the form's first button, which can change where and how it is sent.
-      if (field instanceof HTMLInputElement && field.type === "file") {
+      if (isInput(field) && field.type === "file") {
         return false;
       }
       if (isSubmit(field)) {
@@ -205,8 +311,8 @@ export function pageLibrary() {
   };
 
   const isSearchField = (element: Element): boolean => {
-    const type = element instanceof HTMLInputElement ? element.type : null;
-    if ((type !== "search" && type !== "text" && !(element instanceof HTMLTextAreaElement)) || isSecret(element)) {
+    const type = isInput(element) ? element.type : null;
+    if ((type !== "search" && type !== "text" && !isTextArea(element)) || isSecret(element)) {
       return false;
     }
     const roleIs = (node: Element, role: string): boolean =>
@@ -214,7 +320,7 @@ export function pageLibrary() {
     let marked = type === "search" || roleIs(element, "searchbox");
     if (!marked) {
       for (const node of around(element)) {
-        marked ||= roleIs(node, "search") || (node instanceof HTMLElement && nameOf(node) === "search");
+        marked ||= roleIs(node, "search") || (isHtml(node) && nameOf(node) === "search");
       }
     }
     if (!marked) {
@@ -234,24 +340,22 @@ export function pageLibrary() {
       return true;
     }
     const parent = parentNodeOf(element);
-    if (!(element instanceof HTMLElement) || nameOf(element) !== "summary" || !(parent instanceof HTMLDetailsElement)) {
+    if (!isHtml(element) || nameOf(element) !== "summary" || !isHtml(parent) || nameOf(parent) !== "details") {
       return false;
     }
     // Only the first summary opens its details.
-    return Array.from(childNodesOf(parent)).find((node) => node instanceof HTMLElement && nameOf(node) === "summary") === element;
+    return Array.from(childNodesOf(parent)).find((node) => isHtml(node) && nameOf(node) === "summary") === element;
   };
 
-  const tagOf = (element: Element): string => {
-    const known = element instanceof HTMLElement || element instanceof SVGElement;
-    return known ? nameOf(element) : "unknown";
-  };
+  const tagOf = (element: Element): string => (isHtml(element) || namespaceOf(element) === SVG ? nameOf(element) : "unknown");
 
   const isCurrent = (node: Node): boolean => connected(node) && documentOf(node) === document;
 
   const CONTROLS =
     "a[href],area[href],button,input,select,textarea,summary,iframe,frame,object,embed,audio,video,[contenteditable]," +
     "[role=button i],[role=link i],[role=checkbox i],[role=radio i],[role=switch i],[role=tab i],[role=option i]," +
-    "[role=menuitem i],[role=menuitemcheckbox i],[role=menuitemradio i],[role=slider i],[role=textbox i],[role=combobox i]";
+    "[role=menuitem i],[role=menuitemcheckbox i],[role=menuitemradio i],[role=slider i],[role=textbox i],[role=combobox i]," +
+    "[role=searchbox i],[role=spinbutton i],[role=treeitem i],[role=listbox i]";
 
   /** Whether a click that lands on `hit` is a click on `target`, and on no other control. */
   const accepts = (target: Element, hit: Node | null): boolean => {
@@ -262,10 +366,10 @@ export function pageLibrary() {
       if (node === target) {
         return true;
       }
-      if (node instanceof HTMLLabelElement) {
+      if (isLabel(node)) {
         return node.control === target;
       }
-      if (matches(node, CONTROLS)) {
+      if (isLink(node) || matches(node, CONTROLS)) {
         return false;
       }
     }
@@ -275,7 +379,7 @@ export function pageLibrary() {
   /** Events inside a closed shadow root are only seen on its host. */
   const isClosedHostOf = (target: Element, hit: EventTarget | null): boolean => {
     for (let node: Node | null = target; node !== null; node = parentOf(node)) {
-      if (node instanceof ShadowRoot && node.mode === "closed" && node.host === hit) {
+      if (isShadow(node) && node.mode === "closed" && hostOf(node) === hit) {
         return true;
       }
     }
@@ -292,7 +396,7 @@ export function pageLibrary() {
     return active === bodyOf(document) || active === rootElement(document) ? null : active;
   };
 
-  const isEditable = (node: Node | null): node is HTMLElement => node instanceof HTMLElement && !isNative(node) && editable(node);
+  const isEditable = (node: Node | null): node is HTMLElement => isHtml(node) && !isNative(node) && editable(node);
 
   const hasFocus = (element: Element): boolean => {
     const active = activeElement();
@@ -303,7 +407,74 @@ export function pageLibrary() {
     return isEditable(element) && isEditable(active) && Array.from(around(element)).includes(active);
   };
 
-  const globals = globalThis as unknown as { chipperGuard?: () => GuardResult };
+  /** What an event is for; `null` for the window. */
+  const asNode = (target: EventTarget | null): Node | null => {
+    try {
+      return target !== null && kindOf(target as Node) > 0 ? (target as Node) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  interface Guard {
+    readonly target: Element | null;
+    readonly types: readonly string[];
+    /** Lets events through that no element has the focus for. */
+    readonly page: boolean;
+    /** When it stops by itself, so that a driver that died does not block the user. */
+    readonly until: number;
+    hit: boolean;
+    stray: boolean;
+  }
+  let armed: Guard | null = null;
+
+  const watch = (event: Event): void => {
+    const guard = armed;
+    if (guard === null || !event.isTrusted || !guard.types.includes(event.type) || event.timeStamp > guard.until) {
+      return;
+    }
+    let ok: boolean;
+    try {
+      const hit = event.composedPath()[0] ?? null;
+      const node = asNode(hit);
+      const { target } = guard;
+      if (target === null) {
+        ok = guard.page && (node === null || node === document || node === bodyOf(document) || node === rootElement(document));
+      } else if (guard.types.includes("mousedown")) {
+        ok = accepts(target, node) || isClosedHostOf(target, hit);
+      } else {
+        ok = node === target || isClosedHostOf(target, hit) || (isEditable(target) && isEditable(node) && hasFocus(target));
+      }
+    } catch {
+      ok = false;
+    }
+    if (ok) {
+      guard.hit = true;
+    } else {
+      guard.stray = true;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  };
+
+  /** Listens from the start of the document, so that it comes before the listeners of the page. */
+  const listen = (): void => {
+    for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "auxclick", "beforeinput", "keydown", "keypress"]) {
+      // Again when a guard is armed: `document.open()` removes it. Twice the same is once.
+      EventTarget.prototype.addEventListener.call(globalThis, type, watch, { capture: true, passive: false });
+    }
+  };
+
+  // A password the page shows as text before the first snapshot.
+  const revealed = new MutationObserver((changes) => {
+    for (const { target, oldValue } of changes) {
+      if (oldValue?.toLowerCase() === "password" && isInput(target)) {
+        known.add(target);
+      }
+    }
+  });
+  listen();
+  revealed.observe(document, { subtree: true, attributes: true, attributeFilter: ["type"], attributeOldValue: true });
 
   const notify = (element: Element): void => {
     element.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
@@ -329,9 +500,12 @@ export function pageLibrary() {
     },
 
     /** Whether a field is secret, and what it holds, so that it can be removed from any text. */
-    field(element: Element): { readonly secret: boolean; readonly value: string } | null {
+    field(element: Element, wasSecret: boolean): { readonly secret: boolean; readonly value: string } | null {
       if (!isCurrent(element)) {
         return null;
+      }
+      if (wasSecret) {
+        known.add(element);
       }
       const secret = isSecret(element);
       return { secret, value: secret && isNative(element) ? element.value : "" };
@@ -358,12 +532,16 @@ export function pageLibrary() {
 
     accepts,
 
+    isFrame(element: Element): boolean {
+      return ["iframe", "frame", "object", "embed"].includes(nameOf(element));
+    },
+
     disabled(element: Element): boolean {
       return matches(element, ":disabled");
     },
 
     label(element: Element): Element | null {
-      return element instanceof HTMLInputElement ? (element.labels?.[0] ?? null) : null;
+      return isInput(element) ? (element.labels?.[0] ?? null) : null;
     },
 
     active: activeElement,
@@ -393,8 +571,11 @@ export function pageLibrary() {
       return isClosedHostOf(inner, host);
     },
 
-    /** The visible text of the document, open shadow roots included, field contents left out. */
-    text(limit: number): { readonly text: string; readonly complete: boolean } {
+    /**
+     * The visible text of the document, open shadow roots included. `withFields` adds what the
+     * fields hold, but for the secret ones.
+     */
+    text(limit: number, withFields: boolean): { readonly text: string; readonly complete: boolean } {
       const SKIPPED = ["script", "style", "noscript", "template", "head", "input", "textarea", "select", "datalist", "iframe", "object", "embed"];
       const out: string[] = [];
       let size = 0;
@@ -409,11 +590,11 @@ export function pageLibrary() {
           size += item.length;
           continue;
         }
-        if (item instanceof Text) {
+        if (kindOf(item) === Node.TEXT_NODE || kindOf(item) === Node.CDATA_SECTION_NODE) {
           const holder = parentNodeOf(item);
           const style = isElement(holder) ? getComputedStyle(holder) : null;
           if (style === null || style.visibility === "visible") {
-            const data = style?.whiteSpace.startsWith("pre") === true ? item.data : item.data.replace(/\s+/gu, " ");
+            const data = style?.whiteSpace.startsWith("pre") === true ? (textIn(item) ?? "") : (textIn(item) ?? "").replace(/\s+/gu, " ");
             out.push(data);
             size += data.length;
           }
@@ -424,6 +605,12 @@ export function pageLibrary() {
         if (isElement(item)) {
           const name = nameOf(item);
           const display = getComputedStyle(item).display;
+          if (withFields && display !== "none" && isNative(item) && !isButton(item)) {
+            if (!VALUELESS.includes(typeOf(item) ?? "") && !isSecret(item)) {
+              stack.push(` ${isSelect(item) ? (item.selectedOptions[0]?.label ?? "") : item.value} `);
+            }
+            continue;
+          }
           if (display === "none" || SKIPPED.includes(name)) {
             continue;
           }
@@ -436,7 +623,7 @@ export function pageLibrary() {
           } else if (name === "text" || !/^(?:inline|contents|ruby)/u.test(display)) {
             ends = "\n";
           }
-          const slotted = item instanceof HTMLSlotElement ? item.assignedNodes() : [];
+          const slotted = isHtml(item) && name === "slot" ? (item as HTMLSlotElement).assignedNodes() : [];
           children = slotted.length > 0 ? slotted : Array.from(childNodesOf(shadowOf(item) ?? item));
         } else {
           children = [];
@@ -459,14 +646,14 @@ export function pageLibrary() {
       if (isSecret(element)) {
         return { error: "this field is secret: only the user may fill it" };
       }
-      const field = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ? element : null;
+      const field = isInput(element) || isTextArea(element) ? element : null;
       if (field === null && !isEditable(element)) {
         return { error: "the element is not a text field" };
       }
       if (field !== null && (field.readOnly || matches(field, ":disabled"))) {
         return { error: "the field cannot be edited" };
       }
-      if (field instanceof HTMLInputElement && !TYPED.includes(field.type)) {
+      if (isInput(field) && !TYPED.includes(field.type)) {
         if (!["date", "datetime-local", "month", "week", "time"].includes(field.type)) {
           return { error: "the element is not a text field" };
         }
@@ -494,14 +681,14 @@ export function pageLibrary() {
         Document.prototype.execCommand.call(document, "delete");
         return { done: true };
       }
-      return { insert: field instanceof HTMLInputElement ? text.replace(/[\r\n]+/gu, " ") : text };
+      return { insert: isInput(field) ? text.replace(/[\r\n]+/gu, " ") : text };
     },
 
     choose(element: Element, wanted: string): string | null {
       if (!isCurrent(element)) {
         return "the element is gone";
       }
-      if (!(element instanceof HTMLSelectElement)) {
+      if (!isSelect(element)) {
         return "the element is not a list of options: click it, then click an option";
       }
       if (isSecret(element)) {
@@ -529,56 +716,26 @@ export function pageLibrary() {
 
     /**
      * Until `release`, stops every real event of these types that is not for `target` before the
-     * page's elements get it: the page may move another control under the pointer, or the focus,
-     * after our checks. `target` is null in the frames that must receive nothing; `page` lets
-     * events through that no element has the focus for.
+     * page gets it: the page may move another control under the pointer, or the focus, after our
+     * checks. `target` is null in the frames that must receive nothing.
      */
-    guard(target: Element | null, types: readonly string[], page: boolean): void {
-      globals.chipperGuard?.();
-      let first: GuardResult = "none";
-      const pointer = types.includes("mousedown");
-      const watch = (event: Event): void => {
-        if (!event.isTrusted) {
-          return;
-        }
-        const hit = event.composedPath()[0] ?? null;
-        const node = hit instanceof Node ? hit : null;
-        let ok: boolean;
-        if (target === null) {
-          ok = page && (node === null || node === document || node === bodyOf(document) || node === rootElement(document));
-        } else if (pointer) {
-          // A press on the target released on it clicks it; the common ancestor is not another control.
-          ok = accepts(target, node) || isClosedHostOf(target, hit);
-        } else {
-          ok = node === target || isClosedHostOf(target, hit) || (isEditable(target) && node !== null && isEditable(node) && hasFocus(target));
-        }
-        if (first === "none") {
-          first = ok ? "hit" : "stray";
-        }
-        if (!ok) {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-        }
-      };
-      for (const type of types) {
-        addEventListener(type, watch, { capture: true, passive: false });
-      }
-      globals.chipperGuard = () => {
-        for (const type of types) {
-          removeEventListener(type, watch, { capture: true });
-        }
-        delete globals.chipperGuard;
-        return first;
-      };
+    guard(target: Element | null, types: readonly string[], page: boolean, forMs: number): void {
+      listen();
+      armed = { target, types, page, until: performance.now() + forMs, hit: false, stray: false };
     },
 
     release(): GuardResult {
-      return globals.chipperGuard?.() ?? "none";
+      const guard = armed;
+      armed = null;
+      if (guard?.stray === true) {
+        return guard.hit ? "mixed" : "stray";
+      }
+      return guard?.hit === true ? "hit" : "none";
     },
 
     /** Makes a field unreadable in a picture. Inline and important: page styles cannot win. */
     mask(element: Element): string | null {
-      if (!(element instanceof HTMLElement)) {
+      if (!isHtml(element)) {
         return null;
       }
       const { style } = element;
@@ -589,7 +746,7 @@ export function pageLibrary() {
     },
 
     unmask(element: Element, before: string): void {
-      if (element instanceof HTMLElement) {
+      if (isHtml(element)) {
         element.style.cssText = before;
       }
     },
@@ -600,7 +757,16 @@ export function pageLibrary() {
 /** The operations the driver may run in a page. */
 export type PageOperations = ReturnType<typeof pageLibrary>;
 
+/**
+ * The library, made once per document and kept under a symbol: a page can name an element after
+ * any string, and `window.thatName` would then be the element.
+ */
+const LIBRARY = `(globalThis[Symbol.for("chipper-agent")]??=(${pageLibrary.toString()})())`;
+
+/** Runs at the start of every document, before the scripts of the page. */
+export const STARTUP_SOURCE = `${LIBRARY};`;
+
 /** The text of a function that runs `operation`; its arguments travel beside it, never in it. */
 export function operationSource(operation: keyof PageOperations): string {
-  return `function(...args){if(this!==document)throw new Error("stale");return (${pageLibrary.toString()})().${operation}(...args)}`;
+  return `function(...args){if(this!==document)throw new Error("stale");return ${LIBRARY}.${operation}(...args)}`;
 }
