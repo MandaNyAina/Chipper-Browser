@@ -22,7 +22,7 @@ import {
   type ProviderSecrets,
   type ProviderSettings,
 } from "../../shared/agent-config";
-import { backUp, readCapped, readCappedBuffer, writeAtomic } from "../fs-util";
+import { copyBackUp, readCapped, readCappedBuffer, writeAtomic } from "../fs-util";
 
 const MAX_FILE_BYTES = 64 * 1024;
 const MAX_ACCOUNTS = 200;
@@ -67,6 +67,9 @@ function cleanSecrets(raw: unknown): ProviderSecrets {
     const text = typeof value === "string" ? value.trim() : "";
     if (text.length > MAX_SECRET_CHARS) {
       throw new ConfigError("A key is too long.");
+    }
+    if (/\p{Cc}/u.test(text)) {
+      throw new ConfigError("A key holds a line break or another invisible character.");
     }
     if (text !== "") {
       clean[name] = text;
@@ -219,7 +222,8 @@ export class AgentSettingsStore {
       }
       const before = await readCappedBuffer(this.secretsFile, MAX_FILE_BYTES);
       if (this.undecryptable && before !== null) {
-        await backUp(this.secretsFile);
+        // A copy: the original stays in place until the atomic write replaces it.
+        await copyBackUp(this.secretsFile);
       }
       await this.putSecrets(encrypted);
       try {
@@ -261,9 +265,14 @@ export class AgentSettingsStore {
     });
   }
 
-  private writeSettings(next: StoredSettings): Promise<void> {
+  private async writeSettings(next: StoredSettings): Promise<void> {
     const file = { provider: next.settings, accounts: next.accounts };
-    return writeAtomic(this.settingsFile, `${JSON.stringify(file, null, 2)}\n`);
+    const text = `${JSON.stringify(file, null, 2)}\n`;
+    // Never write what `load` would refuse to read: that would lock the store for good.
+    if (Buffer.byteLength(text) > MAX_FILE_BYTES) {
+      throw new ConfigError(SAVE_MESSAGE);
+    }
+    await writeAtomic(this.settingsFile, text);
   }
 
   private async write(job: () => Promise<void>): Promise<void> {

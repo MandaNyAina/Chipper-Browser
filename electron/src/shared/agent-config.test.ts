@@ -73,6 +73,11 @@ describe("parseProviderSettings", () => {
     }
   });
 
+  it("refuses a server address that grows too long once encoded", () => {
+    const baseUrl = `http://a.test/${"é".repeat(1000)}`;
+    expect(() => parseProviderSettings({ provider: "ollama", baseUrl })).toThrow(ConfigError);
+  });
+
   it("the other providers need a non-blank API key", () => {
     for (const provider of ["anthropic", "openai", "openrouter"]) {
       const settings = parseProviderSettings({ provider });
@@ -100,6 +105,14 @@ describe("accounts", () => {
     for (const input of ["", "  ", "com", "not a host", "file:///x", "chipper://history", "javascript:alert(1)", "a@b.com", "*.shopify.com", ".com"]) {
       expect(normalizeAccount(input), input).toBeNull();
     }
+  });
+
+  it("refuses a host longer than a host name can be", () => {
+    const label = "a".repeat(62);
+    const longest = `${label}.${label}.${label}.${"b".repeat(60)}.com`;
+    expect(longest).toHaveLength(253);
+    expect(normalizeAccount(longest)).toBe(longest);
+    expect(normalizeAccount(`b${longest}`)).toBeNull();
   });
 
   it("a subdomain of a listed account is an account, evil-shopify.com is not shopify.com", () => {

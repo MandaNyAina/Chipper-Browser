@@ -35,6 +35,7 @@ export const DEFAULT_MODELS: Readonly<Record<ProviderId, string>> = {
 const DEFAULT_OLLAMA_URL = "http://localhost:11434";
 const MAX_MODEL_CHARS = 200;
 const MAX_URL_CHARS = 2048;
+const MAX_HOST_CHARS = 253;
 
 /** Settings that were refused. `message` is shown to the user. */
 export class ConfigError extends Error {
@@ -81,7 +82,12 @@ function parseBaseUrl(value: unknown): string {
   if (url === null || (url.protocol !== "http:" && url.protocol !== "https:") || url.username !== "" || url.password !== "") {
     throw new ConfigError("Enter an http or https server address.");
   }
-  return url.href.replace(/\/+$/u, "");
+  const href = url.href.replace(/\/+$/u, "");
+  // Encoding can make it longer: what is stored must pass this check again at the next start.
+  if (href.length > MAX_URL_CHARS) {
+    throw new ConfigError("The server address is too long.");
+  }
+  return href;
 }
 
 /** Validates settings read from disk or sent by the settings page. Throws {@link ConfigError}. */
@@ -144,6 +150,9 @@ export function normalizeAccount(input: string): string | null {
     return null;
   }
   const host = cleanHost(url.hostname);
+  if (host.length > MAX_HOST_CHARS) {
+    return null;
+  }
   const named = /^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/u.test(host);
   return named || host === "localhost" || host.startsWith("[") ? host : null;
 }

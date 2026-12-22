@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfigError, parseProviderSettings } from "../../shared/agent-config";
 import { AgentSettingsStore, type Cipher } from "./agent-settings-store";
 
@@ -191,6 +191,45 @@ describe("AgentSettingsStore", () => {
     await expect(store.saveProvider(openai, { apiKey: "other" })).rejects.toThrow(ConfigError);
     expect(store.credentials()).toEqual({ settings: anthropic, secrets: { apiKey: KEY } });
     expect(await readFile(join(dir, "secrets.bin"))).toEqual(before);
+  });
+
+  it("an oversize input is refused and the next start is not locked", async () => {
+    const store = await open();
+    await expect(store.setAccounts([`${"a".repeat(70_000)}.com`])).rejects.toThrow(ConfigError);
+    const baseUrl = `http://a.test/${"é".repeat(1000)}`;
+    await expect(store.saveProvider({ ...ollama, baseUrl }, null)).rejects.toThrow(ConfigError);
+    expect((await open()).view().lockedReason).toBeNull();
+  });
+
+  it("refuses control characters in a secret, but trims a pasted newline", async () => {
+    const store = await open();
+    for (const apiKey of ["sk-a\nsk-b", "sk\u0000x", "sk\tx"]) {
+      await expect(store.saveProvider(anthropic, { apiKey })).rejects.toThrow(ConfigError);
+    }
+    expect(store.view().settings).toBeNull();
+    await store.saveProvider(anthropic, { apiKey: `${KEY}\n` });
+    expect(store.credentials()?.secrets).toEqual({ apiKey: KEY });
+  });
+
+  it("a failed secrets write leaves an undecryptable file where it was", async () => {
+    await (await open()).saveProvider(anthropic, { apiKey: KEY });
+    const file = join(dir, "secrets.bin");
+    const before = await readFile(file);
+    const store = await open({
+      ...cipher,
+      decrypt: () => {
+        throw new Error("wrong keychain entry");
+      },
+    });
+    // A file already sitting at the temporary name makes the atomic write fail.
+    const now = vi.spyOn(Date, "now").mockReturnValue(1);
+    await writeFile(`${file}.${String(process.pid)}.1.tmp`, "");
+    try {
+      await expect(store.saveProvider(anthropic, { apiKey: "new-key" })).rejects.toThrow(ConfigError);
+    } finally {
+      now.mockRestore();
+    }
+    expect(await readFile(file)).toEqual(before);
   });
 
   it("refuses bad settings, oversized secrets and bad accounts", async () => {
