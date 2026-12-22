@@ -13,6 +13,8 @@ describe("extractTotal", () => {
     ["Total: EUR 1.249,00", 1249, "EUR"],
     ["Total: $20\nThank you\nTotal to pay: $20.00", 20, "USD"],
     ["Total: $20\nDelivery in 3 days\nAmount due: $20", 20, "USD"],
+    // The same sum again changes nothing.
+    ["Total: $20\nTotal to pay: $20.00\nThank you\nPay $20", 20, "USD"],
     // Three digits after the only separator: thousands, the larger reading.
     ["Total: 1.249 €", 1249, "EUR"],
   ])("reads %j", (text, value, currency) => {
@@ -49,7 +51,7 @@ describe("extractTotal", () => {
     ["an amount to pay in French", "Total : 5 €\nReste à payer : 500 €"],
     ["an amount due in French", "Total : 5 €\nMontant dû : 500 €"],
     ["only an amount due", "Amount due: $5"],
-    ...["+ shipping", "- $5", "\u2212 5", "Shipping $20", "Shipping 20 EUR", "Fees 4.50", "Fees MXN 20", "Fees \u00a5500", "3 payments", "\u20bf 1", "Total to pay: $5"].map(
+    ...["+ shipping", "- $5", "\u2212 5", "Shipping $20", "Shipping 20 EUR", "Fees 4.50", "Fees MXN 20", "Fees \u00a5500", "3 payments", "\u20bf 1"].map(
       (next) => [`the next line ${JSON.stringify(next)}`, `Total: $5\n${next}`] as const,
     ),
     ["a supplement in words below", "Total\n$5\n+ shipping"],
@@ -57,6 +59,14 @@ describe("extractTotal", () => {
       [`another ${label}`, `Total: $5\nThank you\n${label}: $500`] as const,
       [`an unreadable ${label}`, `Total: $5\nThank you\n${label}\nsee below`] as const,
     ]),
+    ["a supplement two lines below", "Total: $5\nShipping\n$20"],
+    ["a supplement two lines below a split total", "Total\n$5\nShipping\n$20"],
+    ["another sum far below", `Total: $5\n${"Thank you\n".repeat(50)}Shipping: $20`],
+    ["the same value in another currency below", "Total: $5\nThank you\nShipping\n5 €"],
+    ["an unknown currency far below", "Total: $5\nThank you\nShipping\n¥500"],
+    ["a sum without a currency far below", "Total: $5\nThank you\nShipping\n4.50"],
+    ["a plus far below", "Total: $5\nThank you\n+ shipping"],
+    ["a plus before the same sum", "Total: $5\nThank you\nShipping + $5"],
     ["a word holding total", "Totally free: $5"],
   ])("finds nothing with %s", (_name, text) => {
     expect(extractTotal(text)).toBeNull();

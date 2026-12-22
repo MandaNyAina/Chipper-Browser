@@ -30,11 +30,6 @@ const COMPETING =
 /** A sum in any currency: a sign, cents, or a number next to a three-letter code. */
 const ANY_MONEY = /\p{Sc}|\d[.,]\d{2}(?!\d)|\d ?[A-Z]{3}\b|\b[A-Z]{3} ?\d/u;
 
-/** Whether the line under an amount may change it: a crossed-out price, cents, a supplement. */
-function changesAmount(after: string, below: boolean): boolean {
-  return /^[\p{N}\p{S}\p{Pd}]/u.test(after) || ANY_MONEY.test(after) || (below && /\p{N}/u.test(after));
-}
-
 function currencyOf(before: string | undefined, after: string | undefined): string | null {
   const [first, second] = [before, after].map((mark) => (mark === undefined ? null : (SYMBOLS[mark] ?? mark)));
   if (first === null || second === null || first === second) {
@@ -71,6 +66,19 @@ function takeMoney(line: string): { amounts: Amount[]; rest: string } {
   return { amounts, rest };
 }
 
+function isSame(a: Amount, b: Amount): boolean {
+  return a.value === b.value && a.currency === b.currency;
+}
+
+/** Whether what follows the total may change it: another sum, a supplement, cents on their own line. */
+function isChangedBelow(total: Amount, below: readonly string[]): boolean {
+  return below.some((line, index) => {
+    const { amounts, rest } = takeMoney(line);
+    const isOther = amounts.some((amount) => !isSame(amount, total)) || ANY_MONEY.test(rest) || rest.includes("+");
+    return isOther || (index === 0 && /^ ?[\p{N}\p{S}\p{Pd}]/u.test(rest));
+  });
+}
+
 /** Whether a total's line, without its amounts, says nothing but "this is the total". */
 function isPlainTotal(rest: string): boolean {
   const text = rest.replace(ITEM_COUNT, " ");
@@ -94,21 +102,24 @@ export function extractTotal(pageText: string): Amount | null {
       continue;
     }
     let { amounts, rest } = takeMoney(line);
-    let after = lines[index + 1] ?? "";
-    const below = amounts.length === 0;
-    if (below) {
+    let end = index + 1;
+    if (amounts.length === 0) {
       // A page often puts the amount on the line below its label.
-      ({ amounts, rest } = takeMoney(`${line} ${after}`));
-      after = lines[index + 2] ?? "";
+      ({ amounts, rest } = takeMoney(`${line} ${lines[end] ?? ""}`));
+      end += 1;
     }
     if (amounts.length === 0 && !competes && !/\p{N}/u.test(rest)) {
       continue; // A heading or a sentence: it shows no amount at all.
     }
-    if (amounts.length === 0 || changesAmount(after, below) || !isPlainTotal(rest)) {
+    if (amounts.length === 0 || !isPlainTotal(rest)) {
       return null;
     }
     for (const amount of amounts) {
-      if (found !== null && (found.value !== amount.value || found.currency !== amount.currency)) {
+      if (found !== null && !isSame(found, amount)) {
+        return null;
+      }
+      // Once is enough: the first total's check covers every later line.
+      if (found === null && isChangedBelow(amount, lines.slice(end))) {
         return null;
       }
       found = amount;
