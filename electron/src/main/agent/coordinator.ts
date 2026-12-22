@@ -61,6 +61,7 @@ const TEST_TIMEOUT_MS = 45_000;
 const NOT_READY = "no provider configured";
 const DIED = "The agent stopped unexpectedly.";
 const FAILED = "The task failed.";
+const STOPPED = "The task was stopped.";
 const NOT_SAVED = "The conversation could not be saved, so the task was stopped.";
 
 interface Test {
@@ -101,13 +102,13 @@ export class AgentCoordinator {
   /** Starts a task, in a new conversation or in a saved one. Settles once it runs. */
   async ask(prompt: string, conversationId: string | null): Promise<void> {
     if (this.run !== null) {
-      throw new Error("a task is already running");
+      throw new CoordinatorError("a task is already running");
     }
     if (!this.ready()) {
-      throw new Error(this.deps.settings.view().lockedReason ?? NOT_READY);
+      throw new CoordinatorError(this.deps.settings.view().lockedReason ?? NOT_READY);
     }
     if (prompt.trim() === "") {
-      throw new Error("the request is empty");
+      throw new CoordinatorError("the request is empty");
     }
     const run = new Run(
       conversationId,
@@ -125,9 +126,9 @@ export class AgentCoordinator {
       if (run.over) {
         return; // Stopped meanwhile: the state says so.
       }
-      const message = error instanceof AgentFilesError || error instanceof StartError ? error.message : "The agent could not be started.";
+      const message = error instanceof AgentFilesError || error instanceof CoordinatorError ? error.message : "The agent could not be started.";
       this.finish(run, message, true);
-      throw new Error(message, { cause: error });
+      throw new CoordinatorError(message, { cause: error });
     }
   }
 
@@ -151,11 +152,11 @@ export class AgentCoordinator {
     const { facts, reason, request } = pending;
     const rule = request.canRemember ? ruleFor(facts, reason, maxAmount) : null;
     if (rule === null) {
-      throw new Error(request.canRemember ? "Enter a maximum amount and its currency." : "This action must be approved each time.");
+      throw new CoordinatorError(request.canRemember ? "Enter a maximum amount and its currency." : "This action must be approved each time.");
     }
     const { total } = request;
     if (total !== null && rule.maxAmount !== null && (total.currency !== rule.maxAmount.currency || total.value > rule.maxAmount.value)) {
-      throw new Error("The total shown on the page is over this maximum.");
+      throw new CoordinatorError("The total shown on the page is over this maximum.");
     }
     pending.saving = true;
     try {
@@ -181,7 +182,7 @@ export class AgentCoordinator {
 
   stop(): void {
     if (this.run !== null) {
-      this.finish(this.run, "The task was stopped.", true);
+      this.finish(this.run, STOPPED, true);
     }
   }
 
@@ -230,6 +231,35 @@ export class AgentCoordinator {
     }
   }
 
+  /** Shows a saved conversation. Not while a task runs: the panel shows that one. */
+  async open(id: string): Promise<void> {
+    if (this.isRunning()) {
+      throw new CoordinatorError("a task is already running");
+    }
+    const conversation = await this.deps.files.get(id);
+    if (conversation === null) {
+      throw new CoordinatorError("This conversation cannot be read.");
+    }
+    if (this.isRunning()) {
+      return; // A task started while it was read.
+    }
+    if (conversation.id !== this.conversation?.id) {
+      this.tab = null; // The tab belongs to the conversation left.
+    }
+    this.conversation = conversation;
+    this.error = null;
+    this.notify();
+  }
+
+  private isRunning(): boolean {
+    return this.run !== null;
+  }
+
+  /** Settles once what the ended runs did is saved: awaited before the browser quits. */
+  flush(): Promise<void> {
+    return this.previous;
+  }
+
   /** Deletes a conversation, once the task that fills it has stopped and can no longer save it. */
   async deleteConversation(id: string): Promise<void> {
     if (this.run !== null && (this.run.conversationId === id || this.conversation?.id === id)) {
@@ -252,7 +282,7 @@ export class AgentCoordinator {
     const { conversationId } = run;
     const conversation = conversationId === null ? files.create(prompt) : await files.get(conversationId);
     if (conversation === null) {
-      throw new StartError("This conversation cannot be read.");
+      throw new CoordinatorError("This conversation cannot be read.");
     }
     const memory = await files.memory();
     run.throwIfOver();
@@ -275,7 +305,7 @@ export class AgentCoordinator {
     run.throwIfOver();
     const config = settings.credentials();
     if (config === null || !this.ready()) {
-      throw new StartError(NOT_READY);
+      throw new CoordinatorError(NOT_READY);
     }
     run.tools = new ToolRunner(
       {
@@ -431,8 +461,8 @@ export class AgentCoordinator {
   }
 }
 
-/** A task that cannot start. `message` is shown to the user. */
-class StartError extends Error {}
+/** What the coordinator refused. `message` is shown to the user. */
+export class CoordinatorError extends Error {}
 
 function failureOf(error: unknown): string {
   if (error instanceof TabClosedError) {

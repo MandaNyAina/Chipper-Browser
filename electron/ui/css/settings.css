@@ -1,0 +1,109 @@
+/* chipper://settings: the agent's settings. Tokens: tokens.css, forms.css. */
+
+body {
+  font-size: var(--t-body);
+  line-height: 1.5;
+}
+
+.page {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: var(--s-8) var(--s-6) 96px;
+}
+
+h1 {
+  margin: 0 0 var(--s-2);
+  font-size: var(--t-display);
+  font-weight: var(--w-bold);
+  line-height: 1.1;
+  letter-spacing: var(--track-display);
+}
+
+h2 {
+  margin: 0 0 var(--s-3);
+  font-size: 20px;
+  font-weight: var(--w-bold);
+}
+
+p {
+  margin: 0 0 var(--s-4);
+}
+
+.lead {
+  margin-bottom: var(--s-5);
+}
+
+.banner {
+  margin-bottom: var(--s-5);
+}
+
+section {
+  margin-top: var(--s-7);
+}
+
+label {
+  display: block;
+  margin: 0 0 var(--s-1);
+  font-weight: var(--w-semibold);
+}
+
+form .field {
+  margin-bottom: var(--s-4);
+}
+
+textarea {
+  resize: vertical;
+}
+
+.saved {
+  display: inline-block;
+  margin-bottom: var(--s-3);
+  padding: 0 var(--s-3);
+  border-radius: var(--r-pill);
+  box-shadow: inset 0 0 0 1px var(--p-accent);
+  color: var(--p-accent);
+  font-size: var(--t-small);
+  font-weight: var(--w-medium);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.status {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.status.error {
+  color: var(--p-danger);
+}
+
+.rules {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rules li {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  margin-bottom: var(--s-2);
+  padding: var(--s-3) var(--s-4);
+  border-radius: var(--r-md);
+  background: var(--p-surface);
+}
+
+.rules div {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.rules p {
+  margin: 0;
+}

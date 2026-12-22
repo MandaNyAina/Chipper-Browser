@@ -422,6 +422,13 @@ function onEvent(ev) {
     const n = Number(ev.lights_inset);
     const px = Number.isFinite(n) ? Math.min(Math.max(Math.round(n), 0), 200) : 0;
     document.documentElement.style.setProperty("--lights-inset", `${px}px`);
+  } else if (ev.type === "agent.changed") {
+    const button = $("#agent");
+    button.classList.toggle("is-current", !!ev.open);
+    button.setAttribute("aria-pressed", ev.open ? "true" : "false");
+    // A dot when the agent waits for the user, so that a closed panel is not forgotten.
+    button.classList.toggle("needs-you", !!ev.waiting);
+    button.setAttribute("aria-label", ev.waiting ? "Ask Agent: waiting for you" : "Ask Agent");
   } else if (ev.type === "menu.closed") {
     $("#bookmarks").setAttribute("aria-expanded", "false");
   } else if (ev.type === "suggest.picked") {
@@ -451,6 +458,7 @@ $("#reload").addEventListener("click", (e) =>
 $("#star").addEventListener("click", () => act({ op: "bookmark.toggle" }));
 $("#blocklist").addEventListener("click", () => act({ op: "blocklist.open" }));
 $("#history").addEventListener("click", () => act({ op: "history.open" }));
+$("#agent").addEventListener("click", () => act({ op: "agent.toggle" }));
 // OS fullscreen of the window (same as F11 / Ctrl+Cmd+F).
 $("#fullscreen").addEventListener("click", () => act({ op: "os.fullscreen.toggle" }));
 

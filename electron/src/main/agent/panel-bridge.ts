@@ -1,0 +1,148 @@
+/**
+ * The bridge ops of the agent panel and of the settings page. No Electron here: what needs the
+ * window or the Finder comes in {@link PanelDeps}. A reply never holds a key.
+ */
+
+import { BridgeError, type Op } from "../../shared/bridge";
+import { ConfigError, DEFAULT_MODELS, parseProviderSettings, type ProviderSecrets } from "../../shared/agent-config";
+import { type AgentFiles, AgentFilesError } from "../stores/agent-files";
+import type { AgentSettingsStore } from "../stores/agent-settings-store";
+import { ApprovalError, type ApprovalStore } from "../stores/approval-store";
+import { type AgentCoordinator, CoordinatorError } from "./coordinator";
+import { visible } from "./look";
+
+export type AgentOp = Extract<Op, { op: Exclude<Extract<Op["op"], `agent.${string}` | `settings.${string}`>, "agent.toggle"> }>;
+
+export interface PanelDeps {
+  readonly coordinator: Pick<
+    AgentCoordinator,
+    "ready" | "state" | "ask" | "answer" | "reply" | "stop" | "resume" | "open" | "test" | "deleteConversation"
+  >;
+  readonly settings: AgentSettingsStore;
+  readonly approvals: ApprovalStore;
+  readonly files: AgentFiles;
+  readonly setPanel: (open: boolean) => void;
+  readonly openSettings: () => void;
+  /** Shows a file in the Finder. */
+  readonly reveal: (path: string) => void;
+}
+
+/** The errors whose message is written for the user and names no path. */
+export function isShownError(error: unknown): error is Error {
+  return (
+    error instanceof CoordinatorError || error instanceof ConfigError || error instanceof ApprovalError || error instanceof AgentFilesError
+  );
+}
+
+/** What the panel shows: the state of the coordinator, and whether a task can start. */
+export function panelState(deps: Pick<PanelDeps, "coordinator" | "settings">): unknown {
+  return {
+    ready: deps.coordinator.ready(),
+    reason: deps.settings.view().lockedReason,
+    state: deps.coordinator.state(),
+  };
+}
+
+/** What the settings page shows. */
+function settingsState({ settings, approvals }: PanelDeps): string {
+  return JSON.stringify({
+    ...settings.view(),
+    defaults: DEFAULT_MODELS,
+    rulesLockedReason: approvals.lockedReason,
+    // Names and addresses of a rule were chosen by a page.
+    rules: approvals.list().map((rule) => ({
+      id: rule.id,
+      kind: rule.kind,
+      reason: rule.reason,
+      role: visible(rule.role),
+      name: visible(rule.name),
+      address: visible(`${rule.origin}${rule.path}`),
+      maxAmount: rule.maxAmount,
+      createdAt: rule.createdAt,
+    })),
+  });
+}
+
+async function save(deps: PanelDeps, op: Extract<Op, { op: "settings.save" }>): Promise<string> {
+  const settings = parseProviderSettings({ provider: op.provider, model: op.model, region: op.region, baseUrl: op.baseUrl });
+  let secrets: ProviderSecrets | null = op.secrets;
+  if (secrets !== null && settings.provider === "bedrock" && (secrets.accessKeyId?.trim() === "" || secrets.secretAccessKey?.trim() === "")) {
+    // The two replace the saved pair together: one alone would drop the other.
+    throw new ConfigError("Enter both AWS keys, or leave both empty to keep the saved ones.");
+  }
+  // Only the keys this provider uses: a field left filled for another one is not stored.
+  if (secrets !== null) {
+    secrets =
+      settings.provider === "bedrock"
+        ? { accessKeyId: secrets.accessKeyId ?? "", secretAccessKey: secrets.secretAccessKey ?? "" }
+        : settings.provider === "ollama"
+          ? null
+          : { apiKey: secrets.apiKey ?? "" };
+  }
+  await deps.settings.saveProvider(settings, secrets);
+  return settingsState(deps);
+}
+
+async function report(files: AgentFiles, name: string): Promise<{ path: string; text: string }> {
+  const path = files.reportPath(name);
+  const text = path === null ? null : await files.report(name).catch(() => null);
+  if (path === null || text === null) {
+    throw new BridgeError("This report cannot be read.");
+  }
+  return { path, text };
+}
+
+/** Runs one op and returns the reply, `""` or JSON. */
+export async function runAgentOp(op: AgentOp, deps: PanelDeps): Promise<string> {
+  const { coordinator } = deps;
+  switch (op.op) {
+    case "agent.state":
+      return JSON.stringify(panelState(deps));
+    case "agent.ask":
+      await coordinator.ask(op.text, op.conversationId);
+      return "";
+    case "agent.answer":
+      await coordinator.answer(op.requestId, op.choice, op.maxAmount);
+      return "";
+    case "agent.reply":
+      coordinator.reply(op.requestId, op.text);
+      return "";
+    case "agent.stop":
+      coordinator.stop();
+      return "";
+    case "agent.resume":
+      coordinator.resume();
+      return "";
+    case "agent.close":
+      deps.setPanel(false);
+      return "";
+    case "agent.conversations":
+      return JSON.stringify(await deps.files.list());
+    case "agent.open":
+      await coordinator.open(op.id);
+      return "";
+    case "agent.delete":
+      await coordinator.deleteConversation(op.id);
+      return JSON.stringify(await deps.files.list());
+    case "agent.report":
+      return JSON.stringify({ name: op.name, text: (await report(deps.files, op.name)).text });
+    case "agent.reveal_report":
+      deps.reveal((await report(deps.files, op.name)).path);
+      return "";
+    case "settings.open":
+      deps.openSettings();
+      return "";
+    case "settings.get":
+      return settingsState(deps);
+    case "settings.save":
+      return save(deps, op);
+    case "settings.test":
+      return JSON.stringify({ failure: await coordinator.test() });
+    case "settings.accounts":
+      await deps.settings.setAccounts(op.hosts);
+      return settingsState(deps);
+    case "settings.revoke":
+      await deps.approvals.remove(op.id);
+      return settingsState(deps);
+  }
+}

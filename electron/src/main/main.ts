@@ -4,21 +4,27 @@
  */
 
 import { join } from "node:path";
-import { Menu, app, ipcMain, session, type MenuItemConstructorOptions } from "electron";
+import { Menu, app, ipcMain, safeStorage, session, shell, utilityProcess, type MenuItemConstructorOptions } from "electron";
 import { secureDnsOptions } from "../shared/dns";
 import { classifySender } from "../shared/sender";
 import { browserUserAgent } from "../shared/user-agent";
 import { AdEngine } from "./ad-engine";
+import { AgentCoordinator } from "./agent/coordinator";
+import { AgentHost } from "./agent/host";
+import { type PanelDeps, panelState } from "./agent/panel-bridge";
 import { describeError, errorCode } from "./fs-util";
 import { BridgeHandler, type BridgeReply } from "./bridge-handler";
 import { denyPermissions, refuseCertificates, refuseDownloads, type PolicySession } from "./permissions";
 import { guardContents } from "./web-contents-policy";
 import { registerChipperScheme, serveChipperScheme } from "./protocol";
 import { RequestFilter } from "./request-filter";
+import { AgentFiles } from "./stores/agent-files";
+import { AgentSettingsStore, type Cipher } from "./stores/agent-settings-store";
+import { ApprovalStore } from "./stores/approval-store";
 import { BlocklistStore } from "./stores/blocklist-store";
 import { BookmarkStore } from "./stores/bookmark-store";
 import { HistoryStore } from "./stores/history-store";
-import { HISTORY_URL, TabManager } from "./tab-manager";
+import { HISTORY_URL, SETTINGS_URL, TabManager } from "./tab-manager";
 import { AppWindow } from "./window";
 
 const log = (message: string): void => {
@@ -33,8 +39,10 @@ refuseCertificates(app);
 // a still toolbar). Installed before `ready` so the first view is covered. The toolbar is
 // known only once the window exists, hence the late lookup.
 let toolbarId: number | null = null;
+let mainWindow: AppWindow | null = null;
 app.on("web-contents-created", (_event, contents) => {
-  guardContents(contents, (id) => id === toolbarId);
+  // The agent panel is as still as the toolbar.
+  guardContents(contents, (id) => id === toolbarId || id === mainWindow?.panelContentsId);
 });
 
 // Sites serve their players to browsers, not to "Electron": send what a Chrome would. Set on
@@ -62,8 +70,18 @@ function profileDirectory(): string {
 }
 
 app.setPath("userData", profileDirectory());
+// A test run with its own profile must not read or add anything in the user's keychain.
+if (!app.isPackaged && process.env.CHIPPER_PROFILE_DIR !== undefined) {
+  app.commandLine.appendSwitch("use-mock-keychain");
+}
 
-function installMenu(tabs: TabManager, appWindow: AppWindow): void {
+const cipher: Cipher = {
+  isAvailable: () => safeStorage.isAsyncEncryptionAvailable(),
+  encrypt: (text) => safeStorage.encryptStringAsync(text),
+  decrypt: async (data) => (await safeStorage.decryptStringAsync(data)).result,
+};
+
+function installMenu(tabs: TabManager, appWindow: AppWindow, toggleAgent: () => void): void {
   const withActive = (action: (id: number) => void) => (): void => {
     const id = tabs.activeId;
     if (id !== null) {
@@ -87,6 +105,7 @@ function installMenu(tabs: TabManager, appWindow: AppWindow): void {
         { label: "Reload", accelerator: "CmdOrCtrl+R", click: withActive((id) => { tabs.reload(id); }) },
         { label: "Back", accelerator: "CmdOrCtrl+[", click: withActive((id) => { tabs.back(id); }) },
         { label: "Forward", accelerator: "CmdOrCtrl+]", click: withActive((id) => { tabs.forward(id); }) },
+        { label: "Ask Agent", accelerator: "CmdOrCtrl+Shift+A", click: toggleAgent },
         { label: "History", accelerator: "CmdOrCtrl+Y", click: () => { tabs.openInternal(HISTORY_URL); } },
         { label: "Toggle Full Screen", accelerator: "Ctrl+CmdOrCtrl+F", click: () => { appWindow.toggleFullscreen(); } },
       ],
@@ -131,7 +150,17 @@ async function main(): Promise<void> {
   // history is read after the blocklist (it drops entries the blocklist lists); the ad engine
   // waits for its cache only (a few ms), its download goes on in the background and, until it
   // ends, the engine refuses web requests (it is fail closed while loading).
-  await Promise.all([blocklist.load().then(() => history.load()), bookmarks.load(), ads.start()]);
+  const agentDir = join(profile, "agent");
+  const agentSettings = new AgentSettingsStore(agentDir, cipher);
+  const approvals = new ApprovalStore(agentDir);
+  const agentFiles = new AgentFiles(agentDir);
+  await Promise.all([blocklist.load().then(() => history.load()), bookmarks.load(), ads.start(), agentSettings.load(), approvals.load()]);
+  if (agentSettings.view().lockedReason !== null) {
+    log("agent: the settings could not be read, the agent is disabled");
+  }
+  if (approvals.lockedReason !== null) {
+    log("agent: the saved approvals could not be read");
+  }
   if (blocklist.lockedReason !== null) {
     log(`blocklist: the file could not be read, edits are refused (${errorCode(blocklist.lockedCause)})`);
   }
@@ -143,7 +172,11 @@ async function main(): Promise<void> {
   await serveChipperScheme(join(__dirname, "..", "..", "ui"));
 
   const preloadPath = join(__dirname, "..", "preload", "preload.js");
-  const appWindow = new AppWindow(preloadPath);
+  let openLink: (url: string) => void = () => undefined;
+  const appWindow = new AppWindow(preloadPath, (url) => {
+    openLink(url);
+  });
+  mainWindow = appWindow;
   toolbarId = appWindow.toolbar.webContents.id;
   refuseDownloads(session.defaultSession as unknown as PolicySession, (text) => {
     appWindow.emit({ type: "notice", text });
@@ -151,6 +184,7 @@ async function main(): Promise<void> {
   focusWindow = () => {
     appWindow.focus();
   };
+  let coordinator: AgentCoordinator | null = null;
   const tabs = new TabManager({
     host: appWindow,
     preloadPath,
@@ -164,7 +198,60 @@ async function main(): Promise<void> {
     changed: (list) => {
       appWindow.emit({ type: "tabs.changed", tabs: list });
     },
+    userActed: (id) => {
+      coordinator?.userActed(id);
+    },
   });
+  openLink = (url) => {
+    tabs.create({ url });
+  };
+
+  const host = new AgentHost({ fork: (path, args, options) => utilityProcess.fork(path, args, options), isPackaged: app.isPackaged, env: process.env });
+  // Coalesced: a run changes its state many times in a row, and the conversation can be large.
+  let agentChanged = false;
+  const tellAgentState = (): void => {
+    if (agentChanged) {
+      return;
+    }
+    agentChanged = true;
+    setImmediate(() => {
+      agentChanged = false;
+      if (coordinator === null) {
+        return;
+      }
+      const { approval, question, running } = coordinator.state();
+      appWindow.emit({ type: "agent.changed", open: appWindow.isPanelOpen, running, waiting: approval !== null || question !== null });
+      appWindow.emitToPanel({ type: "agent.state", ...(panelState(agent) as object) });
+    });
+  };
+  coordinator = new AgentCoordinator({
+    link: () => host.link(),
+    openTab: () => tabs.createAgentTab(),
+    settings: agentSettings,
+    approvals,
+    files: agentFiles,
+    skillsDir: join(__dirname, "..", "..", "skills"),
+    // Debug builds only: lets a manual check use pages served on this computer.
+    allowLoopback: !app.isPackaged && process.env.CHIPPER_ALLOW_LOOPBACK === "1",
+    changed: tellAgentState,
+  });
+  const setPanel = (open: boolean): void => {
+    appWindow.setPanel(open);
+    tellAgentState();
+  };
+  const agent: PanelDeps = {
+    coordinator,
+    settings: agentSettings,
+    approvals,
+    files: agentFiles,
+    setPanel,
+    openSettings: () => {
+      tabs.openInternal(SETTINGS_URL);
+    },
+    reveal: (path) => {
+      shell.showItemInFolder(path);
+    },
+  };
   appWindow.onLayoutChange(() => {
     tabs.relayout();
   });
@@ -172,7 +259,7 @@ async function main(): Promise<void> {
     tabs.handleBlockedNavigation(id, url);
   }).attach(session.defaultSession);
 
-  const handler = new BridgeHandler({ tabs, bookmarks, history, blocklist, ads, appWindow, log });
+  const handler = new BridgeHandler({ tabs, bookmarks, history, blocklist, ads, appWindow, agent, log });
   ipcMain.handle("chipper:bridge", (event, raw: unknown): Promise<BridgeReply> => {
     const frame = event.senderFrame;
     const reject = Promise.resolve<BridgeReply>({ ok: false, message: "not allowed" });
@@ -183,15 +270,19 @@ async function main(): Promise<void> {
     // A subframe has a parent: only the top frame of the view may speak, and it must also be the
     // view's current main frame (not a frame left over from an earlier page).
     const isMainFrame = frame.parent === null && frame === event.sender.mainFrame;
-    const sender = classifySender({ isToolbar, frameUrl: frame.url, isMainFrame });
-    const tabId = isToolbar ? null : tabs.idOfWebContents(event.sender.id);
-    if (sender === null || (!isToolbar && tabId === null)) {
+    const isPanel = event.sender.id === appWindow.panelContentsId;
+    const sender = classifySender({ isToolbar, isPanel, frameUrl: frame.url, isMainFrame });
+    const isTab = !isToolbar && !isPanel;
+    const tabId = isTab ? tabs.idOfWebContents(event.sender.id) : null;
+    if (sender === null || (isTab && tabId === null)) {
       return reject;
     }
     return handler.handle(sender, tabId, raw);
   });
 
-  installMenu(tabs, appWindow);
+  installMenu(tabs, appWindow, () => {
+    setPanel(!appWindow.isPanelOpen);
+  });
   tabs.create();
 
   let flushed = false;
@@ -200,7 +291,10 @@ async function main(): Promise<void> {
       event.preventDefault();
       ads.stop();
       blocklist.dispose();
-      void history.flush().finally(() => {
+      // Stopped first, so that what the task did is saved, then the process goes.
+      coordinator.stop();
+      host.stop();
+      void Promise.all([history.flush(), coordinator.flush()]).finally(() => {
         flushed = true;
         app.quit();
       });

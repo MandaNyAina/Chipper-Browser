@@ -1,0 +1,111 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BridgeError, parseMessage } from "../../shared/bridge";
+import { AgentFiles } from "../stores/agent-files";
+import { AgentSettingsStore } from "../stores/agent-settings-store";
+import { ApprovalStore } from "../stores/approval-store";
+import { type AgentOp, type PanelDeps, runAgentOp } from "./panel-bridge";
+
+let dir = "";
+let deps: PanelDeps;
+const coordinator = {
+  ready: vi.fn(() => true),
+  state: vi.fn(() => ({ conversation: null, running: false, paused: false, approval: null, question: null, error: null })),
+  ask: vi.fn(() => Promise.resolve()),
+  answer: vi.fn(() => Promise.resolve()),
+  reply: vi.fn(),
+  stop: vi.fn(),
+  resume: vi.fn(),
+  open: vi.fn(() => Promise.resolve()),
+  test: vi.fn(() => Promise.resolve(null)),
+  deleteConversation: vi.fn(() => Promise.resolve()),
+};
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "chipper-panel-"));
+  const settings = new AgentSettingsStore(dir, {
+    isAvailable: () => true,
+    encrypt: (text) => Buffer.from(text).reverse(),
+    decrypt: (data) => Buffer.from(data).reverse().toString(),
+  });
+  const approvals = new ApprovalStore(dir);
+  await Promise.all([settings.load(), approvals.load()]);
+  deps = { coordinator, settings, approvals, files: new AgentFiles(dir), setPanel: vi.fn(), openSettings: vi.fn(), reveal: vi.fn() };
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+const run = (message: object): Promise<string> => runAgentOp(parseMessage(JSON.stringify(message)) as AgentOp, deps);
+const save = (fields: object) =>
+  run({ op: "settings.save", provider: "bedrock", model: "", region: "us-east-1", baseUrl: "", apiKey: "", accessKeyId: "", secretAccessKey: "", ...fields });
+
+describe("settings", () => {
+  it("settings.get never contains a secret", async () => {
+    const saved = await save({ accessKeyId: "AKIA-very-secret", secretAccessKey: "s3cr3t-value" });
+    for (const reply of [saved, await run({ op: "settings.get" })]) {
+      expect(reply).not.toContain("AKIA-very-secret");
+      expect(reply).not.toContain("s3cr3t-value");
+      expect(JSON.parse(reply)).toMatchObject({ hasSecret: true, secretUnreadable: false, settings: { provider: "bedrock" } });
+    }
+  });
+
+  it("empty key fields keep the saved keys", async () => {
+    await save({ accessKeyId: "a", secretAccessKey: "b" });
+    await save({ model: "other" });
+    expect(deps.settings.credentials()?.secrets).toEqual({ accessKeyId: "a", secretAccessKey: "b" });
+  });
+
+  it("one AWS key without the other is refused and changes nothing", async () => {
+    await save({ accessKeyId: "a", secretAccessKey: "b" });
+    await expect(save({ accessKeyId: "new" })).rejects.toThrow("Enter both AWS keys");
+    expect(deps.settings.credentials()?.secrets).toEqual({ accessKeyId: "a", secretAccessKey: "b" });
+  });
+
+  it("the accounts are saved as hosts", async () => {
+    expect(JSON.parse(await run({ op: "settings.accounts", hosts: ["https://Mail.Example.com/x", ""] }))).toMatchObject({
+      accounts: ["mail.example.com"],
+    });
+  });
+
+  it("a granted approval is listed and can be revoked", async () => {
+    await deps.approvals.add({
+      id: "r1", kind: "click", reason: "write", origin: "https://a.example", path: "/x",
+      role: "button", name: "Send\u202e", maxAmount: null, createdAt: "2026-01-01",
+    });
+    const listed = JSON.parse(await run({ op: "settings.get" })) as { rules: { id: string; name: string }[] };
+    expect(listed.rules).toEqual([expect.objectContaining({ id: "r1", name: "Send\ufffd" })]);
+    expect(JSON.parse(await run({ op: "settings.revoke", id: "r1" }))).toMatchObject({ rules: [] });
+  });
+});
+
+describe("the panel", () => {
+  it("tells the state and whether a task can start", async () => {
+    expect(JSON.parse(await run({ op: "agent.state" }))).toMatchObject({ ready: true, state: { running: false } });
+  });
+
+  it("hands a request and an answer to the coordinator", async () => {
+    await run({ op: "agent.ask", text: "hi", conversationId: null });
+    await run({ op: "agent.answer", requestId: "r", choice: "no", maxAmount: null });
+    expect(coordinator.ask).toHaveBeenCalledWith("hi", null);
+    expect(coordinator.answer).toHaveBeenCalledWith("r", "no", null);
+  });
+
+  it("deletes through the coordinator", async () => {
+    await run({ op: "agent.delete", id: "11111111-2222-3333-4444-555555555555" });
+    expect(coordinator.deleteConversation).toHaveBeenCalled();
+  });
+
+  it("gives and reveals a report only by the name of a report", async () => {
+    const { name, path } = await deps.files.saveReport("Prices", "# Hello");
+    expect(JSON.parse(await run({ op: "agent.report", name }))).toEqual({ name, text: "# Hello" });
+    await run({ op: "agent.reveal_report", name });
+    expect(deps.reveal).toHaveBeenCalledWith(path);
+    for (const bad of ["../settings.json", "2000-01-01-none.md"]) {
+      await expect(run({ op: "agent.reveal_report", name: bad })).rejects.toThrow(BridgeError);
+    }
+    expect(deps.reveal).toHaveBeenCalledTimes(1);
+  });
+});

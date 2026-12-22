@@ -12,7 +12,7 @@ import { extname, join, posix } from "node:path";
 import { protocol } from "electron";
 
 /** The hosts that map to a page of their own (`chipper://home` -> `home.html`). */
-const PAGE_HOSTS: ReadonlySet<string> = new Set(["home", "history", "blocklist", "suggest"]);
+const PAGE_HOSTS: ReadonlySet<string> = new Set(["home", "history", "blocklist", "suggest", "agent", "settings"]);
 
 const MIME: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",

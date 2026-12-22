@@ -2,12 +2,12 @@ import { describe, expect, it } from "vitest";
 import { classifySender } from "./sender";
 
 const tab = (frameUrl: string, isMainFrame = true): ReturnType<typeof classifySender> =>
-  classifySender({ isToolbar: false, frameUrl, isMainFrame });
+  classifySender({ isToolbar: false, isPanel: false, frameUrl, isMainFrame });
 
 describe("classifySender", () => {
   it("the toolbar view's own page is the toolbar", () => {
-    expect(classifySender({ isToolbar: true, frameUrl: "chipper://ui/index.html", isMainFrame: true })).toBe("toolbar");
-    expect(classifySender({ isToolbar: true, frameUrl: "chipper://ui/", isMainFrame: true })).toBe("toolbar");
+    expect(classifySender({ isToolbar: true, isPanel: false, frameUrl: "chipper://ui/index.html", isMainFrame: true })).toBe("toolbar");
+    expect(classifySender({ isToolbar: true, isPanel: false, frameUrl: "chipper://ui/", isMainFrame: true })).toBe("toolbar");
   });
 
   it("our pages in a tab are named by their address", () => {
@@ -24,12 +24,12 @@ describe("classifySender", () => {
 
   it("a subframe never speaks for its page, not even an embedded home page", () => {
     expect(tab("chipper://home/", false)).toBeNull();
-    expect(classifySender({ isToolbar: true, frameUrl: "chipper://ui/", isMainFrame: false })).toBeNull();
+    expect(classifySender({ isToolbar: true, isPanel: false, frameUrl: "chipper://ui/", isMainFrame: false })).toBeNull();
   });
 
   it("the toolbar page loaded in a tab is refused, and so is a tab page in the toolbar", () => {
     expect(tab("chipper://ui/index.html")).toBeNull();
-    expect(classifySender({ isToolbar: true, frameUrl: "chipper://home/", isMainFrame: true })).toBeNull();
+    expect(classifySender({ isToolbar: true, isPanel: false, frameUrl: "chipper://home/", isMainFrame: true })).toBeNull();
   });
 
   it("a page of ours with a path of its own, or an unknown host, is refused", () => {
@@ -44,7 +44,28 @@ describe("classifySender", () => {
   });
 
   it("the toolbar view is trusted only on the toolbar document, not on another file of ui/", () => {
-    expect(classifySender({ isToolbar: true, frameUrl: "chipper://ui/history.html", isMainFrame: true })).toBeNull();
-    expect(classifySender({ isToolbar: true, frameUrl: "chipper://ui/js/app.js", isMainFrame: true })).toBeNull();
+    expect(classifySender({ isToolbar: true, isPanel: false, frameUrl: "chipper://ui/history.html", isMainFrame: true })).toBeNull();
+    expect(classifySender({ isToolbar: true, isPanel: false, frameUrl: "chipper://ui/js/app.js", isMainFrame: true })).toBeNull();
+  });
+});
+
+describe("the agent panel and the settings page", () => {
+  const panel = (frameUrl: string, isMainFrame = true) => classifySender({ isToolbar: false, isPanel: true, frameUrl, isMainFrame });
+
+  it("only the panel view is the agent panel", () => {
+    expect(panel("chipper://agent/")).toBe("agent-panel");
+    expect(tab("chipper://agent/")).toBeNull();
+    expect(classifySender({ isToolbar: true, isPanel: false, frameUrl: "chipper://agent/", isMainFrame: true })).toBeNull();
+  });
+
+  it("the panel view speaks for nothing else", () => {
+    expect(panel("chipper://settings/")).toBeNull();
+    expect(panel("chipper://agent/", false)).toBeNull();
+    expect(panel("chipper://agent/js/agent.js")).toBeNull();
+    expect(panel("https://agent/")).toBeNull();
+  });
+
+  it("settings in a tab is the settings page", () => {
+    expect(tab("chipper://settings/")).toBe("settings-page");
   });
 });

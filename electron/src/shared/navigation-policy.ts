@@ -8,7 +8,7 @@
  */
 
 /** Our own pages a tab may show. The toolbar page (`ui`) and the suggest overlay are not here. */
-const TAB_PAGE_HOSTS: ReadonlySet<string> = new Set(["home", "history", "blocklist"]);
+const TAB_PAGE_HOSTS: ReadonlySet<string> = new Set(["home", "history", "blocklist", "settings"]);
 
 function parse(url: string): URL | null {
   try {

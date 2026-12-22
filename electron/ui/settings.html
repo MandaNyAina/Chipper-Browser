@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent settings</title>
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/forms.css">
+<link rel="stylesheet" href="css/settings.css">
+<script type="module" src="js/settings.js"></script>
+</head>
+<body>
+<main class="page">
+  <h1>Agent settings</h1>
+  <p class="lead">The agent sends your request, and what it reads on pages, to the model provider you choose. Keys are stored encrypted on this Mac and are never shown again.</p>
+
+  <div id="banner" class="banner" role="alert" hidden>
+    <svg class="icon" aria-hidden="true"><use href="icons.svg#alert"></use></svg>
+    <p id="banner-text"></p>
+  </div>
+
+  <section aria-labelledby="provider-h">
+    <h2 id="provider-h">Model provider</h2>
+    <form id="provider-form" autocomplete="off">
+      <label for="provider">Provider</label>
+      <select id="provider" class="field">
+        <option value="anthropic">Anthropic</option>
+        <option value="openai">OpenAI</option>
+        <option value="bedrock">Amazon Bedrock</option>
+        <option value="openrouter">OpenRouter</option>
+        <option value="ollama">Ollama (runs on your computer)</option>
+      </select>
+
+      <label for="model">Model</label>
+      <input id="model" class="field" type="text" spellcheck="false" autocapitalize="off" maxlength="200">
+
+      <div data-for="bedrock">
+        <label for="region">AWS region</label>
+        <input id="region" class="field" type="text" spellcheck="false" autocapitalize="off" maxlength="40" placeholder="us-east-1">
+      </div>
+
+      <div data-for="ollama">
+        <label for="baseUrl">Server address</label>
+        <input id="baseUrl" class="field" type="text" spellcheck="false" autocapitalize="off" maxlength="2048" placeholder="http://localhost:11434">
+      </div>
+
+      <p id="saved-key" class="saved" hidden>Saved key</p>
+
+      <div data-for="anthropic openai openrouter">
+        <label for="apiKey">API key</label>
+        <input id="apiKey" class="field secret" type="password" autocomplete="off" maxlength="4096">
+      </div>
+      <div data-for="bedrock">
+        <label for="accessKeyId">AWS access key ID</label>
+        <input id="accessKeyId" class="field secret" type="password" autocomplete="off" maxlength="4096">
+      </div>
+      <div data-for="bedrock">
+        <label for="secretAccessKey">AWS secret access key</label>
+        <input id="secretAccessKey" class="field secret" type="password" autocomplete="off" maxlength="4096">
+      </div>
+
+      <div class="actions">
+        <button id="save" class="btn" type="submit">Save</button>
+        <button id="test" class="btn-quiet" type="button">Test</button>
+        <p id="provider-status" class="status" role="status" aria-live="polite"></p>
+      </div>
+    </form>
+  </section>
+
+  <section aria-labelledby="accounts-h">
+    <h2 id="accounts-h">My accounts</h2>
+    <p id="accounts-help">Sites where you are signed in and that hold your data, one address per line. Protection against data leaving an account only covers the sites listed here.</p>
+    <form id="accounts-form">
+      <label for="accounts" class="visually-hidden">My accounts</label>
+      <textarea id="accounts" class="field" rows="5" spellcheck="false" autocapitalize="off" aria-describedby="accounts-help" placeholder="mail.example.com"></textarea>
+      <div class="actions">
+        <button id="save-accounts" class="btn" type="submit">Save accounts</button>
+        <p id="accounts-status" class="status" role="status" aria-live="polite"></p>
+      </div>
+    </form>
+  </section>
+
+  <section aria-labelledby="rules-h">
+    <h2 id="rules-h">Allowed without asking</h2>
+    <p>Actions you answered with “Always”. Each covers the same button on the same page, whatever it sends.</p>
+    <ul id="rules" class="rules"></ul>
+    <p id="no-rules" class="muted" hidden>Nothing yet: the agent asks every time.</p>
+    <p id="rules-status" class="status" role="status" aria-live="polite"></p>
+  </section>
+</main>
+</body>
+</html>

@@ -1,0 +1,134 @@
+/* Buttons, fields and banners shared by the agent panel and its settings page. Tokens: tokens.css. */
+
+html {
+  background: var(--p-bg);
+}
+
+body {
+  margin: 0;
+  color: var(--p-ink);
+  font-weight: var(--w-regular);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  margin: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.btn,
+.btn-quiet,
+.btn-danger {
+  flex: none;
+  min-height: var(--target);
+  padding: 0 var(--s-4);
+  border: 0;
+  border-radius: var(--r-sm);
+  font-weight: var(--w-semibold);
+  transition: background-color var(--m-out) var(--ease);
+}
+
+.btn {
+  background: var(--p-accent);
+  color: var(--p-accent-ink);
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--p-accent-hover);
+}
+
+.btn-quiet {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--p-line);
+}
+
+.btn-quiet:hover:not(:disabled) {
+  background: var(--p-hover);
+}
+
+.btn-danger {
+  background: var(--p-danger);
+  color: var(--p-bg);
+}
+
+button:disabled {
+  opacity: 0.5;
+}
+
+.field {
+  width: 100%;
+  min-height: 40px;
+  padding: var(--s-2) var(--s-3);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--p-field);
+  box-shadow: inset 0 0 0 1px var(--p-line);
+  caret-color: var(--p-accent);
+}
+
+.field:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 1px var(--p-muted);
+}
+
+.field::placeholder {
+  color: var(--p-muted);
+  opacity: 1;
+}
+
+.field:disabled {
+  opacity: 0.6;
+}
+
+.banner {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  margin: 0;
+  padding: var(--s-3);
+  border-radius: var(--r-md);
+  background: var(--p-warn-tint);
+  box-shadow: inset 0 0 0 1px var(--p-line);
+  overflow-wrap: anywhere;
+}
+
+.banner .icon {
+  color: var(--p-warn);
+}
+
+.banner p {
+  margin: 0;
+}
+
+.muted {
+  color: var(--p-muted);
+}
+
+.icon-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--target);
+  height: var(--target);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  transition: background-color var(--m-hover) var(--ease);
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--p-hover);
+}
+
+.icon-btn[aria-expanded="true"] {
+  background: var(--p-press);
+}

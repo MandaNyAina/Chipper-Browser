@@ -1,0 +1,361 @@
+/* chipper://agent: the side panel, 280 to 380 px wide. Tokens: tokens.css, forms.css. */
+
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  font-size: 14px;
+  line-height: 1.45;
+  border-left: 1px solid var(--p-line);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding: var(--s-1) var(--s-2) var(--s-1) var(--s-4);
+  border-bottom: 1px solid var(--p-line);
+}
+
+h1 {
+  flex: 1;
+  margin: 0;
+  font-size: 15px;
+  font-weight: var(--w-bold);
+}
+
+h2 {
+  margin: 0 0 var(--s-3);
+  font-size: 15px;
+  font-weight: var(--w-bold);
+  overflow-wrap: anywhere;
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--s-4);
+}
+
+.empty,
+.setup p {
+  margin: 0 0 var(--s-3);
+}
+
+.setup {
+  margin-bottom: var(--s-5);
+}
+
+/* ------------------------------------------------------------------ conversation */
+
+.log {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+
+.message {
+  overflow-wrap: anywhere;
+}
+
+.message.user {
+  align-self: flex-end;
+  max-width: 90%;
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-md);
+  background: var(--p-surface);
+  white-space: pre-wrap;
+}
+
+.markdown > :first-child {
+  margin-top: 0;
+}
+
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown p,
+.markdown ul,
+.markdown ol,
+.markdown pre,
+.markdown .table {
+  margin: 0 0 var(--s-2);
+}
+
+.markdown ul,
+.markdown ol {
+  padding-left: var(--s-5);
+}
+
+.markdown h3,
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  margin: var(--s-3) 0 var(--s-2);
+  font-size: 14px;
+  font-weight: var(--w-bold);
+}
+
+.markdown a {
+  color: var(--p-accent);
+  unicode-bidi: isolate;
+}
+
+.markdown .address {
+  color: var(--p-muted);
+  unicode-bidi: isolate;
+  direction: ltr;
+}
+
+.markdown code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--p-surface);
+  font: 12px / 1.5 ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+.markdown pre {
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-sm);
+  background: var(--p-surface);
+  overflow-x: auto;
+}
+
+.markdown pre code {
+  padding: 0;
+}
+
+.markdown .table {
+  overflow-x: auto;
+}
+
+.markdown table {
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.markdown th,
+.markdown td {
+  padding: var(--s-1) var(--s-2);
+  border: 1px solid var(--p-line);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: normal;
+}
+
+.steps {
+  border-radius: var(--r-md);
+  box-shadow: inset 0 0 0 1px var(--p-line);
+}
+
+.steps summary {
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-md);
+  font-weight: var(--w-semibold);
+}
+
+.steps ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.step {
+  padding: var(--s-2) var(--s-3);
+  border-top: 1px solid var(--p-line);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.step p {
+  margin: 0;
+}
+
+.step .btn-quiet {
+  margin-top: var(--s-1);
+}
+
+.tag {
+  margin-right: var(--s-1);
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  font-size: 12px;
+  font-weight: var(--w-medium);
+}
+
+.tag.refused {
+  background: var(--p-warn-tint);
+  color: var(--p-warn);
+}
+
+.tag.failed {
+  background: var(--p-danger-tint);
+  color: var(--p-danger);
+}
+
+/* ------------------------------------------------------------------ lists */
+
+.conversations {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.conversations li {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  border-bottom: 1px solid var(--p-line);
+}
+
+.conversations .open {
+  flex: 1;
+  min-width: 0;
+  padding: var(--s-2);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.conversations .open:hover:not(:disabled) {
+  background: var(--p-hover);
+}
+
+.conversations small {
+  display: block;
+  color: var(--p-muted);
+}
+
+.report-tools {
+  display: flex;
+  gap: var(--s-2);
+  margin-bottom: var(--s-3);
+}
+
+/* ------------------------------------------------------------------ what waits for the user */
+
+.dock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  flex: none;
+  /* The card never pushes the composer (and Stop) out of the window. */
+  max-height: 62%;
+  overflow-y: auto;
+  padding: 0 var(--s-3);
+}
+
+/* Only when something shows: the hidden banners are children too. */
+.dock:has(> :not([hidden]):not(#cards), #cards > .card) {
+  padding-top: var(--s-2);
+  padding-bottom: var(--s-2);
+  border-top: 1px solid var(--p-line);
+}
+
+.dock > * {
+  flex: none;
+}
+
+.card {
+  padding: var(--s-3);
+  border-radius: var(--r-md);
+  background: var(--p-surface);
+  box-shadow: inset 0 0 0 1px var(--p-accent);
+  overflow-wrap: anywhere;
+}
+
+.card p {
+  margin: 0 0 var(--s-2);
+}
+
+.card .title {
+  font-weight: var(--w-bold);
+}
+
+/* Written by the model and the page: shown whole, lines kept. */
+.card .quoted {
+  white-space: pre-wrap;
+  unicode-bidi: isolate;
+}
+
+.card .warning {
+  padding: var(--s-2);
+  border-radius: var(--r-sm);
+  background: var(--p-warn-tint);
+  color: var(--p-warn);
+}
+
+.card .hint {
+  margin: var(--s-2) 0 0;
+  color: var(--p-muted);
+  font-size: 12px;
+}
+
+.card .problem {
+  margin: var(--s-2) 0 0;
+  color: var(--p-danger);
+}
+
+.amount {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin-bottom: var(--s-3);
+}
+
+.amount label {
+  flex: 1;
+}
+
+.amount input.value {
+  width: 96px;
+  text-align: right;
+}
+
+.amount input.currency {
+  width: 64px;
+  text-transform: uppercase;
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s-2);
+}
+
+/* ------------------------------------------------------------------ composer */
+
+.composer {
+  flex: none;
+  padding: var(--s-2) var(--s-3) var(--s-3);
+  border-top: 1px solid var(--p-line);
+}
+
+#prompt {
+  display: block;
+  resize: none;
+}
+
+.composer-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin-top: var(--s-2);
+}
+
+.meta {
+  flex: 1;
+  margin: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}

@@ -306,6 +306,11 @@ export class AgentFiles {
     });
   }
 
+  /** Where a report is, or `null` when `name` is not the name of one. The file may be gone. */
+  reportPath(name: string): string | null {
+    return REPORT_NAME.test(name) ? join(this.dir, "reports", name) : null;
+  }
+
   /** `null` when `name` is not the name of a report. */
   async report(name: string): Promise<string | null> {
     return REPORT_NAME.test(name) ? readCapped(join(this.dir, "reports", name), MAX_REPORT_BYTES) : null;

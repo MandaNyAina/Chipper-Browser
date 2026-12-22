@@ -3,10 +3,13 @@
  *
  * Ported from `chipper-app::bridge`. Pure: no Electron types. Incoming messages are JSON
  * objects `{"op": "...", ...}`; anything malformed is a {@link BridgeError}, never another
- * exception. Five pages may send messages ({@link Sender}); each has its own set of ops and
+ * exception. Seven pages may send messages ({@link Sender}); each has its own set of ops and
  * the dispatcher refuses the others ({@link opAllowed}).
  */
 
+import type { ProviderSecrets } from "./agent-config";
+import { isMaxAmount } from "./agent-policy";
+import type { Amount } from "./agent-types";
 import { parseMode, validateText, HomeError, type HomeMode } from "./home";
 
 /** Longest accepted address-bar input / URL, in bytes. */
@@ -21,13 +24,19 @@ export const MAX_QUERY_BYTES = 1024;
 export const MAX_HISTORY_URL_BYTES = 2048;
 /** Most rows the suggestion list can have. */
 export const MAX_SUGGESTION_ROWS = 6;
+/** Longest request or answer typed to the agent, in bytes. */
+export const MAX_PROMPT_BYTES = 16 * 1024;
+/** Longest id, name or settings field, in bytes. */
+const MAX_FIELD_BYTES = 4096;
+/** Most lines of the account list. */
+const MAX_HOSTS = 500;
 /** Largest accepted menu coordinate (CSS px). */
 export const MAX_COORD = 100_000;
 /** Largest accepted tab id. */
 const MAX_TAB_ID = 0xffff_ffff;
 
 /** Which of our pages sent a message (decided by the main process, never by the page). */
-export type Sender = "toolbar" | "blocklist-page" | "home-page" | "history-page" | "suggest-page";
+export type Sender = "toolbar" | "blocklist-page" | "home-page" | "history-page" | "suggest-page" | "agent-panel" | "settings-page";
 
 /** An operation requested by one of our pages. */
 export type Op =
@@ -45,7 +54,31 @@ export type Op =
   | { readonly op: "history.hide" | "history.open" | "history.clear" }
   | { readonly op: "history.pick"; readonly index: number }
   | { readonly op: "history.list"; readonly query: string }
-  | { readonly op: "history.delete"; readonly url: string };
+  | { readonly op: "history.delete"; readonly url: string }
+  | { readonly op: "agent.toggle" }
+  | { readonly op: "agent.state" | "agent.stop" | "agent.resume" | "agent.close" | "agent.conversations" }
+  | { readonly op: "agent.ask"; readonly text: string; readonly conversationId: string | null }
+  | {
+      readonly op: "agent.answer";
+      readonly requestId: string;
+      readonly choice: "once" | "always" | "no";
+      readonly maxAmount: Amount | null;
+    }
+  | { readonly op: "agent.reply"; readonly requestId: string; readonly text: string }
+  | { readonly op: "agent.open" | "agent.delete"; readonly id: string }
+  | { readonly op: "agent.report" | "agent.reveal_report"; readonly name: string }
+  | { readonly op: "settings.open" | "settings.get" | "settings.test" }
+  | {
+      readonly op: "settings.save";
+      readonly provider: string;
+      readonly model: string;
+      readonly region: string;
+      readonly baseUrl: string;
+      /** `null` when every key field was left empty: the saved keys stay. */
+      readonly secrets: ProviderSecrets | null;
+    }
+  | { readonly op: "settings.accounts"; readonly hosts: readonly string[] }
+  | { readonly op: "settings.revoke"; readonly id: string };
 
 /** Why a message was rejected. `message` is what the page receives. */
 export class BridgeError extends Error {
@@ -83,6 +116,25 @@ const AUDIENCE: Readonly<Record<Op["op"], Sender>> = {
   "history.list": "history-page",
   "history.delete": "history-page",
   "history.clear": "history-page",
+  "agent.toggle": "toolbar",
+  "agent.state": "agent-panel",
+  "agent.ask": "agent-panel",
+  "agent.answer": "agent-panel",
+  "agent.reply": "agent-panel",
+  "agent.stop": "agent-panel",
+  "agent.resume": "agent-panel",
+  "agent.close": "agent-panel",
+  "agent.conversations": "agent-panel",
+  "agent.open": "agent-panel",
+  "agent.delete": "agent-panel",
+  "agent.report": "agent-panel",
+  "agent.reveal_report": "agent-panel",
+  "settings.open": "agent-panel",
+  "settings.get": "settings-page",
+  "settings.save": "settings-page",
+  "settings.test": "settings-page",
+  "settings.accounts": "settings-page",
+  "settings.revoke": "settings-page",
 };
 
 /** The one page that may send `op`. */
@@ -167,7 +219,44 @@ function build(op: string, fields: Fields): Op {
     case "history.hide":
     case "history.open":
     case "history.clear":
+    case "agent.toggle":
+    case "agent.state":
+    case "agent.stop":
+    case "agent.resume":
+    case "agent.close":
+    case "agent.conversations":
+    case "settings.open":
+    case "settings.get":
+    case "settings.test":
       return { op };
+    case "agent.ask": {
+      const id = fields.conversationId;
+      return {
+        op,
+        text: typedText(fields, "text"),
+        conversationId: id === undefined || id === null ? null : plainText(fields, "conversationId", MAX_FIELD_BYTES),
+      };
+    }
+    case "agent.answer":
+      return {
+        op,
+        requestId: plainText(fields, "requestId", MAX_FIELD_BYTES),
+        choice: choice(fields),
+        maxAmount: maxAmount(fields),
+      };
+    case "agent.reply":
+      return { op, requestId: plainText(fields, "requestId", MAX_FIELD_BYTES), text: typedText(fields, "text") };
+    case "agent.open":
+    case "agent.delete":
+    case "settings.revoke":
+      return { op, id: plainText(fields, "id", MAX_FIELD_BYTES) };
+    case "agent.report":
+    case "agent.reveal_report":
+      return { op, name: plainText(fields, "name", MAX_FIELD_BYTES) };
+    case "settings.save":
+      return settingsSave(fields);
+    case "settings.accounts":
+      return { op, hosts: hostList(fields) };
     case "bookmark.remove":
       return { op, url: optionalNonNull(optionalText(fields, "url"), "url") };
     case "bookmark.menu":
@@ -242,6 +331,66 @@ function homeGo(fields: Fields): Op {
     throw error;
   }
   return { op: "home.go", mode, text };
+}
+
+/** A settings field of one line. */
+function line(fields: Fields, key: string): string {
+  return plainText(fields, key, MAX_FIELD_BYTES);
+}
+
+function settingsSave(fields: Fields): Op {
+  const secrets = { apiKey: line(fields, "apiKey"), accessKeyId: line(fields, "accessKeyId"), secretAccessKey: line(fields, "secretAccessKey") };
+  return {
+    op: "settings.save",
+    provider: line(fields, "provider"),
+    model: line(fields, "model"),
+    region: line(fields, "region"),
+    baseUrl: line(fields, "baseUrl"),
+    secrets: Object.values(secrets).every((value) => value.trim() === "") ? null : secrets,
+  };
+}
+
+function hostList(fields: Fields): readonly string[] {
+  const hosts = fields.hosts;
+  if (!Array.isArray(hosts) || hosts.length > MAX_HOSTS) {
+    throw new BridgeError("field `hosts` is not a list of a sane length");
+  }
+  return (hosts as readonly unknown[]).map((host) => plainText({ hosts: host }, "hosts", MAX_FIELD_BYTES));
+}
+
+/** Text the user typed: several lines are fine, other control characters are not. */
+function typedText(fields: Fields, key: string): string {
+  const value = fields[key];
+  if (typeof value !== "string") {
+    throw new BridgeError(value === undefined ? `missing field \`${key}\`` : `field \`${key}\` has the wrong type`);
+  }
+  if (utf8Length(value) > MAX_PROMPT_BYTES) {
+    throw new BridgeError(`field \`${key}\` is too long`);
+  }
+  if (/\p{Cc}/u.test(value.replace(/[\n\r\t]/gu, ""))) {
+    throw new BridgeError(`field \`${key}\` contains control characters`);
+  }
+  return value;
+}
+
+function choice(fields: Fields): "once" | "always" | "no" {
+  const value = fields.choice;
+  if (value !== "once" && value !== "always" && value !== "no") {
+    throw new BridgeError("field `choice` is out of range");
+  }
+  return value;
+}
+
+function maxAmount(fields: Fields): Amount | null {
+  const raw = fields.maxAmount;
+  if (raw === undefined || raw === null) {
+    return null;
+  }
+  const { value, currency } = (typeof raw === "object" ? raw : {}) as Fields;
+  if (typeof value !== "number" || typeof currency !== "string" || !isMaxAmount({ value, currency })) {
+    throw new BridgeError("field `maxAmount` is not an amount");
+  }
+  return { value, currency };
 }
 
 function tabId(fields: Fields): number {

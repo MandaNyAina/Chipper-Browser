@@ -4,6 +4,7 @@
  */
 
 import { BaseWindow, WebContentsView, app, type Rectangle } from "electron";
+import { computeLayout } from "../shared/layout";
 import { viewPreferences } from "./web-preferences";
 
 /** Height used until the toolbar page tells us its real one, in pixels. */
@@ -30,9 +31,16 @@ export class AppWindow implements TabHost {
   private htmlFullscreen = false;
   private readonly toolbarLoaded: Promise<void>;
   private layoutListener: (() => void) | null = null;
+  /** The agent panel, made the first time it opens. Not a tab: the agent never gets hold of it. */
+  private panel: { readonly view: WebContentsView; readonly loaded: Promise<void> } | null = null;
+  private panelOpen = false;
 
   /** @param preloadPath the script that gives our own pages their bridge */
-  constructor(preloadPath: string) {
+  constructor(
+    private readonly preloadPath: string,
+    /** A web link of the panel was clicked: the panel itself never leaves its page. */
+    private readonly openLink: (url: string) => void = () => undefined,
+  ) {
     this.window = new BaseWindow({
       width: 1280,
       height: 820,
@@ -57,13 +65,13 @@ export class AppWindow implements TabHost {
       // empty window tells the user something is wrong. The error itself is logged by Chromium.
     });
     this.window.on("resize", () => {
-      this.layoutToolbar();
+      this.layout();
       this.layoutListener?.();
     });
     this.measureToolbar().catch(() => {
       // The toolbar went away before it was measured: the fallback height stays.
     });
-    this.layoutToolbar();
+    this.layout();
   }
 
   /** Calls `listener` whenever the area of the tab pages changes. */
@@ -72,9 +80,44 @@ export class AppWindow implements TabHost {
   }
 
   tabArea(): Rectangle {
-    const { width, height } = this.window.getContentBounds();
-    const top = this.htmlFullscreen ? 0 : this.toolbarHeight;
-    return { x: 0, y: top, width, height: Math.max(0, height - top) };
+    return this.bounds().tab;
+  }
+
+  /** The panel's web contents id, or `null` before it was first opened. */
+  get panelContentsId(): number | null {
+    return this.panel?.view.webContents.id ?? null;
+  }
+
+  get isPanelOpen(): boolean {
+    return this.panelOpen;
+  }
+
+  /** Shows or hides the agent panel on the right of the page. */
+  setPanel(open: boolean): void {
+    this.panelOpen = open;
+    const panel = open ? this.addPanel() : this.panel;
+    this.layout();
+    this.layoutListener?.();
+    if (open) {
+      void panel?.loaded.then(() => {
+        panel.view.webContents.focus();
+      });
+    } else {
+      this.toolbar.webContents.focus();
+    }
+  }
+
+  /** Pushes an event to the panel page, like {@link emit} for the toolbar. */
+  emitToPanel(event: unknown): void {
+    const { panel } = this;
+    if (panel === null) {
+      return;
+    }
+    void panel.loaded
+      .then(() => panel.view.webContents.executeJavaScript(`window.__chipper&&window.__chipper.onEvent(${JSON.stringify(event)});`))
+      .catch(() => {
+        // The panel is gone while the window closes: nobody is left to tell.
+      });
   }
 
   isOsFullscreen(): boolean {
@@ -90,7 +133,7 @@ export class AppWindow implements TabHost {
       this.toolbar.setVisible(!effects.chromeHidden);
       this.emit({ type: "chrome.changed", lights_inset: effects.chromeHidden ? 0 : LIGHTS_INSET });
     }
-    this.layoutToolbar();
+    this.layout();
     this.layoutListener?.();
   }
 
@@ -128,9 +171,43 @@ export class AppWindow implements TabHost {
       .catch(() => undefined); // The toolbar may be closing.
   }
 
-  private layoutToolbar(): void {
-    const { width } = this.window.getContentBounds();
-    this.toolbar.setBounds({ x: 0, y: 0, width, height: this.toolbarHeight });
+  /** A page in HTML fullscreen takes the whole window: no toolbar, no panel. */
+  private bounds(): ReturnType<typeof computeLayout> {
+    const { width, height } = this.window.getContentBounds();
+    return computeLayout(width, height, this.htmlFullscreen ? 0 : this.toolbarHeight, this.panelOpen && !this.htmlFullscreen);
+  }
+
+  private layout(): void {
+    const { toolbar, panel } = this.bounds();
+    this.toolbar.setBounds({ ...toolbar, height: this.toolbarHeight });
+    this.panel?.view.setVisible(panel !== null);
+    if (panel !== null) {
+      this.panel?.view.setBounds(panel);
+    }
+  }
+
+  private addPanel(): NonNullable<AppWindow["panel"]> {
+    if (this.panel !== null) {
+      return this.panel;
+    }
+    const view = new WebContentsView({ webPreferences: viewPreferences({ preload: this.preloadPath, devTools: !app.isPackaged }) });
+    this.window.contentView.addChildView(view);
+    const loaded = new Promise<void>((resolve) => {
+      view.webContents.once("did-finish-load", () => {
+        resolve();
+      });
+    });
+    // The navigation itself is refused by the rules of every view (see `main`).
+    view.webContents.on("will-navigate", (event) => {
+      if (/^https?:/iu.test(event.url)) {
+        this.openLink(event.url);
+      }
+    });
+    view.webContents.loadURL("chipper://agent/").catch(() => {
+      // Our own page: nothing to recover to, and Chromium logs why.
+    });
+    this.panel = { view, loaded };
+    return this.panel;
   }
 
   /** Reads the real height of the toolbar's header once the page is up. */
@@ -141,7 +218,7 @@ export class AppWindow implements TabHost {
     );
     if (typeof height === "number" && height >= 40 && height <= 240) {
       this.toolbarHeight = Math.ceil(height);
-      this.layoutToolbar();
+      this.layout();
       this.layoutListener?.();
     }
     this.emit({ type: "chrome.changed", lights_inset: LIGHTS_INSET });

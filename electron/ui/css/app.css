@@ -70,6 +70,21 @@ button {
   background: var(--p-press);
 }
 
+#agent {
+  position: relative;
+}
+
+#agent.needs-you::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--p-accent);
+}
+
 /* ------------------------------------------------------------------ tab strip */
 
 .strip {

@@ -9,12 +9,15 @@ const PAGE_SENDERS: Readonly<Record<string, Sender>> = {
   home: "home-page",
   history: "history-page",
   blocklist: "blocklist-page",
+  settings: "settings-page",
 };
 
 /** What the main process knows about the frame that sent a message. */
 export interface FrameFacts {
   /** The frame belongs to the toolbar view (not to a tab). */
   readonly isToolbar: boolean;
+  /** The frame belongs to the agent panel's view, which is not a tab. */
+  readonly isPanel: boolean;
   /** The frame's URL at the moment of the message. */
   readonly frameUrl: string;
   /** The frame is the top frame of its view: an iframe never speaks for the page. */
@@ -41,6 +44,9 @@ export function classifySender(facts: FrameFacts): Sender | null {
   if (facts.isToolbar) {
     // Only the toolbar document itself: not another file of `ui/` loaded in the toolbar view.
     return url.hostname === "ui" && (url.pathname === "/" || url.pathname === "/index.html") ? "toolbar" : null;
+  }
+  if (facts.isPanel) {
+    return url.hostname === "agent" && url.pathname === "/" ? "agent-panel" : null;
   }
   return url.pathname === "/" ? (PAGE_SENDERS[url.hostname] ?? null) : null;
 }

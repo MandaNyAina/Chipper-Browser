@@ -165,3 +165,64 @@ describe("parseMessage against hostile JSON", () => {
     expect(refusal(" ".repeat(MAX_MESSAGE_BYTES + 1))).toBe("message too large");
   });
 });
+
+const ID = "11111111-2222-3333-4444-555555555555";
+const AGENT_OPS: readonly (readonly [ReturnType<typeof audience>, Record<string, unknown>])[] = [
+  ["toolbar", { op: "agent.toggle" }],
+  ["agent-panel", { op: "agent.state" }],
+  ["agent-panel", { op: "agent.ask", text: "buy it", conversationId: null }],
+  ["agent-panel", { op: "agent.answer", requestId: ID, choice: "once", maxAmount: null }],
+  ["agent-panel", { op: "agent.reply", requestId: ID, text: "yes" }],
+  ["agent-panel", { op: "agent.stop" }],
+  ["agent-panel", { op: "agent.resume" }],
+  ["agent-panel", { op: "agent.close" }],
+  ["agent-panel", { op: "agent.conversations" }],
+  ["agent-panel", { op: "agent.open", id: ID }],
+  ["agent-panel", { op: "agent.delete", id: ID }],
+  ["agent-panel", { op: "agent.report", name: "2026-01-01-a.md" }],
+  ["agent-panel", { op: "agent.reveal_report", name: "2026-01-01-a.md" }],
+  ["agent-panel", { op: "settings.open" }],
+  ["settings-page", { op: "settings.get" }],
+  ["settings-page", { op: "settings.save", provider: "anthropic", model: "", region: "", baseUrl: "", apiKey: "k", accessKeyId: "", secretAccessKey: "" }],
+  ["settings-page", { op: "settings.test" }],
+  ["settings-page", { op: "settings.accounts", hosts: ["a.com"] }],
+  ["settings-page", { op: "settings.revoke", id: ID }],
+];
+const SENDERS = ["toolbar", "blocklist-page", "home-page", "history-page", "suggest-page", "agent-panel", "settings-page"] as const;
+
+describe("agent ops", () => {
+  it("a tab page cannot send agent ops", () => {
+    for (const [owner, message] of AGENT_OPS) {
+      const op = ok(message);
+      for (const sender of SENDERS) {
+        expect(opAllowed(sender, op), `${sender} ${op.op}`).toBe(sender === owner);
+      }
+    }
+  });
+
+  it("agent.answer with an unknown choice is refused", () => {
+    for (const choice of ["yes", "ALWAYS", "", 1, undefined]) {
+      expect(() => ok({ op: "agent.answer", requestId: ID, choice, maxAmount: null }), String(choice)).toThrow(BridgeError);
+    }
+  });
+
+  it("a maximum amount needs a positive number and a currency code", () => {
+    const answer = (maxAmount: unknown) => ok({ op: "agent.answer", requestId: ID, choice: "always", maxAmount });
+    expect(answer({ value: 12.5, currency: "EUR" })).toMatchObject({ maxAmount: { value: 12.5, currency: "EUR" } });
+    for (const bad of [{ value: -1, currency: "EUR" }, { value: 0, currency: "EUR" }, { value: "1", currency: "EUR" }, { value: 1, currency: "eur" }, 5, []]) {
+      expect(() => answer(bad), JSON.stringify(bad)).toThrow(BridgeError);
+    }
+  });
+
+  it("a request keeps its lines, but no other control character", () => {
+    expect(ok({ op: "agent.ask", text: "a\n\tb", conversationId: ID })).toMatchObject({ text: "a\n\tb", conversationId: ID });
+    expect(() => ok({ op: "agent.ask", text: "a\u0000", conversationId: null })).toThrow(BridgeError);
+    expect(() => ok({ op: "agent.ask", text: "a".repeat(20_000), conversationId: null })).toThrow(BridgeError);
+  });
+
+  it("the accounts are a list of strings", () => {
+    for (const hosts of ["a.com", [1], null, Array.from({ length: 1000 }, () => "a.com")]) {
+      expect(() => ok({ op: "settings.accounts", hosts })).toThrow(BridgeError);
+    }
+  });
+});

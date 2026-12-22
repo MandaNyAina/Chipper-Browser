@@ -58,7 +58,7 @@ async function everyByte(): Promise<string> {
 describe("AgentSettingsStore", () => {
   it("is empty on a new profile", async () => {
     const store = await open();
-    expect(store.view()).toEqual({ settings: null, hasSecret: false, accounts: [], lockedReason: null });
+    expect(store.view()).toEqual({ settings: null, hasSecret: false, secretUnreadable: false, accounts: [], lockedReason: null });
     expect(store.credentials()).toBeNull();
   });
 
@@ -97,7 +97,7 @@ describe("AgentSettingsStore", () => {
   it("the view has no secret field", async () => {
     const store = await open();
     await store.saveProvider(anthropic, { apiKey: KEY });
-    expect(Object.keys(store.view()).sort()).toEqual(["accounts", "hasSecret", "lockedReason", "settings"]);
+    expect(Object.keys(store.view()).sort()).toEqual(["accounts", "hasSecret", "lockedReason", "secretUnreadable", "settings"]);
     expect(store.view().hasSecret).toBe(true);
     expect(JSON.stringify(store.view())).not.toContain(KEY);
   });

@@ -12,6 +12,7 @@ import { BridgeError, opAllowed, opTabId, parseMessage, type Op, type Sender } f
 import { resolveInput } from "../shared/address";
 import { HomeError, submissionUrl } from "../shared/home";
 import type { AdEngine } from "./ad-engine";
+import { isShownError, type PanelDeps, runAgentOp } from "./agent/panel-bridge";
 import { BLOCKLIST_URL, HISTORY_URL, type TabManager } from "./tab-manager";
 import { BlocklistError, type BlocklistStore } from "./stores/blocklist-store";
 import { BookmarkError, type BookmarkStore } from "./stores/bookmark-store";
@@ -29,6 +30,7 @@ export interface BridgeDeps {
   readonly blocklist: BlocklistStore;
   readonly ads: AdEngine;
   readonly appWindow: AppWindow;
+  readonly agent: PanelDeps;
   /** Logs a message that carries no user data. */
   readonly log: (message: string) => void;
 }
@@ -58,7 +60,7 @@ export class BridgeHandler {
       }
       return { ok: true, value: await this.run(op, senderTabId) };
     } catch (error) {
-      if (error instanceof BridgeError || error instanceof BlocklistError || error instanceof BookmarkError) {
+      if (error instanceof BridgeError || error instanceof BlocklistError || error instanceof BookmarkError || isShownError(error)) {
         return fail(error.message);
       }
       this.deps.log(`bridge: internal error (${error instanceof Error ? error.name : "unknown"})`);
@@ -140,8 +142,12 @@ export class BridgeHandler {
       case "history.hide":
       case "history.pick":
         return "";
+      case "agent.toggle":
+        this.deps.agent.setPanel(!this.deps.appWindow.isPanelOpen);
+        return "";
       default:
-        return assertNever(op);
+        // Everything left is the agent's: the compiler checks that none is missing there.
+        return runAgentOp(op, this.deps.agent);
     }
   }
 
@@ -216,8 +222,4 @@ export class BridgeHandler {
     const entries = history.recent(query).map((entry) => ({ url: entry.url, title: entry.title, last: entry.last }));
     return JSON.stringify({ entries, total: history.total });
   }
-}
-
-function assertNever(value: never): never {
-  throw new Error(`unhandled op: ${JSON.stringify(value)}`);
 }

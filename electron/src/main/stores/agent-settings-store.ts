@@ -31,15 +31,17 @@ const SECRET_NAMES = ["apiKey", "accessKeyId", "secretAccessKey"] as const;
 
 /** Electron's `safeStorage`, behind an interface so the store runs without Electron. */
 export interface Cipher {
-  isAvailable(): boolean;
-  encrypt(text: string): Buffer;
-  decrypt(data: Buffer): string;
+  isAvailable(): boolean | Promise<boolean>;
+  encrypt(text: string): Buffer | Promise<Buffer>;
+  decrypt(data: Buffer): string | Promise<string>;
 }
 
 /** What the settings page may see: no secret. */
 export interface AgentSettingsView {
   readonly settings: ProviderSettings | null;
   readonly hasSecret: boolean;
+  /** A saved key is there but cannot be decrypted: it has to be typed again. */
+  readonly secretUnreadable: boolean;
   readonly accounts: readonly string[];
   readonly lockedReason: string | null;
 }
@@ -123,7 +125,7 @@ export class AgentSettingsStore {
       const data = await readCappedBuffer(this.secretsFile, MAX_FILE_BYTES);
       this.stored = text === null ? EMPTY : parseSettingsFile(text);
       if (data !== null) {
-        this.secret = this.decrypt(data);
+        this.secret = await this.decrypt(data);
         this.undecryptable = this.secret === null;
       }
       this.locked = null;
@@ -137,6 +139,7 @@ export class AgentSettingsStore {
     return {
       settings: this.stored.settings,
       hasSecret: Object.keys(this.currentSecrets()).length > 0,
+      secretUnreadable: this.undecryptable,
       accounts: this.stored.accounts,
       lockedReason: this.locked,
     };
@@ -195,12 +198,12 @@ export class AgentSettingsStore {
     return this.secret !== null && this.secret.provider === this.stored.settings?.provider ? this.secret.secrets : {};
   }
 
-  private decrypt(data: Buffer): StoredSecrets | null {
+  private async decrypt(data: Buffer): Promise<StoredSecrets | null> {
     try {
-      if (!this.cipher.isAvailable()) {
+      if (!(await this.cipher.isAvailable())) {
         return null;
       }
-      const raw = JSON.parse(this.cipher.decrypt(data)) as Partial<Record<"provider" | "secrets", unknown>>;
+      const raw = JSON.parse(await this.cipher.decrypt(data)) as Partial<Record<"provider" | "secrets", unknown>>;
       const { provider } = parseProviderSettings({ provider: raw.provider, region: "us-east-1" });
       return { provider, secrets: cleanSecrets(raw.secrets) };
     } catch {
@@ -214,7 +217,7 @@ export class AgentSettingsStore {
     // An undecryptable file is left alone unless the user gave new secrets or changed provider.
     const providerChanged = this.stored.settings?.provider !== next.settings?.provider;
     const touch = this.undecryptable ? replaced || providerChanged : replaced || secret !== this.secret;
-    const encrypted = touch && secret !== null ? this.encrypt(secret) : null;
+    const encrypted = touch && secret !== null ? await this.encrypt(secret) : null;
     await this.write(async () => {
       if (!touch) {
         await this.writeSettings(next);
@@ -241,13 +244,13 @@ export class AgentSettingsStore {
     }
   }
 
-  private encrypt(secret: StoredSecrets): Buffer {
+  private async encrypt(secret: StoredSecrets): Promise<Buffer> {
     const refused = "Encryption is not available on this computer, so the key was not saved.";
-    if (!this.cipher.isAvailable()) {
-      throw new ConfigError(refused);
-    }
     try {
-      return this.cipher.encrypt(JSON.stringify(secret));
+      if (!(await this.cipher.isAvailable())) {
+        throw new ConfigError(refused);
+      }
+      return await this.cipher.encrypt(JSON.stringify(secret));
     } catch {
       throw new ConfigError(refused);
     }

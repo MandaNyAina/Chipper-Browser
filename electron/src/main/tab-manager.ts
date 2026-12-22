@@ -32,6 +32,8 @@ export const HOME_URL = "chipper://home/";
 export const HISTORY_URL = "chipper://history/";
 /** The blocklist page. */
 export const BLOCKLIST_URL = "chipper://blocklist/";
+/** The agent's settings page. */
+export const SETTINGS_URL = "chipper://settings/";
 
 /** Longest tab title sent to the toolbar, in characters: a page controls its title. */
 const MAX_TITLE_CHARS = 500;
