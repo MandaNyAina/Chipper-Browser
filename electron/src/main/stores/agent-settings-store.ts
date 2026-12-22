@@ -1,0 +1,289 @@
+/**
+ * The agent's provider settings and account list (`settings.json`) and the provider's secrets
+ * (`secrets.bin`, encrypted), in `<profile>/agent`.
+ *
+ * Same failure policy as the bookmark store (fail closed): when a file cannot be read, or the
+ * settings cannot be understood, the store is *locked*: it hands out nothing and refuses every
+ * edit, so the file is kept as it is. A secrets file that reads but cannot be decrypted (the
+ * keychain entry changed) does not lock, or the key could never be entered again; it is backed up
+ * before anything replaces it.
+ *
+ * The encrypted secrets name their provider, so they are never handed to another one.
+ */
+
+import { unlink } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  ConfigError,
+  isProviderReady,
+  normalizeAccount,
+  parseProviderSettings,
+  type ProviderId,
+  type ProviderSecrets,
+  type ProviderSettings,
+} from "../../shared/agent-config";
+import { backUp, readCapped, readCappedBuffer, writeAtomic } from "../fs-util";
+
+const MAX_FILE_BYTES = 64 * 1024;
+const MAX_ACCOUNTS = 200;
+const MAX_SECRET_CHARS = 4096;
+const SECRET_NAMES = ["apiKey", "accessKeyId", "secretAccessKey"] as const;
+
+/** Electron's `safeStorage`, behind an interface so the store runs without Electron. */
+export interface Cipher {
+  isAvailable(): boolean;
+  encrypt(text: string): Buffer;
+  decrypt(data: Buffer): string;
+}
+
+/** What the settings page may see: no secret. */
+export interface AgentSettingsView {
+  readonly settings: ProviderSettings | null;
+  readonly hasSecret: boolean;
+  readonly accounts: readonly string[];
+  readonly lockedReason: string | null;
+}
+
+interface StoredSettings {
+  readonly settings: ProviderSettings | null;
+  readonly accounts: readonly string[];
+}
+
+interface StoredSecrets {
+  readonly provider: ProviderId;
+  readonly secrets: ProviderSecrets;
+}
+
+const EMPTY: StoredSettings = { settings: null, accounts: [] };
+const LOCKED_MESSAGE = "The agent settings could not be read, so they are left untouched.";
+const SAVE_MESSAGE = "The settings could not be saved, so nothing was changed.";
+
+/** The known, non-blank secrets of `raw`, trimmed. */
+function cleanSecrets(raw: unknown): ProviderSecrets {
+  const source = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+  const clean: Record<string, string> = {};
+  for (const name of SECRET_NAMES) {
+    const value = source[name];
+    const text = typeof value === "string" ? value.trim() : "";
+    if (text.length > MAX_SECRET_CHARS) {
+      throw new ConfigError("A key is too long.");
+    }
+    if (text !== "") {
+      clean[name] = text;
+    }
+  }
+  return clean;
+}
+
+function parseSettingsFile(text: string): StoredSettings {
+  const data: unknown = JSON.parse(text);
+  const { provider, accounts } = (data ?? {}) as Record<string, unknown>;
+  if (!Array.isArray(accounts)) {
+    throw new ConfigError(LOCKED_MESSAGE);
+  }
+  const hosts = (accounts as readonly unknown[]).map((entry) => {
+    const host = typeof entry === "string" ? normalizeAccount(entry) : null;
+    if (host === null) {
+      throw new ConfigError(LOCKED_MESSAGE);
+    }
+    return host;
+  });
+  return { settings: provider === null ? null : parseProviderSettings(provider), accounts: hosts };
+}
+
+/** The file-backed agent settings. Create it, `await load()`, then read and edit. */
+export class AgentSettingsStore {
+  private stored: StoredSettings = EMPTY;
+  private secret: StoredSecrets | null = null;
+  /** `secrets.bin` holds something that could not be decrypted: back it up before replacing it. */
+  private undecryptable = false;
+  private locked: string | null = "The agent settings are not loaded yet.";
+  private pending: Promise<unknown> = Promise.resolve();
+  private readonly settingsFile: string;
+  private readonly secretsFile: string;
+
+  constructor(
+    dir: string,
+    private readonly cipher: Cipher,
+  ) {
+    this.settingsFile = join(dir, "settings.json");
+    this.secretsFile = join(dir, "secrets.bin");
+  }
+
+  /** Reads both files. Missing files are an empty store. Never writes. */
+  async load(): Promise<void> {
+    this.stored = EMPTY;
+    this.secret = null;
+    this.undecryptable = false;
+    try {
+      const text = await readCapped(this.settingsFile, MAX_FILE_BYTES);
+      const data = await readCappedBuffer(this.secretsFile, MAX_FILE_BYTES);
+      this.stored = text === null ? EMPTY : parseSettingsFile(text);
+      if (data !== null) {
+        this.secret = this.decrypt(data);
+        this.undecryptable = this.secret === null;
+      }
+      this.locked = null;
+    } catch {
+      this.stored = EMPTY;
+      this.locked = LOCKED_MESSAGE;
+    }
+  }
+
+  view(): AgentSettingsView {
+    return {
+      settings: this.stored.settings,
+      hasSecret: Object.keys(this.currentSecrets()).length > 0,
+      accounts: this.stored.accounts,
+      lockedReason: this.locked,
+    };
+  }
+
+  /** The provider and its secrets, for the agent process only; `null` when it cannot run. */
+  credentials(): { settings: ProviderSettings; secrets: ProviderSecrets } | null {
+    const { settings } = this.stored;
+    const secrets = this.currentSecrets();
+    return settings !== null && isProviderReady(settings, secrets) ? { settings, secrets } : null;
+  }
+
+  /**
+   * Saves the provider. `secrets` replaces the stored ones; `null` keeps them, which only means
+   * something while the provider stays the same: another provider's secrets are dropped.
+   */
+  saveProvider(settings: ProviderSettings, secrets: ProviderSecrets | null): Promise<void> {
+    return this.edit(async () => {
+      const checked = parseProviderSettings(settings);
+      const { provider } = checked;
+      const next: StoredSettings = { ...this.stored, settings: checked };
+      let secret = this.secret?.provider === provider ? this.secret : null;
+      if (secrets !== null) {
+        const clean = cleanSecrets(secrets);
+        secret = Object.keys(clean).length > 0 ? { provider, secrets: clean } : null;
+      }
+      await this.commit(next, secret, secrets !== null);
+    });
+  }
+
+  /** Replaces the account list. Blank entries are skipped; one unusable entry refuses all. */
+  setAccounts(inputs: readonly string[]): Promise<void> {
+    return this.edit(async () => {
+      const hosts = new Set<string>();
+      for (const input of inputs) {
+        if (input.trim() === "") {
+          continue;
+        }
+        const host = normalizeAccount(input);
+        if (host === null) {
+          // The input is not quoted: a key pasted in the wrong field must not end up in a message.
+          throw new ConfigError("One of the accounts is not a website address.");
+        }
+        hosts.add(host);
+      }
+      if (hosts.size > MAX_ACCOUNTS) {
+        throw new ConfigError("There are too many accounts.");
+      }
+      const next = { ...this.stored, accounts: [...hosts] };
+      await this.write(() => this.writeSettings(next));
+      this.stored = next;
+    });
+  }
+
+  private currentSecrets(): ProviderSecrets {
+    return this.secret !== null && this.secret.provider === this.stored.settings?.provider ? this.secret.secrets : {};
+  }
+
+  private decrypt(data: Buffer): StoredSecrets | null {
+    try {
+      if (!this.cipher.isAvailable()) {
+        return null;
+      }
+      const raw = JSON.parse(this.cipher.decrypt(data)) as Partial<Record<"provider" | "secrets", unknown>>;
+      const { provider } = parseProviderSettings({ provider: raw.provider, region: "us-east-1" });
+      return { provider, secrets: cleanSecrets(raw.secrets) };
+    } catch {
+      // Nothing is logged: the error could quote the clear text.
+      return null;
+    }
+  }
+
+  /** Writes the secrets then the settings; if the settings fail, the old secrets are put back. */
+  private async commit(next: StoredSettings, secret: StoredSecrets | null, replaced: boolean): Promise<void> {
+    // An undecryptable file is left alone unless the user gave new secrets or changed provider.
+    const providerChanged = this.stored.settings?.provider !== next.settings?.provider;
+    const touch = this.undecryptable ? replaced || providerChanged : replaced || secret !== this.secret;
+    const encrypted = touch && secret !== null ? this.encrypt(secret) : null;
+    await this.write(async () => {
+      if (!touch) {
+        await this.writeSettings(next);
+        return;
+      }
+      const before = await readCappedBuffer(this.secretsFile, MAX_FILE_BYTES);
+      if (this.undecryptable && before !== null) {
+        await backUp(this.secretsFile);
+      }
+      await this.putSecrets(encrypted);
+      try {
+        await this.writeSettings(next);
+      } catch (error) {
+        // Best effort: the secrets name their provider, so a failure here still fails closed.
+        await this.putSecrets(before).catch(() => undefined);
+        throw error;
+      }
+    });
+    this.stored = next;
+    if (touch) {
+      this.secret = secret;
+      this.undecryptable = false;
+    }
+  }
+
+  private encrypt(secret: StoredSecrets): Buffer {
+    const refused = "Encryption is not available on this computer, so the key was not saved.";
+    if (!this.cipher.isAvailable()) {
+      throw new ConfigError(refused);
+    }
+    try {
+      return this.cipher.encrypt(JSON.stringify(secret));
+    } catch {
+      throw new ConfigError(refused);
+    }
+  }
+
+  private async putSecrets(data: Buffer | null): Promise<void> {
+    if (data !== null) {
+      await writeAtomic(this.secretsFile, data);
+      return;
+    }
+    await unlink(this.secretsFile).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw error;
+      }
+    });
+  }
+
+  private writeSettings(next: StoredSettings): Promise<void> {
+    const file = { provider: next.settings, accounts: next.accounts };
+    return writeAtomic(this.settingsFile, `${JSON.stringify(file, null, 2)}\n`);
+  }
+
+  private async write(job: () => Promise<void>): Promise<void> {
+    try {
+      await job();
+    } catch (cause) {
+      throw new ConfigError(SAVE_MESSAGE, { cause });
+    }
+  }
+
+  /** Runs one edit at a time. */
+  private edit(change: () => Promise<void>): Promise<void> {
+    const run = (): Promise<void> => {
+      if (this.locked !== null) {
+        return Promise.reject(new ConfigError(this.locked));
+      }
+      return change();
+    };
+    const result = this.pending.then(run, run);
+    this.pending = result.catch(() => undefined);
+    return result;
+  }
+}
