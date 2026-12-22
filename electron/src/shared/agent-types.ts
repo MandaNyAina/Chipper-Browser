@@ -1,5 +1,7 @@
 /** Types shared by the parts of the Ask agent: actions, decisions and remembered approvals. */
 
+import type { ToolName } from "./agent-protocol";
+
 export type ActionKind = "open_url" | "click" | "type" | "select" | "press_key" | "remember";
 
 /** What the browser found about the element an action aims at. The page controls all of it. */
@@ -70,4 +72,27 @@ export interface ApprovalRule {
   /** The most a purchase may cost; `null` for every other reason. */
   readonly maxAmount: Amount | null;
   readonly createdAt: string;
+}
+
+/** One tool call of a conversation, as shown to the user. */
+export interface Step {
+  readonly at: string;
+  readonly tool: ToolName;
+  readonly site: string | null;
+  readonly element: { readonly role: string; readonly name: string; readonly position: string } | null;
+  readonly summary: string;
+  readonly status: "done" | "refused" | "failed";
+}
+
+/** A conversation as kept on disk. The agent's caller updates it as the run goes. */
+export interface Conversation {
+  readonly id: string;
+  title: string;
+  readonly createdAt: string;
+  visitedOrigins: string[];
+  /** Accounts already read: kept so that a resumed conversation stays guarded. */
+  taintedOrigins: string[];
+  messages: { role: "user" | "assistant"; text: string }[];
+  steps: Step[];
+  tokens: { input: number; output: number };
 }

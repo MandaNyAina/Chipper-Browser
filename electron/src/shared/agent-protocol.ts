@@ -8,7 +8,7 @@
 
 import type { ProviderSecrets, ProviderSettings } from "./agent-config";
 
-const TOOL_NAMES = [
+export const TOOL_NAMES = [
   "open_url",
   "snapshot",
   "read_text",
