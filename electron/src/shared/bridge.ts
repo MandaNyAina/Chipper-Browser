@@ -49,6 +49,7 @@ export type Op =
   | { readonly op: "blocklist.add" | "blocklist.remove"; readonly pattern: string }
   | { readonly op: "blocklist.set_enabled"; readonly pattern: string; readonly enabled: boolean }
   | { readonly op: "home.go"; readonly mode: HomeMode; readonly text: string }
+  | { readonly op: "home.state" | "home.settings" }
   | { readonly op: "history.suggest"; readonly text: string; readonly x: number; readonly y: number; readonly width: number }
   | { readonly op: "history.select"; readonly index: number | null }
   | { readonly op: "history.hide" | "history.open" | "history.clear" }
@@ -112,6 +113,8 @@ const AUDIENCE: Readonly<Record<Op["op"], Sender>> = {
   "blocklist.remove": "blocklist-page",
   "blocklist.set_enabled": "blocklist-page",
   "home.go": "home-page",
+  "home.state": "home-page",
+  "home.settings": "home-page",
   "history.pick": "suggest-page",
   "history.list": "history-page",
   "history.delete": "history-page",
@@ -228,6 +231,8 @@ function build(op: string, fields: Fields): Op {
     case "settings.open":
     case "settings.get":
     case "settings.test":
+    case "home.state":
+    case "home.settings":
       return { op };
     case "agent.ask": {
       const id = fields.conversationId;

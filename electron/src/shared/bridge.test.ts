@@ -129,6 +129,8 @@ describe("who may send what", () => {
     [{ op: "history.suggest", text: "", x: 0, y: 0, width: 0 }, "toolbar"],
     [{ op: "blocklist.list" }, "blocklist-page"],
     [{ op: "home.go", mode: "ask", text: "x" }, "home-page"],
+    [{ op: "home.state" }, "home-page"],
+    [{ op: "home.settings" }, "home-page"],
     [{ op: "history.pick", index: 0 }, "suggest-page"],
     [{ op: "history.clear" }, "history-page"],
   ];

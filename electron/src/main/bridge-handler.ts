@@ -10,7 +10,7 @@
 import { Menu } from "electron";
 import { BridgeError, opAllowed, opTabId, parseMessage, type Op, type Sender } from "../shared/bridge";
 import { resolveInput } from "../shared/address";
-import { HomeError, submissionUrl } from "../shared/home";
+import { HomeError, submissionUrl, validateText } from "../shared/home";
 import type { AdEngine } from "./ad-engine";
 import { isShownError, type PanelDeps, runAgentOp } from "./agent/panel-bridge";
 import { BLOCKLIST_URL, HISTORY_URL, type TabManager } from "./tab-manager";
@@ -126,7 +126,12 @@ export class BridgeHandler {
         await this.deps.blocklist.setEnabled(op.pattern, op.enabled);
         return this.afterBlocklistEdit();
       case "home.go":
-        return this.homeGo(op, senderTabId);
+        return op.mode === "ask" && this.deps.agent.coordinator.ready() ? this.askAgent(op.text) : this.homeGo(op, senderTabId);
+      case "home.state":
+        return JSON.stringify({ agentReady: this.deps.agent.coordinator.ready() });
+      case "home.settings":
+        this.deps.agent.openSettings();
+        return "";
       case "history.list":
         return this.historyState(op.query);
       case "history.delete":
@@ -180,6 +185,14 @@ export class BridgeHandler {
         appWindow.emit({ type: "menu.closed" });
       },
     });
+  }
+
+  /** The home page's Ask, with a provider set up: a new conversation, shown in the panel. */
+  private async askAgent(text: string): Promise<string> {
+    // Opened first: a refusal ("a task is already running") is about what the panel shows.
+    this.deps.agent.setPanel(true);
+    await this.deps.agent.coordinator.ask(validateText(text), null);
+    return "agent";
   }
 
   private homeGo(op: Extract<Op, { op: "home.go" }>, senderTabId: number | null): string {

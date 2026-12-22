@@ -1,11 +1,11 @@
 // chipper://home: the new-tab page.
 //
 // One box, two modes. Search sends the text to the web search of the default engine; Ask
-// sends it as a prompt to claude.ai. The page never builds a URL: it sends only
-// {op: "home.go", mode: "search" | "ask", text} through window.cefQuery (injected only in
-// this page's main frame; the browser process accepts it only from a tab it opened on this
-// page) and Rust computes the address, checks it against the blocklist and loads it in
-// this tab. Nothing leaves the browser until the person presses Enter or the arrow.
+// starts the agent when a provider is set up, else sends the text as a prompt to claude.ai.
+// The page never builds a URL: it sends only {op: "home.go", mode: "search" | "ask", text}
+// through window.cefQuery (injected only in our own pages; the main process accepts it only
+// from this page) and the main process decides what to do with it. Nothing leaves the
+// browser until the person presses Enter or the arrow.
 
 const MAX_CHARS = 4000;
 const MAX_LINES = 6;
@@ -24,6 +24,13 @@ const MODES = {
   },
 };
 
+// Ask once a provider is set up.
+const AGENT = {
+  placeholder: "Ask the agent anything",
+  action: "Ask",
+  hint: "Press Enter to run the agent.",
+};
+
 const q = $("#q");
 const go = $("#go");
 const hint = $("#hint");
@@ -32,6 +39,9 @@ const segs = [...document.querySelectorAll("#mode [role=radio]")];
 
 let mode = "search";
 let busy = false;
+let agentReady = false;
+
+const view = () => (mode === "ask" && agentReady ? AGENT : MODES[mode]);
 
 // Control characters other than a line break or a tab are never sent (Rust refuses them too).
 // eslint-disable-next-line no-control-regex
@@ -57,6 +67,41 @@ function setHint(text, isError) {
   hint.classList.toggle("error", !!isError);
 }
 
+// The hint of the current mode; Ask without a provider also offers to set one up.
+function showHint() {
+  setHint(view().hint, false);
+  if (mode !== "ask" || agentReady) return;
+  const link = document.createElement("button");
+  link.type = "button";
+  link.className = "link";
+  link.textContent = "Set up the agent";
+  link.addEventListener("click", () => {
+    send({ op: "home.settings" }).catch((e) => setHint(e.message, true));
+  });
+  hint.append(" ", link);
+}
+
+function showMode() {
+  const m = view();
+  q.placeholder = m.placeholder;
+  $("#q-label").textContent = m.placeholder;
+  go.setAttribute("aria-label", m.action);
+}
+
+// Asked again each time the page comes back: the provider is set up in another tab.
+async function refresh() {
+  let ready;
+  try {
+    ready = JSON.parse(await send({ op: "home.state" })).agentReady === true;
+  } catch {
+    return; // The page keeps what it shows.
+  }
+  if (ready === agentReady) return;
+  agentReady = ready;
+  showMode();
+  if (!hint.classList.contains("error")) showHint();
+}
+
 function autosize() {
   q.style.height = "auto";
   const max = MAX_LINES * 24; // line-height in home.css
@@ -75,16 +120,13 @@ function sync() {
 function setMode(next) {
   if (!MODES[next]) return;
   mode = next;
-  const m = MODES[next];
   for (const s of segs) {
     const on = s.dataset.mode === next;
     s.setAttribute("aria-checked", on ? "true" : "false");
     s.tabIndex = on ? 0 : -1;
   }
-  q.placeholder = m.placeholder;
-  $("#q-label").textContent = m.placeholder;
-  go.setAttribute("aria-label", m.action);
-  setHint(m.hint, false);
+  showMode();
+  showHint();
   if (next === "search" && /[\r\n]/.test(q.value)) q.value = oneLine(q.value);
   autosize();
   sync();
@@ -117,7 +159,7 @@ q.addEventListener("input", () => {
   if (q.value.length > MAX_CHARS) q.value = q.value.slice(0, MAX_CHARS);
   if (CONTROL.test(q.value)) q.value = q.value.replace(CONTROL, "");
   if (mode === "search" && /[\r\n]/.test(q.value)) q.value = oneLine(q.value);
-  if (hint.classList.contains("error")) setHint(MODES[mode].hint, false);
+  if (hint.classList.contains("error")) showHint();
   autosize();
   sync();
 });
@@ -159,7 +201,13 @@ async function submit() {
   busy = true;
   go.setAttribute("aria-busy", "true");
   try {
-    await send({ op: "home.go", mode, text: mode === "search" ? oneLine(text) : text });
+    const reply = await send({ op: "home.go", mode, text: mode === "search" ? oneLine(text) : text });
+    if (reply === "agent") {
+      // The page stays: a second Enter must not run the same task again.
+      q.value = "";
+      autosize();
+      sync();
+    }
   } catch (e) {
     setHint(e.message, true);
   } finally {
@@ -173,5 +221,11 @@ $("#home-form").addEventListener("submit", (e) => {
   submit();
 });
 
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refresh();
+});
+window.addEventListener("focus", refresh);
+
 setMode("search");
 q.focus();
+refresh();
