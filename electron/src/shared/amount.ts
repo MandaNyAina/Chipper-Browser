@@ -70,9 +70,16 @@ function isSame(a: Amount, b: Amount): boolean {
   return a.value === b.value && a.currency === b.currency;
 }
 
-/** Whether what follows the total may change it: another sum, a supplement, cents on their own line. */
-function isChangedBelow(total: Amount, below: readonly string[]): boolean {
+/**
+ * Whether what follows the total may change it: another sum, a supplement, cents on their own line.
+ * `split`: the amount stood on the line below its label. The page then puts each piece on its own
+ * line, so any number right after the amount may belong to it.
+ */
+function isChangedBelow(total: Amount, below: readonly string[], split: boolean): boolean {
   return below.some((line, index) => {
+    if (index === 0 && split && /\p{N}/u.test(line)) {
+      return true;
+    }
     const { amounts, rest } = takeMoney(line);
     const isOther = amounts.some((amount) => !isSame(amount, total)) || ANY_MONEY.test(rest) || rest.includes("+");
     return isOther || (index === 0 && /^ ?[\p{N}\p{S}\p{Pd}]/u.test(rest));
@@ -103,7 +110,8 @@ export function extractTotal(pageText: string): Amount | null {
     }
     let { amounts, rest } = takeMoney(line);
     let end = index + 1;
-    if (amounts.length === 0) {
+    const split = amounts.length === 0;
+    if (split) {
       // A page often puts the amount on the line below its label.
       ({ amounts, rest } = takeMoney(`${line} ${lines[end] ?? ""}`));
       end += 1;
@@ -119,7 +127,7 @@ export function extractTotal(pageText: string): Amount | null {
         return null;
       }
       // Once is enough: the first total's check covers every later line.
-      if (found === null && isChangedBelow(amount, lines.slice(end))) {
+      if (found === null && isChangedBelow(amount, lines.slice(end), split)) {
         return null;
       }
       found = amount;
