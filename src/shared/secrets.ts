@@ -19,8 +19,12 @@ const MAX_KEY_CHARS = 1024;
 const MAX_ESCAPES = 3;
 const MAX_NAME_CHARS = 200;
 
-const ESCAPE = /(?:%[\da-f]{2})+|\\(?:u[\da-f]{4}|["\\/bfnrt])/giu;
+/** Of an address, of JSON and scripts, and of HTML. */
+const ESCAPE = /(?:%[\da-f]{2})+|\\(?:u[\da-f]{4}|x[\da-f]{2}|["'\\/bfnrt])|&(?:#\d{1,8}|#x[\da-f]{1,8}|amp|quot|apos|lt|gt);/giu;
 const CONTROLS: Readonly<Record<string, string>> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+const ENTITIES: Readonly<Record<string, string>> = { amp: "&", quot: '"', apos: "'", lt: "<", gt: ">" };
+/** An ordinary id of a database, bare or as in `order_<id>`. */
+const DATABASE_ID = /^(?:[A-Za-z]+[_-])*[\da-f]{24}$/u;
 const UUID = /(?<![A-Za-z\d])[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}(?![A-Za-z\d])/giu;
 
 interface Secret {
@@ -64,6 +68,20 @@ function percentChars(run: string): { readonly char: string; readonly count: num
   return chars;
 }
 
+/** What an escape other than `%xx` stands for. */
+function escapedChar(escape: string): string {
+  if (escape.startsWith("\\")) {
+    const code = escape.slice(1);
+    return code.length > 1 ? String.fromCharCode(parseInt(code.slice(1), 16)) : (CONTROLS[code] ?? code);
+  }
+  const name = escape.slice(1, -1).toLowerCase();
+  if (!name.startsWith("#")) {
+    return ENTITIES[name] ?? escape;
+  }
+  const code = name.startsWith("#x") ? parseInt(name.slice(2), 16) : Number(name.slice(1));
+  return code <= 0x10ffff ? String.fromCodePoint(code) : "\ufffd";
+}
+
 /** The view with one level of escapes read. `null`: it has none. */
 function unescaped(view: View): View | null {
   const { text } = view;
@@ -94,8 +112,7 @@ function unescaped(view: View): View | null {
         at += 3 * count;
       }
     } else {
-      const code = escape.slice(1);
-      add(code.length === 5 ? String.fromCharCode(parseInt(code.slice(1), 16)) : (CONTROLS[code] ?? code), index, end);
+      add(escapedChar(escape), index, end);
     }
   }
   if (end === 0) {
@@ -125,9 +142,12 @@ function* keySpans(text: string): Generator<Span> {
   }
 }
 
-/** Where a text looks random. A UUID does too, but is an ordinary id. */
+/** Where a text looks random. A UUID and the id of a database do too, but are ordinary ids. */
 function* randomSpans(text: string): Generator<Span> {
   for (const { 0: run, index } of text.matchAll(/[\w-]{24,}/gu)) {
+    if (DATABASE_ID.test(run)) {
+      continue;
+    }
     let start = 0;
     for (const { index: end, length } of [...Array.from(run.matchAll(UUID), (match) => ({ index: match.index, length: match[0].length })), { index: run.length, length: 0 }]) {
       if (end - start >= MIN_RANDOM_CHARS && isMixed(run.slice(start, end))) {
@@ -215,7 +235,9 @@ export class Masker {
     let view: View | null = { text, starts: null, ends: null };
     for (let level = 0; view !== null && level <= MAX_ESCAPES; level++) {
       const { starts, ends }: View = view;
-      for (const search of [this.knownSpans(view.text), keySpans(view.text), randomSpans(view.text)]) {
+      // The end of an escape is no part of the text after it: `%2F<id>` is an id. The next view reads both.
+      const plain = level < MAX_ESCAPES ? view.text.replace(ESCAPE, (escape) => " ".repeat(escape.length)) : view.text;
+      for (const search of [this.knownSpans(view.text), keySpans(view.text), randomSpans(plain)]) {
         for (const { start, end, secret } of search) {
           found.push({ start: starts?.[start] ?? start, end: ends?.[end - 1] ?? end, secret });
         }

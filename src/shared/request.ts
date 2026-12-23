@@ -72,15 +72,17 @@ const FORM = "application/x-www-form-urlencoded";
 const TOKEN = /^[!#$%&'*+.^_`|~\w-]+$/u;
 /** What `fetch` takes in a header, less the controls. */
 const HEADER_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/u;
-const MEDIA_TYPE = /^[!#$&^_.+\w-]+\/[!#$&^_.+\w-]+(?:[ \t]*;[\t\x20-\x7e]*)?$/u;
+/** Without a comma: browsers and servers do not take the same one of two types. */
+const MEDIA_TYPE = /^[!#$&^_.+\w-]+\/[!#$&^_.+\w-]+(?:[ \t]*;[\t\x20-\x2b\x2d-\x7e]*)?$/u;
 
 const METHOD_OVERRIDES = ["x-http-method-override", "x-http-method", "x-method-override"];
 /**
- * Headers that are the browser's to set, or that change the method the user approves. `fetch` drops
+ * Headers that are the browser's to set, or that change the method or the address the user approves. `fetch` drops
  * most of them without a word: the card would then show what is not sent.
  */
 const FORBIDDEN_HEADERS = new Set([
   ...METHOD_OVERRIDES,
+  ...["x-original-url", "x-rewrite-url", "x-forwarded-host"],
   ...["cookie", "cookie2", "set-cookie", "set-cookie2", "host", "origin", "referer", "content-length", "connection"],
   ...["accept-charset", "accept-encoding", "access-control-request-headers", "access-control-request-method"],
   ...["access-control-request-private-network", "date", "dnt", "expect", "keep-alive", "te", "trailer"],
@@ -93,7 +95,7 @@ function isForbiddenHeader(name: string): boolean {
   return FORBIDDEN_HEADERS.has(plain) || /^(?:sec|proxy)-/u.test(plain) || name === "__proto__";
 }
 
-/** Whether a parameter of the address changes the method. PHP reads `.` and a space as `_`, and `a[b]` as `a`. */
+/** Whether a parameter of the address, or a field of the body, changes the method. PHP reads `.` and a space as `_`, and `a[b]` as `a`. */
 function isMethodOverride(name: string): boolean {
   const plain = name.trim().toLowerCase().split("[", 1)[0] ?? "";
   return plain.replace(/[. ]/gu, "_") === "_method" || METHOD_OVERRIDES.includes(plain.replaceAll("_", "-"));
@@ -154,7 +156,8 @@ function address(raw: unknown): string {
   if (url.href.length > MAX_URL_BYTES) {
     throw new RequestError("The address is longer than 8 KiB.");
   }
-  if ([...url.searchParams.keys()].some(isMethodOverride)) {
+  // Some servers cut at `;` too.
+  if (url.search.slice(1).split(/[&;]/u).some((part) => isMethodOverride(decoded(queryName(part).replaceAll("+", " "))))) {
     throw new RequestError("The address must not change the method.");
   }
   return url.href;
@@ -185,9 +188,26 @@ function withQuery(url: string, index: number, value: string): string {
   return result.href;
 }
 
+/** Whether a value goes up in a path once decoded, as many times as a chain of servers may. */
+function climbs(value: string): boolean {
+  let text = value;
+  for (let level = 0; level < 5; level++) {
+    // `..;x` is `..` to some servers.
+    if (/(?:^|[/\\])\.{1,2}(?:$|[/\\;])/u.test(text)) {
+      return true;
+    }
+    const next = decoded(text);
+    if (next === text) {
+      return false;
+    }
+    text = next;
+  }
+  return true;
+}
+
 function withSegment(url: string, index: number, value: string): string {
   // Empty, `DELETE /orders/7` would be `DELETE /orders/`. Dots climb, on servers that decode `%2F` too.
-  if (value === "" || /(?:^|[/\\])(?:\.|%2e){1,2}(?:$|[/\\])/iu.test(value)) {
+  if (value === "" || climbs(value)) {
     throw new RequestError("A value cannot be a part of the path.");
   }
   const result = new URL(url);
@@ -224,7 +244,7 @@ function headersOf(raw: unknown): Record<string, string> {
       throw new RequestError("A header has a name that is not valid.");
     }
     if (isForbiddenHeader(name)) {
-      throw new RequestError("A header is one that only the browser sets, or that changes the method.");
+      throw new RequestError("A header is one that only the browser sets, or that changes the method or the address.");
     }
     return [name, headerValue(value)] as const;
   });
@@ -320,7 +340,11 @@ function bodyOf(raw: unknown): RequestBody {
 /** The server reads the body as its header says: it must not be another way than the user is shown. */
 function checkType(headers: Readonly<Record<string, string>>, body: RequestBody): void {
   const told = headers["content-type"];
-  if (told === undefined || body === null) {
+  if (told === undefined) {
+    return;
+  }
+  contentTypeOf(told);
+  if (body === null) {
     return;
   }
   const type = essence(told);
@@ -437,6 +461,32 @@ function withValue(spec: RequestSpec, place: Place, value: Json): RequestSpec {
   }
 }
 
+/** The name of the field of the body that a place is, or is in. In a batch, of the operation. */
+function bodyNameOf(spec: RequestSpec, keys: readonly string[]): string | null {
+  if (spec.body?.type === "form") {
+    return spec.body.fields[Number(keys[0])]?.[0] ?? null;
+  }
+  return (spec.body?.type === "json" && Array.isArray(spec.body.value) ? keys[1] : keys[0]) ?? null;
+}
+
+/** Whether a place chooses the GraphQL operation. What is inside a `query` that is an object does not. */
+function choosesOperation(spec: RequestSpec, place: Place): boolean {
+  if (place.in === "query") {
+    const name = [...new URL(spec.url).searchParams.keys()][place.index]?.toLowerCase() ?? "";
+    return OPERATION_NAMES.has(name) && operationOf(spec) !== null;
+  }
+  const name = place.in === "body" ? bodyNameOf(spec, place.keys)?.toLowerCase() : undefined;
+  if (place.in !== "body" || name === undefined || !OPERATION_NAMES.has(name)) {
+    return false;
+  }
+  const isInside = place.keys.length > (spec.body?.type === "json" && Array.isArray(spec.body.value) ? 2 : 1);
+  return name !== "query" || !isInside;
+}
+
+function choosesMethod(spec: RequestSpec, place: Place): boolean {
+  return place.in === "body" && isMethodOverride(bodyNameOf(spec, place.keys) ?? "");
+}
+
 // --- Parsing ---
 
 function refOf(raw: unknown): RequestRef {
@@ -468,11 +518,17 @@ function holeOf(raw: unknown, spec: RequestSpec): Hole {
   if (place.in === "headers" && place.name === "content-type") {
     throw new RequestError("The type of the body must be written out.");
   }
+  if (choosesMethod(spec, place)) {
+    throw new RequestError("The method must be written out.");
+  }
   if (isRef) {
     if (place.in === "path" || place.in === "query") {
       throw new RequestError("A reference must not go in an address.");
     }
     return { at, value: refOf(data.value) };
+  }
+  if (place.in === "body" && choosesOperation(spec, place)) {
+    throw new RequestError("The GraphQL operation must be written out.");
   }
   const { param } = data;
   if (typeof param !== "string" || !isParamName(param)) {
@@ -622,7 +678,8 @@ function canonical(json: Json): string {
 /**
  * SHA-256 of the exact request. The fields in `variable`, as pointers, count by their place and
  * type, as a hole does, not by their value. Only a value of the query, or of a JSON or form body,
- * can vary: any other pointer has no effect, so what it names stays fixed.
+ * can vary, and not one that chooses the method or the GraphQL operation: any other pointer has no
+ * effect, so what it names stays fixed.
  */
 export function fingerprint(spec: RequestSpec, variable: readonly string[] = []): string {
   let fixed: RequestSpec = { ...spec, holes: [] };
@@ -633,7 +690,7 @@ export function fingerprint(spec: RequestSpec, variable: readonly string[] = [])
     const place = placeOf(at);
     const value = place === null ? undefined : valueAt(spec, place);
     const canVary = place?.in === "query" || (place?.in === "body" && spec.body?.type !== "text");
-    if (place === null || !canVary || holes.has(at) || value === undefined || value === null || typeof value === "object") {
+    if (place === null || !canVary || choosesMethod(spec, place) || choosesOperation(spec, place) || holes.has(at) || value === undefined || value === null || typeof value === "object") {
       continue;
     }
     holes.set(at, ["value", typeof value]);
@@ -821,6 +878,8 @@ function chosenOperation(source: string, name: string | null): Operation | "opaq
 
 /** Names, in lower case as some servers read them, that say a request is GraphQL. */
 const STORED = ["documentid", "doc_id", "queryid", "query_id"];
+/** Those that choose what is run. */
+const OPERATION_NAMES = new Set(["query", "operationname", "extensions"]);
 const GRAPHQL_NAMES = new Set(["query", "operationname", "variables", "extensions", ...STORED]);
 
 /** A value that a hole hides. */
@@ -846,10 +905,18 @@ function bodyParts(spec: RequestSpec, isHole: (at: string) => boolean): Part[] |
   if (body.type === "form") {
     return body.fields.map(([name, value], index) => [name, isHole(pointer("body", index)) ? HIDDEN : value]);
   }
-  if (body.type === "text" && essence(body.contentType) === "application/graphql") {
+  const type = body.type === "text" ? essence(body.contentType) : "";
+  if (body.type === "text" && type === "application/graphql") {
     return [["query", body.text]];
   }
+  if (body.type === "text" && type === FORM) {
+    return [...new URLSearchParams(body.text)];
+  }
   const json = body.type === "json" ? body.value : parsedJson(body.text);
+  // A form in parts can hold an operation. What should be JSON and is not may still be read by the server.
+  if (type.startsWith("multipart/") || (body.type === "text" && json === undefined && (type.includes("json") || /^[{[]/u.test(body.text.trim())))) {
+    return "opaque";
+  }
   if (Array.isArray(json)) {
     return "batch";
   }

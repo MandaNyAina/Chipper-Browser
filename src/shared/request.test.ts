@@ -63,7 +63,7 @@ describe("parseRequest", () => {
 
   it.each([
     "cookie", "Cookie", "set-cookie", "host", "origin", "referer", "content-length", "connection", "sec-fetch-site", "proxy-authorization",
-    "x-http-method-override", "x-http-method", "x-method-override", "X_HTTP_Method_Override", "transfer-encoding", "authorization", "__proto__", "a b", "",
+    "x-http-method-override", "x-http-method", "x-method-override", "x-original-url", "x-rewrite-url", "x-forwarded-host", "X_HTTP_Method_Override", "transfer-encoding", "authorization", "__proto__", "a b", "",
   ])("refuses the header %j", (name) => {
     refusal({ ...GET, headers: Object.fromEntries([[name, "SECRET"]]) });
   });
@@ -71,6 +71,19 @@ describe("parseRequest", () => {
   it.each([
     ["_method in a query", { ...POST, url: `${SITE}/a?_method=DELETE` }],
     ["_method, encoded", { ...POST, url: `${SITE}/a?%5Fmethod=DELETE` }],
+    ["_method after a semicolon", { ...POST, url: `${SITE}/a?a=1;_method=DELETE` }],
+    ["two types in one header", { ...json({}), headers: { "content-type": "application/x-www-form-urlencoded, application/json" } }],
+    ["two types, the other way", { ...json({}), headers: { "content-type": "application/json; a=b, application/x-www-form-urlencoded" } }],
+    ["a type with something after it", { ...json({}), headers: { "content-type": "application/x-www-form-urlencoded x" } }],
+    ["a bad type without a body", { ...GET, headers: { "content-type": "json" } }],
+    ["a parameter as the method, in JSON", { ...json({ _method: "" }), holes: [{ at: "/body/_method", param: "x", type: "string" }] }],
+    ["a parameter as the method, in a form", { ...POST, body: { type: "form", fields: [["_method", ""]] }, holes: [{ at: "/body/0", param: "x", type: "string" }] }],
+    ["a reference as the method", { ...json({ _method: "" }), holes: [{ at: "/body/_method", value: meta }] }],
+    ["a parameter as the operation", { ...json({ query: "" }), holes: [{ at: "/body/query", param: "x", type: "string" }] }],
+    ["a parameter as the operation, in a form", { ...POST, body: { type: "form", fields: [["query", ""]] }, holes: [{ at: "/body/0", param: "x", type: "string" }] }],
+    ["a parameter as the operation, in a batch", { ...json([{ query: "" }]), holes: [{ at: "/body/0/query", param: "x", type: "string" }] }],
+    ["a parameter as the operation's name", { ...json({ operationName: "" }), holes: [{ at: "/body/operationName", param: "x", type: "string" }] }],
+    ["a parameter as the operation's hash", { ...json({ extensions: { hash: "" } }), holes: [{ at: "/body/extensions/hash", param: "x", type: "string" }] }],
     ["a body on GET", { ...GET, body: { type: "json", value: {} } }],
     ["a body on HEAD", { ...GET, method: "HEAD", body: { type: "json", value: {} } }],
     ["a reference in the query", { ...GET, url: `${SITE}/a?t=`, holes: [{ at: "/query/0", value: meta }] }],
@@ -160,7 +173,7 @@ describe("fillRequest", () => {
     expect(holes).toEqual([]);
   });
 
-  it.each([".", "..", "%2e%2E", ".%2e", "../admin", "a/../b", "a\\..", "", "\ud800"])("%j is refused as a path value", (x) => {
+  it.each([".", "..", "%2e%2E", ".%2e", "../admin", "%2e%2e%2fadmin", "%252e%252e%252fadmin", "a%5C..", "..;/admin", "a/../b", "a\\..", "", "\ud800"])("%j is refused as a path value", (x) => {
     expect(() => fillRequest(inAddress, { x })).toThrow(RequestError);
   });
 
@@ -280,6 +293,28 @@ describe("fingerprint", () => {
     expect(print(base, ["/query/1", "/body/a", "/body/a"])).toBe(approved);
   });
 
+  it("the method and the GraphQL operation never vary", () => {
+    const pairs: [string, (value: string) => unknown][] = [
+      ["/body/_method", (value) => json({ _method: value })],
+      ["/body/0", (value) => ({ ...POST, body: { type: "form", fields: [["_method", value]] } })],
+      ["/body/0", (value) => ({ ...POST, body: { type: "form", fields: [["query", value]] } })],
+      ["/body/query", (value) => json({ query: value })],
+      ["/body/Query", (value) => json({ Query: value })],
+      ["/body/operationName", (value) => json({ query: "{ a }", operationName: value })],
+      ["/body/extensions/hash", (value) => json({ extensions: { hash: value } })],
+      ["/body/0/query", (value) => json([{ query: value }])],
+      ["/query/0", (value) => ({ ...GET, url: `${SITE}/api?query={a}&operationName=x`.replace("{a}", value === "a" ? "{a}" : "{b}") })],
+    ];
+    for (const [at, make] of pairs) {
+      expect(print(make("a"), [at])).not.toBe(print(make("b"), [at]));
+    }
+    const search = (words: string): string => print({ ...GET, url: `${SITE}/search?query=${words}` }, ["/query/0"]);
+    expect(search("shoes")).toBe(search("hats"));
+    expect(search("shoes")).not.toBe(search("mutation{a}"));
+    const inside = (words: string): string => print(json({ query: { match: words }, variables: { a: words } }), ["/body/query/match", "/body/variables/a"]);
+    expect(inside("shoes")).toBe(inside("hats"));
+  });
+
   it("only a value of the query or the body is ever variable", () => {
     for (const at of ["/path/0", "/headers/x-a", "/body/t", "/body/b", "/body/none", "/method", ""]) {
       expect(print(base, [at])).toBe(print(base));
@@ -343,13 +378,24 @@ describe("operationOf", () => {
     expect(operationOf(parseRequest({ ...json({ query: M, operationName: "M" }), url: `${SITE}/api?operationName=N` }))).toBe("opaque");
   });
 
+  it("reads a text body as its type tells, and is opaque when it cannot", () => {
+    const read = (contentType: string, text: string): unknown => operationOf(parseRequest({ ...POST, body: { type: "text", contentType, text } }));
+    expect(read("application/x-www-form-urlencoded; charset=UTF-8", "a=1&query=mutation+M+%7B+a+%7D")).toEqual({ type: "mutation", name: "M" });
+    expect(read("application/x-www-form-urlencoded", "a=1")).toBeNull();
+    expect(read("multipart/form-data; boundary=x", "--x")).toBe("opaque");
+    expect(read("application/json", "{a")).toBe("opaque");
+    expect(read("application/vnd.api+json", "a")).toBe("opaque");
+    expect(read("text/plain", ' {"query": ')).toBe("opaque");
+    expect(read("text/csv", "a,b")).toBeNull();
+  });
+
   it("is null for what is not GraphQL, and opaque when a hole hides it", () => {
     expect(operationOf(parseRequest(GET))).toBeNull();
     expect(operationOf(parseRequest(json({ name: "x" })))).toBeNull();
     expect(operationOf(parseRequest({ ...GET, url: `${SITE}/search?query=red+shoes` }))).toBeNull();
     expect(operationOf(parseRequest(json({ query: { match: {} } })))).toBeNull();
     expect(operationOf(parseRequest({ ...json({ id: 1 }), url: `${SITE}/graphql` }))).toBe("opaque");
-    const hidden = (value: Json, at: string): RequestSpec => parseRequest({ ...json(value), holes: [{ at, param: "x", type: "string" }] });
+    const hidden = (value: Json, at: string): RequestSpec => parseRequest({ ...json(value), holes: [{ at, value: { ref: "meta", name: "x" } }] });
     expect(operationOf(hidden({ query: "" }, "/body/query"))).toBe("opaque");
     expect(operationOf(hidden({ query: "{ a }", operationName: "" }, "/body/operationName"))).toBe("opaque");
     expect(operationOf(hidden("", "/body"))).toBe("opaque");

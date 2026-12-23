@@ -4,6 +4,7 @@ import { Masker } from "./secrets";
 import { holdsSecret } from "./trace";
 
 const UUID = "3f2b8c1e-9d4a-4e6b-8f7a-1c2d3e4f5a6b";
+const ID = "507f1f77bcf86cd799439011";
 const VALUE = 'tök "a/b+c=" <&>\\é😀';
 const meta: RequestRef = { ref: "meta", name: "csrf-token" };
 const SHOWN = "[secret: meta csrf-token]";
@@ -25,6 +26,10 @@ describe("a learned value", () => {
     ["JSON-escaped", JSON.stringify(VALUE).slice(1, -1)],
     ["JSON-escaped with slashes", JSON.stringify(VALUE).slice(1, -1).replaceAll("/", "\\/")],
     ["JSON-escaped to ASCII", JSON.stringify(VALUE).slice(1, -1).replace(/[^ -~]|[<>&+]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`)],
+    ["in HTML", VALUE.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")],
+    ["in HTML, decimal", Array.from(VALUE, (char) => `&#${String(char.codePointAt(0))};`).join("")],
+    ["in HTML, hexadecimal", Array.from(VALUE, (char) => `&#x${(char.codePointAt(0) ?? 0).toString(16).toUpperCase()};`).join("")],
+    ["in a script", VALUE.replaceAll("\\", "\\\\").replace(/["<>&=/+ ]/gu, (char) => `\\x${char.charCodeAt(0).toString(16)}`)],
     ["base64", Buffer.from(VALUE).toString("base64")],
     ["base64, URL-encoded", encodeURIComponent(Buffer.from(VALUE).toString("base64"))],
     ["base64url", Buffer.from(VALUE).toString("base64url")],
@@ -51,6 +56,13 @@ describe("a learned value", () => {
 
   it("is masked decoded when it was learned encoded", () => {
     expect(knowing("abcdefgh%3D").mask("t=abcdefgh=;abcdefgh%3D")).toBe(`t=${SHOWN};${SHOWN}`);
+  });
+
+  it("is masked with its quotes escaped", () => {
+    for (const written of ["it\\'s-a-secret", "it&apos;s-a-secret", "it&#039;s-a-secret"]) {
+      expect(knowing("it's-a-secret").mask(`'${written}'`)).toBe(`'${SHOWN}'`);
+    }
+    expect(knowing("hunter22").mask("&#99999999;&#x110000; hunter22")).toBe(`&#99999999;&#x110000; ${SHOWN}`);
   });
 
   it("is masked without its scheme", () => {
@@ -104,7 +116,10 @@ describe("what looks like a secret", () => {
     ["a signed token, signature included", "eyJhbGciOiJI.eyJzdWIiOiIx.c2ln"],
     ["a card", "4111 1111 1111 1111"],
     ["a card, URL-encoded", "4111%201111%201111%201111"],
-    ["a long random text", "a1b2c3d4e5f6a7b8c9d0e1f2"],
+    ["a long random text", "a1b2c3d4e5f6a7b8c9d0e1g2"],
+    ["24 hex digits in upper case", "A1B2C3D4E5F6A7B8C9D0E1F2"],
+    ["25 hex digits", "a1b2c3d4e5f6a7b8c9d0e1f23"],
+    ["24 hex digits and more", "a1b2c3d4e5f6a7b8c9d0e1f2-a1b2"],
     ["a long random text with separators", "Zk3_x9-QqLmN8pR2tVwXyZ0a"],
     ["base64", "q83vEjRWeJCrze/+AB12cd=="],
   ])("%s is masked", (_name, text) => {
@@ -125,6 +140,14 @@ describe("what looks like a secret", () => {
   it("a UUID stays", () => {
     expect(masker.mask(`/orders/${UUID}?a=${UUID.toUpperCase()}`)).toBe(`/orders/${UUID}?a=${UUID.toUpperCase()}`);
     expect(masker.mask(`order_${UUID}`)).toBe(`order_${UUID}`);
+  });
+
+  it.each([ID, `order_${ID}`, `/orders/${ID}?a=1`, `%2Forders%2F${ID}`, `"a\\n${ID}"`, `&#x2F;${ID}`, `%2F${UUID}`])("a database id stays: %s", (text) => {
+    expect(masker.mask(text)).toBe(text);
+  });
+
+  it("a database id equal to a cookie is masked", () => {
+    expect(knowing(ID).mask(`order_${ID}`)).toBe(`order_${SHOWN}`);
   });
 
   it("a UUID equal to a cookie is masked", () => {
