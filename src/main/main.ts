@@ -256,16 +256,17 @@ async function main(): Promise<void> {
       appWindow.emitToPanel({ type: "agent.state", ...(panelState(agent) as object) });
     });
   };
+  // Unpackaged only: lets the end-to-end scenarios use pages served on this computer.
+  const allowLoopback = !app.isPackaged && process.env.CHIPPER_AGENT_ALLOW_LOOPBACK === "1";
   coordinator = new AgentCoordinator({
     link: () => host.link(),
-    openTab: () => tabs.createAgentTab(),
+    openTab: () => tabs.createAgentTab(allowLoopback),
     settings: agentSettings,
     approvals,
     files: agentFiles,
     library,
     skillsDir: join(__dirname, "..", "..", "skills"),
-    // Unpackaged only: lets the end-to-end scenarios use pages served on this computer.
-    allowLoopback: !app.isPackaged && process.env.CHIPPER_AGENT_ALLOW_LOOPBACK === "1",
+    allowLoopback,
     changed: tellAgentState,
   });
   const setPanel = (open: boolean): void => {

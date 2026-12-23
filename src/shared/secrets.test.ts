@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RequestRef } from "./request";
-import { Masker } from "./secrets";
+import { holdsAny, isSecretName, Masker, storedSecrets } from "./secrets";
 import { holdsSecret } from "./trace";
 
 const UUID = "3f2b8c1e-9d4a-4e6b-8f7a-1c2d3e4f5a6b";
@@ -166,3 +166,59 @@ it("reads a long hostile text in a short time", () => {
   }
   expect(performance.now() - start).toBeLessThan(10_000);
 }, 30_000);
+
+describe("the names of secrets", () => {
+  it.each(["authorization", "x-csrf-token", "XSRF-TOKEN", "x-api-key", "x-auth", "sessionId", "refreshToken"])("%s", (name) => {
+    expect(isSecretName(name)).toBe(true);
+  });
+  it.each([":authority", "author", "keywords", "content-type", "accept", "theme"])("not %s", (name) => {
+    expect(isSecretName(name)).toBe(false);
+  });
+});
+
+describe("storedSecrets", () => {
+  it("gives a plain value whole and the leaves of a JSON one, JSON in JSON too", () => {
+    const inner = JSON.stringify({ refresh: "refresh-value-1" });
+    const user = JSON.stringify({ user: { id: 1234567890, name: "short", list: ["leaf-value-1"] }, inner, on: true });
+    expect(storedSecrets([["plain", "plain-value-1"], ["user", user]], 100)).toEqual(
+      expect.arrayContaining([
+        { name: "plain", value: "plain-value-1", isWhole: true },
+        { name: "user", value: "1234567890", isWhole: false },
+        { name: "user", value: "leaf-value-1", isWhole: false },
+        { name: "user", value: "refresh-value-1", isWhole: false },
+      ]),
+    );
+    expect(storedSecrets([["user", user]], 100)).toHaveLength(3);
+  });
+
+  it("reads JSON that is URL-encoded, as in a cookie", () => {
+    expect(storedSecrets([["c", encodeURIComponent('{"a":"leaf-value-1"}')]], 9)).toContainEqual({ name: "c", value: "leaf-value-1", isWhole: false });
+  });
+
+  it("is bounded, and keeps first what is named as a secret", () => {
+    const cache = JSON.stringify(Array.from({ length: 5000 }, (_, index) => `article-${String(index)}`));
+    const found = storedSecrets([["cache", cache], ["state", JSON.stringify({ accessToken: "token-value-1" })]], 10);
+    expect(found).toHaveLength(10);
+    expect(found[0]?.value).toBe("token-value-1");
+  });
+
+  it("survives JSON nested too deep", () => {
+    expect(() => storedSecrets([["a", `${"[".repeat(100_000)}${"]".repeat(100_000)}`]], 10)).not.toThrow();
+  });
+});
+
+describe("holdsAny", () => {
+  const typed = 'p "é+/ w';
+  it.each([
+    ["raw", typed],
+    ["JSON", JSON.stringify({ typed })],
+    ["JSON in JSON", JSON.stringify(JSON.stringify({ typed }))],
+    ["a form", new URLSearchParams([["p", typed]]).toString()],
+    ["an address", encodeURIComponent(typed)],
+  ])("finds it in %s", (_name, text) => {
+    expect(holdsAny(`before ${text} after`, [typed])).toBe(true);
+  });
+  it("finds nothing else", () => {
+    expect(holdsAny('{"p":"other"}', [typed])).toBe(false);
+  });
+});

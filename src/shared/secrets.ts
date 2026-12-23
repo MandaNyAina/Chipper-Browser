@@ -68,6 +68,90 @@ function percentChars(run: string): { readonly char: string; readonly count: num
   return chars;
 }
 
+/** Names of headers, meta tags and stored entries that hold a secret. `:authority` and `keywords` do not. */
+const SECRET_NAME = /token|csrf|xsrf|key(?!word|board)|secret|session|jwt|passw|credential|authoriz|(?:^|[^a-z])auth(?:$|[^a-z])/iu;
+
+export function isSecretName(name: string): boolean {
+  return !name.startsWith(":") && SECRET_NAME.test(name);
+}
+
+/** The values in a `cookie` or a `set-cookie` header, each by itself. */
+export function cookieValues(header: "cookie" | "set-cookie", text: string): string[] {
+  // DevTools puts each `set-cookie` on a line.
+  const pairs = header === "cookie" ? text.split(";") : text.split("\n").map((line) => line.split(";", 1)[0] ?? "");
+  return pairs.map((pair) => pair.slice(pair.indexOf("=") + 1).trim().replace(/^"(.*)"$/u, "$1")).filter((value) => value !== "");
+}
+
+/** The object or list that a text is as JSON, encoded or not. */
+function containerOf(text: string): object | null {
+  const json = /^\s*[{[]/u.test(text) ? text : /^%(?:7b|5b)/iu.test(text) ? decoded(text) : null;
+  try {
+    const value: unknown = json === null ? null : JSON.parse(json);
+    return typeof value === "object" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Leaves looked at in all entries. */
+const MAX_LEAVES = 50_000;
+
+export interface StoredSecret {
+  /** Of the entry. */
+  readonly name: string;
+  readonly value: string;
+  /** Whether it is all of the entry, so that the name of the entry stands for it. */
+  readonly isWhole: boolean;
+}
+
+/**
+ * What to hide of the entries a page stores: a plain value whole, the leaves of a JSON one. At most
+ * `max`, those named as secrets first: a page may keep all its articles there.
+ */
+export function storedSecrets(entries: readonly (readonly [name: string, text: string])[], max: number): StoredSecret[] {
+  const named: StoredSecret[] = [];
+  const others: StoredSecret[] = [];
+  let count = 0;
+  // The small entries first: a token is not in the largest one.
+  for (const [name, text] of [...entries].sort(([, a], [, b]) => a.length - b.length)) {
+    const stack: { readonly value: unknown; readonly isNamed: boolean; readonly isWhole: boolean }[] = [{ value: text, isNamed: isSecretName(name), isWhole: true }];
+    for (let item = stack.pop(); item !== undefined && count < MAX_LEAVES; item = stack.pop()) {
+      const { value, isNamed, isWhole } = item;
+      const inside = typeof value === "string" ? containerOf(value) : typeof value === "object" ? value : null;
+      if (inside !== null) {
+        for (const [key, child] of Object.entries(inside)) {
+          stack.push({ value: child, isNamed: isNamed || isSecretName(key), isWhole: false });
+        }
+        continue;
+      }
+      count++;
+      const leaf = typeof value === "string" || typeof value === "number" ? String(value) : "";
+      if (leaf.length >= MIN_CHARS) {
+        (isNamed ? named : others).push({ name, value: leaf, isWhole });
+      }
+    }
+  }
+  return [...named, ...others].slice(0, Math.max(0, max));
+}
+
+/** Whether a text holds one of `values`, however it is escaped. For values too short to be masked. */
+export function holdsAny(text: string, values: readonly string[]): boolean {
+  if (values.length === 0) {
+    return false;
+  }
+  // A form writes `+` for a space.
+  const wanted = [...new Set(values.flatMap((value) => [value, value.replaceAll(" ", "+")]))];
+  let view: View | null = { text, starts: null, ends: null };
+  for (let level = 0; view !== null && level <= MAX_ESCAPES; level++) {
+    const { text: read }: View = view;
+    if (wanted.some((value) => read.includes(value))) {
+      return true;
+    }
+    view = unescaped(view);
+  }
+  return false;
+}
+
 /** What an escape other than `%xx` stands for. */
 function escapedChar(escape: string): string {
   if (escape.startsWith("\\")) {

@@ -108,6 +108,8 @@ describe("parseToolArgs", () => {
       ["save_report", { title: "Prices", markdown: "# Prices\n" }],
       ["remember", { note: "Prefers euros." }],
       ["list_actions", {}],
+      ["list_requests", {}],
+      ["read_request", { id: "r12" }],
       ["run_action", { id: "a1" }, { id: "a1", values: {} }],
       ["run_action", { id: "a1", values: { order: "#1002", "période": "a\nb", empty: "" } }],
     ];
@@ -156,6 +158,9 @@ describe("parseToolArgs", () => {
       ["save_report", { title: "t", markdown: "é".repeat(600 * 1024) }],
       ["remember", { note: "" }],
       ["list_actions", { kind: "test" }],
+      ["list_requests", { url: "x" }],
+      ["read_request", {}],
+      ["read_request", { id: "r".repeat(100) }],
       ["run_action", {}],
       ["run_action", { id: "" }],
       ["run_action", { id: "a1", values: [] }],

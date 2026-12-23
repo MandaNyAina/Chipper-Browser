@@ -27,6 +27,8 @@ export const TOOL_NAMES = [
   "remember",
   "list_actions",
   "run_action",
+  "list_requests",
+  "read_request",
 ] as const;
 
 export type ToolName = (typeof TOOL_NAMES)[number];
@@ -67,7 +69,7 @@ export type AgentToMain =
 
 /** A tool call whose arguments have been checked. */
 export type ToolCall =
-  | { readonly name: "snapshot" | "read_text" | "go_back" | "screenshot" | "list_actions" }
+  | { readonly name: "snapshot" | "read_text" | "go_back" | "screenshot" | "list_actions" | "list_requests" }
   | { readonly name: "open_url"; readonly url: string }
   /** `as` names what is read, in a recorded action. */
   | { readonly name: "read"; readonly ref: string; readonly as: string }
@@ -81,6 +83,8 @@ export type ToolCall =
   | { readonly name: "ask_user"; readonly question: string }
   | { readonly name: "save_report"; readonly title: string; readonly markdown: string }
   | { readonly name: "remember"; readonly note: string }
+  /** `id` is one that `list_requests` gave. */
+  | { readonly name: "read_request"; readonly id: string }
   /** `id` is that of a library entry, and `values` those of its parameters. */
   | { readonly name: "run_action"; readonly id: string; readonly values: Readonly<Record<string, string>> };
 
@@ -267,6 +271,7 @@ export function parseToolArgs(name: ToolName, args: Record<string, unknown>): To
     case "go_back":
     case "screenshot":
     case "list_actions":
+    case "list_requests":
       onlyKeys(args, []);
       return { name };
     case "open_url":
@@ -329,6 +334,9 @@ export function parseToolArgs(name: ToolName, args: Record<string, unknown>): To
     case "remember":
       onlyKeys(args, ["note"]);
       return { name, note: required(args, "note", MAX_MESSAGE_BYTES, true) };
+    case "read_request":
+      onlyKeys(args, ["id"]);
+      return { name, id: required(args, "id", MAX_REF_BYTES) };
     case "run_action":
       onlyKeys(args, ["id", "values"]);
       return { name, id: required(args, "id", MAX_ID_CHARS), values: args.values === undefined ? {} : entryValues(args.values) };

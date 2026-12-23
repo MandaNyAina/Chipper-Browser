@@ -85,6 +85,10 @@ interface AgentGroup {
   readonly tabs: Tab[];
   /** The user clicked, typed or navigated in one: they are not to be closed. */
   used: boolean;
+  /** The user has them: nothing is recorded, in a popup that comes meanwhile either. */
+  held: boolean;
+  /** Tests only: pages of this computer may be seen. */
+  readonly allowLoopback: boolean;
 }
 
 /** What makes a tab one of the agent's. */
@@ -183,9 +187,9 @@ export class TabManager {
    * Opens a tab for the agent, behind the one the user looks at. A popup the agent opens from it
    * becomes the current one, until it closes.
    */
-  createAgentTab(): AgentTab {
+  createAgentTab(allowLoopback = false): AgentTab {
     const first = this.addTab({}, true);
-    const group: AgentGroup = { tabs: [], used: false };
+    const group: AgentGroup = { tabs: [], used: false, held: false, allowLoopback };
     this.holdForAgent(first, group);
     this.scheduleChanged();
     const current = (): Tab => group.tabs.findLast((tab) => this.tabs.has(tab.id)) ?? first;
@@ -212,6 +216,12 @@ export class TabManager {
       },
       // A click in a popup may send from the page behind it, and the other way round.
       pendingBetween: (from, lastFrom, to) => group.tabs.some((tab) => this.tabs.has(tab.id) && tab.agent?.control.requests.pendingBetween(from, lastFrom, to) === true),
+      hold: (on) => {
+        group.held = on;
+        for (const tab of group.tabs) {
+          tab.agent?.control.hold(on);
+        }
+      },
       release: () => {
         this.releaseGroup(group);
       },
@@ -292,7 +302,9 @@ export class TabManager {
         }
         tab.lastInputAt = Date.now();
       },
+      group.allowLoopback,
     );
+    control.hold(group.held);
     group.tabs.push(tab);
     tab.agent = { control, group, presses: 0, pressedLast: false };
     this.watchUser(tab, tab.agent);

@@ -16,6 +16,8 @@ import { matches, type RowCell, rowCells, shownText, targetOf } from "../../shar
 import { clipText, plainWords } from "../../shared/text";
 import { type DebuggerPort, type Frame, FrameTracker, type Handle, PageTimeoutError } from "./frames";
 import type { DomFacts, GuardResult } from "./page-library";
+import { type CookieSeen, type PageNetwork, type PageSecrets, type PageStores, RecordedNetwork } from "./page-network";
+import { RequestRecorder } from "./request-recorder";
 
 export type { DebuggerPort } from "./frames";
 
@@ -43,6 +45,8 @@ export interface Inspected {
 }
 
 export interface BrowserDriver {
+  /** What the pages of the tab sent. */
+  readonly network: PageNetwork;
   currentUrl(): string;
   title(): string;
   /** Fails when the request is blocked: with a {@link Refusal} when the page before is still there for sure. */
@@ -106,6 +110,20 @@ export interface Navigation {
   crash(): Promise<void>;
 }
 
+/** What the driver must be told to give the requests of the tab. */
+export interface Browsing {
+  /** All cookies of the browser. */
+  cookies(): Promise<readonly CookieSeen[]>;
+  /** Whether the agent may see what is at this address. */
+  isAllowed(url: string): boolean;
+}
+
+/** Without cookies to hide, no request is given. */
+const NO_BROWSING: Browsing = {
+  cookies: () => Promise.reject(new Error("the requests of this tab cannot be read")),
+  isAllowed: () => false,
+};
+
 /**
  * What the agent's view needs on top of the usual `webPreferences`. Without it Electron shows each
  * dialog itself, and a page that opens them in a loop freezes the whole browser. A `confirm()`
@@ -135,6 +153,11 @@ const MIN_READ_MS = 5000;
 /** More text fields than this are not checked for secrets: the page is not read at all. */
 const MAX_FIELDS = 2000;
 const MAX_TOKENS = 100;
+/** Values of secret fields that are remembered. */
+const MAX_TYPED = 500;
+/** Read of the meta tags and of each storage, by document and in all. */
+const MAX_STORE_CHARS = 1_000_000;
+const MAX_STORES_CHARS = 4_000_000;
 const OPEN_TIMEOUT_MS = 30_000;
 const STABLE_ATTEMPTS = 3;
 /** A guard stops by itself after this. The input must be sent well before. */
@@ -251,6 +274,10 @@ export function mayHaveHappened(error: unknown): boolean {
 }
 
 export class CdpDriver implements BrowserDriver {
+  readonly network: PageNetwork;
+  private readonly recorder: RequestRecorder;
+  /** What the secret fields held each time they were looked at, for as long as the tab: a request may hold it later. */
+  private readonly typed = new Set<string>();
   private readonly tracker: FrameTracker;
   /** The frames of the latest snapshot: a ref is only looked up in the documents it was made from. */
   private frames: readonly Frame[] = [];
@@ -268,8 +295,25 @@ export class CdpDriver implements BrowserDriver {
   constructor(
     port: DebuggerPort,
     private readonly navigation: Navigation,
+    browsing: Browsing = NO_BROWSING,
   ) {
     this.tracker = new FrameTracker(port, () => navigation.crash());
+    // Beside the operations: a body must be asked for at once.
+    this.recorder = new RequestRecorder((method, params) => port.send(method, params), () => navigation.url());
+    port.onEvent((method, params, sessionId) => {
+      this.recorder.onEvent(method, params, sessionId);
+    });
+    this.network = new RecordedNetwork(this.recorder, {
+      cookies: () => browsing.cookies(),
+      isAllowed: (url) => browsing.isAllowed(url),
+      pageUrl: () => navigation.url(),
+      secrets: () => this.pageSecrets(),
+    });
+  }
+
+  /** While the user has the tab, nothing is recorded. */
+  hold(on: boolean): void {
+    this.recorder.hold(on);
   }
 
   currentUrl(): string {
@@ -569,6 +613,25 @@ export class CdpDriver implements BrowserDriver {
       }
       await new Promise((resolve) => setTimeout(resolve, READ_RETRY_MS));
     }
+  }
+
+  /** What the page stores, its frames of the same session included, and what its secret fields hold. */
+  private pageSecrets(): Promise<PageSecrets> {
+    return this.looking(() =>
+      this.settled(async () => {
+        const { list } = await this.tracker.frames();
+        await this.scan(list);
+        const root = this.rootOf(list);
+        const stores: PageStores[] = [];
+        let left = MAX_STORES_CHARS;
+        for (const frame of [root, ...list.filter((one) => one.sessionId === "" && one !== root)]) {
+          const store = await this.tracker.call(frame, "stores", Math.min(left, MAX_STORE_CHARS));
+          left = Math.max(0, left - [...store.meta, ...store.local, ...store.session].flat().reduce((sum, { length }) => sum + length, 0));
+          stores.push(store);
+        }
+        return { stores, typed: [...this.typed] };
+      }),
+    );
   }
 
   private async targetAt(at: Located): Promise<Target | null> {
@@ -1091,8 +1154,21 @@ export class CdpDriver implements BrowserDriver {
     }
     if (state.secret) {
       this.secrets.add(key);
+      this.rememberTyped(state.value);
     }
     return { frame, handle, backendNodeId, ...state };
+  }
+
+  private rememberTyped(value: string): void {
+    if (value.length < MIN_REDACTED_CHARS) {
+      return;
+    }
+    this.typed.delete(value); // Last seen, last forgotten.
+    this.typed.add(value);
+    const [oldest] = this.typed;
+    if (this.typed.size > MAX_TYPED && oldest !== undefined) {
+      this.typed.delete(oldest);
+    }
   }
 
   private async findFocused(): Promise<Located | null> {

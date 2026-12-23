@@ -30,6 +30,8 @@ export interface AgentTab {
    * the start of the latest action. Absent: it cannot be told.
    */
   pendingBetween?(from: number, lastFrom: number, to: number): boolean;
+  /** While the user has them, nothing that its tabs send or get is recorded. */
+  hold(on: boolean): void;
   /**
    * The agent is done with its tabs. They close, unless the user used or is looking at one: then
    * they stay, as ordinary tabs. Nothing may be done with them after.

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AxNode } from "./ax-snapshot";
 import { fill, type Target } from "./library";
-import { matches, rowCells, targetOf } from "./target";
+import { matches, rowCells, showsCard, targetOf } from "./target";
 
 const SITE = "https://shop.example";
 
@@ -376,5 +376,15 @@ describe("targetOf and matches", () => {
     expect(last === undefined ? null : targetOf(deep, last)).toBeNull();
     expect(matches(deep, { role: "button", name: "Delete", within: [], frame: SITE, row: "x" })).toEqual([]);
     expect(Date.now() - start).toBeLessThan(5000);
+  });
+});
+
+describe("showsCard", () => {
+  it.each(["4111111111111111", '{"n":"4111 1111 1111 1111"}', "4111-1111-1111-1111", "3782 822463 10005"])("sees %s", (text) => {
+    expect(showsCard(text)).toBe(true);
+  });
+  // Ordinary in the answer of an API: hiding it for them would hide most answers.
+  it.each(["1766488800000", "0.4111111111111111", "2026-01-01 2026-02-02", "41111111111111112222222", "4111111111111112"])("not %s", (text) => {
+    expect(showsCard(text)).toBe(false);
   });
 });

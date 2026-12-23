@@ -436,6 +436,7 @@ export class AgentCoordinator {
     this.tab = null;
     this.memory = newTabMemory();
     if (tab !== null) {
+      tab.hold(true); // The user's from now on, though it is let go of a little later.
       void this.previous.then(() => {
         tab.release();
       });
@@ -692,7 +693,24 @@ export class AgentCoordinator {
     this.notify();
   }
 
+  /**
+   * While the user has the tab, to answer or because they took it, nothing it sends is recorded: it
+   * may be a password. Once a run ended the tab stays as it was, until the next one: the user may
+   * still be signing in.
+   */
+  private holdTabs(): void {
+    const { current: run } = this;
+    if (run !== null) {
+      const isHeld = run.isPaused() || run.asked !== null;
+      run.tab?.hold(isHeld);
+      if (!run.isReplay) {
+        this.tab?.hold(isHeld);
+      }
+    }
+  }
+
   private notify(): void {
+    this.holdTabs(); // Whatever changed is told here.
     this.deps.changed(this.state());
   }
 }

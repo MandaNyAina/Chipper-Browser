@@ -13,6 +13,7 @@ import { ApprovalStore } from "../stores/approval-store";
 import { LibraryStore } from "../stores/library-store";
 import { AgentCoordinator, type AgentLink, type AgentTab, type ApprovalRequest } from "./coordinator";
 import { type BrowserDriver, type Inspected, Refusal, UncertainError } from "./driver";
+import type { PageNetwork } from "./page-network";
 
 type Result = Extract<MainToAgent, { type: "tool-result" }>;
 
@@ -57,6 +58,7 @@ class FakeLink implements AgentLink {
 
 /** One page of plain data. A token is good once, for the element as it was inspected. */
 class FakeDriver implements BrowserDriver {
+  readonly network: PageNetwork = { list: () => Promise.resolve([]), detail: () => Promise.resolve(null), sources: () => [] };
   url = "about:blank";
   frames: string[] = [];
   text = "Hello";
@@ -207,6 +209,8 @@ let group: number[];
 let opened: number;
 /** The tabs let go of, by the number they were opened with. */
 let released: number[];
+/** What the tab was told, in order. */
+let held: boolean[];
 let agent: AgentCoordinator;
 let calls: number;
 /** The number of steps in each state the panel was told. */
@@ -228,6 +232,7 @@ beforeEach(async () => {
   group = [];
   opened = 0;
   released = [];
+  held = [];
   calls = 0;
   told = [];
   agent = make();
@@ -256,6 +261,9 @@ function make(): AgentCoordinator {
         },
         owns: (id) => group.includes(id),
         closed: () => closed,
+        hold: (on) => {
+          held.push(on);
+        },
         release: () => {
           released.push(number);
         },
@@ -996,6 +1004,45 @@ describe("the user in the agent's tab", () => {
     agent.reply(agent.state().question?.id ?? "", "done");
     expect((await resultOf(id)).ok).toBe(true);
     expect(agent.state().paused).toBe(false);
+  });
+
+  it("the tab is held from the question to the answer", async () => {
+    await start();
+    expect(held.at(-1) ?? false).toBe(false);
+    const id = send("ask_user", { question: "Please sign in" });
+    await until(() => agent.state().question !== null);
+    expect(held.at(-1)).toBe(true);
+    agent.userActed(7);
+    expect(held.at(-1)).toBe(true);
+    agent.reply(agent.state().question?.id ?? "", "done");
+    await resultOf(id);
+    expect(held.at(-1)).toBe(false);
+  });
+
+  it("the tab is held from the takeover to the resume", async () => {
+    await start();
+    agent.userActed(7);
+    expect(held.at(-1)).toBe(true);
+    await settle();
+    expect(held.at(-1)).toBe(true);
+    agent.resume();
+    expect(held.at(-1)).toBe(false);
+  });
+
+  it("the tab stays held when the task is stopped while the user has it", async () => {
+    await start();
+    send("ask_user", { question: "Please sign in" });
+    await until(() => agent.state().question !== null);
+    agent.stop();
+    await settle();
+    expect(held.at(-1)).toBe(true);
+  });
+
+  it("the tab is held once the user takes it between two tasks", async () => {
+    await start();
+    link.emit({ type: "done", runId: runId(), text: "ok" });
+    agent.userActed(7);
+    expect(held.at(-1)).toBe(true);
   });
 
   it("a stop ends a pause", async () => {

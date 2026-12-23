@@ -8,6 +8,7 @@ import { type Entry, type LibraryStep, parseEntry, type RunResult, type Target }
 import type { RowCell } from "../../shared/target";
 import { LibraryStore } from "../stores/library-store";
 import { type BrowserDriver, type Inspected, Refusal, UncertainError } from "./driver";
+import type { PageNetwork } from "./page-network";
 import { PageTimeoutError } from "./frames";
 import type { AgentTab } from "./gate";
 import { replay } from "./replay";
@@ -26,6 +27,7 @@ const NOTE: ElementFacts = { ...TAB, role: "textbox", name: "Note", tag: "input"
 
 /** A page of plain data. A ref is an index in `elements`, and a token is good once. */
 class FakeDriver implements BrowserDriver {
+  readonly network: PageNetwork = { list: () => Promise.resolve([]), detail: () => Promise.resolve(null), sources: () => [] };
   url = "about:blank";
   frames: string[] = [];
   text = "Hello";
@@ -206,6 +208,7 @@ function again(steps: readonly LibraryStep[], values: Record<string, string> = {
         closed: () => closed,
         isLoading: () => front.loading,
         pendingBetween: (from, lastFrom, to) => front.requests.pendingBetween(from, lastFrom, to),
+        hold: () => undefined,
         release: () => undefined,
       };
       return tab;

@@ -1,6 +1,6 @@
 // Asks a real Electron how the Chrome DevTools Protocol behaves where the requests feature rests on it.
 // `npm run e2e:requests`: one line per probe with what was seen, exit code 1 when one is not as
-// written in docs/development.md. Local pages only, and the window stays off the screen.
+// written in docs/development.md. The last ones check our own modules on the same site. Local pages only, and the window stays off the screen.
 "use strict";
 
 const { app, BaseWindow, WebContentsView, session } = require("electron");
@@ -8,7 +8,8 @@ const { mkdtempSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { AGENT_VIEW_PREFERENCES } = require("../../dist/main/agent/driver.js");
-const { startSite, SESSION, TOKEN, SCOPED } = require("./site.cjs");
+const { controlTab } = require("../../dist/main/agent/agent-tab.js");
+const { startSite, SESSION, TOKEN, STORED, SCOPED } = require("./site.cjs");
 
 const MIB = 1024 * 1024;
 const BUFFERS = { maxTotalBufferSize: 16 * MIB, maxResourceBufferSize: 2 * MIB };
@@ -657,6 +658,84 @@ async function run() {
       seen: { disabled, detached, onHop, onFirst, beforeHop },
     };
   });
+
+  // --- The real modules ---
+
+  /** A tab as the browser makes it for the agent. */
+  const withAgentTab = async (path, body) => {
+    const view = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false, ...AGENT_VIEW_PREFERENCES } });
+    window.contentView.addChildView(view);
+    view.setBounds({ x: 0, y: 0, width: 900, height: 700 });
+    const control = controlTab(view.webContents, () => false, () => undefined, true);
+    try {
+      await control.driver.open(home + path);
+      return await body({ control, network: control.driver.network, js: (code) => view.webContents.executeJavaScript(code) });
+    } finally {
+      control.release();
+      window.contentView.removeChildView(view);
+      view.webContents.close();
+    }
+  };
+  /** Every way the values are written here: whole, encoded, in base64 at any offset. */
+  const holds = (value, secrets) => {
+    const text = JSON.stringify(value);
+    const base64 = (secret) => [0, 1, 2].map((offset) => Buffer.from(" ".repeat(offset) + secret).toString("base64").slice(offset === 0 ? 0 : 4, -4));
+    const forms = secrets.flatMap((secret) => [secret, encodeURIComponent(secret), Buffer.from(secret).toString("hex"), ...base64(secret)]);
+    return forms.filter((form) => text.includes(form));
+  };
+
+  await probe(13, "the agent sees the requests of its page, without their secrets", () =>
+    withAgentTab("/app.html", async ({ network, js }) => {
+      await js("loaded");
+      const encoded = `[${JSON.stringify(TOKEN)}, encodeURIComponent(${JSON.stringify(TOKEN)}), btoa(${JSON.stringify(STORED)}), ${JSON.stringify(SESSION)}, btoa(${JSON.stringify(SCOPED)})]`;
+      await js(`fetch("/api/echo?t=${TOKEN}", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(${encoded}) }).then(() => 0)`);
+      await js(`fetch("/api/echo?blob", { method: "POST", body: new Blob([${JSON.stringify(`blob ${STORED}`)}]) }).then(() => 0)`);
+      const list = await network.list();
+      const sources = network.sources();
+      const orders = list.find(({ url }) => url.includes("/api/orders"));
+      const details = [];
+      for (const { id } of list) details.push(await network.detail(id));
+      const detail = details.find(({ id }) => id === orders?.id);
+      return {
+        expect: {
+          "the list has /api/orders": orders?.url === `${home}/api/orders?from=2026-01-01` && orders.status === 200 && orders.documentUrl === `${home}/app.html`,
+          "and all that was sent": list.length === 3,
+          "it comes from the page": sources.join() === `${home}/`,
+          "the detail has the answer": detail?.responseBody?.includes('"orders"') === true,
+          "and names the token": /^\[secret: \w+ [\w-]+\]$/u.test(detail?.requestHeaders["x-csrf-token"] ?? ""),
+          "a blob is read": details.some((one) => one.requestBody?.startsWith("blob [secret") === true),
+          "no secret, however written": holds([list, details], [SESSION, TOKEN, STORED, SCOPED]).length === 0,
+        },
+        seen: { list, detail, found: holds([list, details], [SESSION, TOKEN, STORED, SCOPED]) },
+      };
+    }));
+
+  await probe(14, "a password typed during a hold", () =>
+    withAgentTab("/app.html", async ({ control, network, js }) => {
+      const password = 'hunter "2é';
+      await js("loaded");
+      await js(`document.body.insertAdjacentHTML("beforeend", '<form><input type="password" name="p"></form>'); 0`);
+      const send = (name) =>
+        js(`fetch("/api/echo?${name}=" + encodeURIComponent(document.querySelector("[name=p]").value), { method: "POST", headers: { "x-p": btoa(encodeURIComponent(document.querySelector("[name=p]").value)) }, body: JSON.stringify({ p: document.querySelector("[name=p]").value }) }).then(() => 0)`);
+      control.hold(true);
+      await js(`document.querySelector("[name=p]").value = ${JSON.stringify(password)}; 0`);
+      await send("during");
+      control.hold(false);
+      // Sent once the agent acts again, as when it is the one to press "Sign in".
+      await js(`fetch("/api/echo?after", { method: "POST", body: JSON.stringify({ p: document.querySelector("[name=p]").value }) }).then(() => 0)`);
+      const list = await network.list();
+      const details = [];
+      for (const { id } of list) details.push(await network.detail(id));
+      const after = details.find(({ url }) => url.endsWith("?after"));
+      return {
+        expect: {
+          "the one sent meanwhile is not there": !list.some(({ url }) => url.includes("during")) && logged("/api/echo").some(({ url }) => url.includes("during")),
+          "the one sent after is, without its body": after !== undefined && after.requestBody === null && after.note !== null,
+          "the password appears nowhere": holds([list, details], [password, JSON.stringify(password).slice(1, -1)]).length === 0,
+        },
+        seen: { urls: list.map(({ url }) => url), note: after?.note },
+      };
+    }));
 
   site.close();
 }

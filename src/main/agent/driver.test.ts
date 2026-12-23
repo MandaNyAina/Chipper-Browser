@@ -44,7 +44,12 @@ class FakePort implements DebuggerPort {
   silent = new Set<string>();
   /** Runs before a command is answered. */
   before: (sent: Sent) => void = () => undefined;
-  private listener: (method: string, params: unknown, sessionId: string) => void = () => undefined;
+  private readonly listeners: ((method: string, params: unknown, sessionId: string) => void)[] = [];
+  private listener(method: string, params: unknown, sessionId: string): void {
+    for (const listener of this.listeners) {
+      listener(method, params, sessionId);
+    }
+  }
 
   constructor() {
     this.sessions.set("", { frameId: "main", text: "", elements: new Map(), hit: null });
@@ -68,7 +73,7 @@ class FakePort implements DebuggerPort {
   }
 
   onEvent(listener: (method: string, params: unknown, sessionId: string) => void): void {
-    this.listener = listener;
+    this.listeners.push(listener);
   }
 
   emit(method: string, params: object, sessionId = ""): void {
@@ -170,6 +175,8 @@ class FakePort implements DebuggerPort {
         return { result: { value: frame === this.main ? this.guard : "none" } };
       case "prepare":
         return { result: { value: this.prepared } };
+      case "stores":
+        return { result: { value: { meta: [], local: [["token", "stored-value"]], session: [] } } };
       case "mask":
         return { result: { value: "color: red" } };
       case "address":
@@ -229,7 +236,32 @@ describe("CdpDriver", () => {
         crashes++;
         return crashed;
       },
-    });
+    }, { cookies: () => Promise.resolve([]), isAllowed: () => true });
+  });
+
+  function request(id: string, postData: string): void {
+    port.emit("Network.requestWillBeSent", { requestId: id, documentURL: "https://main.example/", type: "XHR", request: { url: "https://main.example/api", method: "POST", headers: {}, postData } });
+  }
+
+  it("gives the requests of the page without what it stores", async () => {
+    request("1", "a stored-value b");
+    expect(await driver.network.list()).toMatchObject([{ id: "r1", method: "POST", url: "https://main.example/api" }]);
+    expect((await driver.network.detail("r1"))?.requestBody).toBe("a [secret: local token] b");
+  });
+
+  it("a body with what a secret field held is not shown, even once the field is gone", async () => {
+    addSecret(5, "Password", "pass1");
+    await driver.snapshot();
+    port.main.elements.clear();
+    request("1", '{"p":"pass1"}');
+    expect(await driver.network.detail("r1")).toMatchObject({ requestBody: null, note: expect.stringContaining("secret field") as string });
+  });
+
+  it("records nothing during a hold", async () => {
+    driver.hold(true);
+    request("1", "x");
+    driver.hold(false);
+    expect(await driver.network.list()).toEqual([]);
   });
 
   it("tells the address of every document a read came from, frames included", async () => {

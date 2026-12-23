@@ -364,6 +364,15 @@ function passesCheck(digits: readonly number[]): boolean {
   return sum % 10 === 0;
 }
 
+/**
+ * Whether a text shows a whole number that is one of a card, in one piece or in the groups cards
+ * have. Stricter than `holdsCard`, which one long id in ten passes.
+ */
+export function showsCard(text: string): boolean {
+  const numbers = text.matchAll(/(?<![\d-]|\d\.)(?:\d{13,19}|\d{4}([ +-])(?:\d{4}\1\d{4}\1\d{1,7}|\d{6}\1\d{4,5}))(?![\d-])/gu);
+  return Array.from(numbers).some(([number]) => isCard(number.replaceAll("+", " ")));
+}
+
 /** Whether a text is a card number and nothing else: 13 to 19 digits as issuers give them. */
 export function isCard(text: string): boolean {
   const digits = text.replace(/[ -]/gu, "");

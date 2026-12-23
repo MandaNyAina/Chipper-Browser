@@ -63,6 +63,7 @@ export function pageLibrary(shadowEvent: string) {
   const formAction = getter(HTMLFormElement.prototype, "action") as (form: HTMLFormElement) => string;
   const formMethod = getter(HTMLFormElement.prototype, "method") as (form: HTMLFormElement) => string;
   const editable = getter(HTMLElement.prototype, "isContentEditable") as (element: HTMLElement) => boolean;
+  const lengthOf = getter(Storage.prototype, "length") as (store: Storage) => number;
   const attribute = (element: Element, name: string): string | null => Element.prototype.getAttribute.call(element, name);
   const matches = (element: Element, selector: string): boolean => Element.prototype.matches.call(element, selector);
 
@@ -585,6 +586,44 @@ export function pageLibrary(shadowEvent: string) {
       }
       const base = baseOf(document);
       return new URL(base).origin === self.origin ? base : `${self.origin}/`;
+    },
+
+    /**
+     * The named meta tags and what the document stores, at most `limit` characters of each kind.
+     * An entry that does not fit is left out.
+     */
+    stores(limit: number): { readonly meta: [string, string][]; readonly local: [string, string][]; readonly session: [string, string][] } {
+      const MAX_ENTRIES = 2000;
+      const kept = (entries: Iterable<readonly [string | null, string | null]>): [string, string][] => {
+        const found: [string, string][] = [];
+        let left = limit;
+        for (const [name, value] of entries) {
+          if (name !== null && value !== null && name.length + value.length <= left) {
+            left -= name.length + value.length;
+            found.push([name, value]);
+          }
+        }
+        return found;
+      };
+      // Through the prototype: an entry named `getItem` would hide the method.
+      function* entriesOf(open: () => Storage): Generator<[string | null, string | null]> {
+        let store: Storage;
+        try {
+          store = open();
+        } catch {
+          return; // A document without storage, as in a sandbox.
+        }
+        for (let index = 0; index < Math.min(lengthOf(store), MAX_ENTRIES); index++) {
+          const name = Storage.prototype.key.call(store, index);
+          yield [name, name === null ? null : Storage.prototype.getItem.call(store, name)];
+        }
+      }
+      const tags = Array.from(Document.prototype.querySelectorAll.call(document, "meta[name][content]")).slice(0, MAX_ENTRIES);
+      return {
+        meta: kept(tags.map((tag) => [attribute(tag, "name"), attribute(tag, "content")] as const)),
+        local: kept(entriesOf(() => localStorage)),
+        session: kept(entriesOf(() => sessionStorage)),
+      };
     },
 
     viewport() {

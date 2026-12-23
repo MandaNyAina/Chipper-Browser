@@ -358,7 +358,7 @@ function checkType(headers: Readonly<Record<string, string>>, body: RequestBody)
 // --- Places ---
 
 /** A place in the request. `keys` go down into a body. */
-type Place =
+export type Place =
   | { readonly in: "path" | "query"; readonly index: number }
   | { readonly in: "headers"; readonly name: string }
   | { readonly in: "body"; readonly keys: readonly string[] };
@@ -371,7 +371,7 @@ function pointer(...keys: readonly (string | number)[]): string {
   return keys.map((key) => `/${String(key).replaceAll("~", "~0").replaceAll("/", "~1")}`).join("");
 }
 
-function placeOf(at: string): Place | null {
+export function placeOf(at: string): Place | null {
   if (!at.startsWith("/") || /~(?![01])/u.test(at)) {
     return null;
   }
@@ -398,7 +398,8 @@ function childOf(json: Json | undefined, key: string): Json | undefined {
   return isRecord(json) && Object.hasOwn(json, key) ? (json as JsonObject)[key] : undefined;
 }
 
-function under(json: Json, keys: readonly string[]): Json | undefined {
+/** The value at the end of `keys`. `undefined`: there is none. */
+export function under(json: Json, keys: readonly string[]): Json | undefined {
   return keys.reduce<Json | undefined>(childOf, json);
 }
 
@@ -888,7 +889,8 @@ function chosenOperation(source: string, name: string | null): Operation | "opaq
 const STORED = ["documentid", "doc_id", "queryid", "query_id"];
 /** Those that choose what is run. */
 const OPERATION_NAMES = new Set(["query", "operationname", "extensions"]);
-const GRAPHQL_NAMES = new Set(["query", "operationname", "variables", "extensions", ...STORED]);
+/** Those of any part of a GraphQL request. */
+export const GRAPHQL_NAMES: ReadonlySet<string> = new Set(["query", "operationname", "variables", "extensions", ...STORED]);
 
 /** A value that a hole hides. */
 const HIDDEN = Symbol("hidden");

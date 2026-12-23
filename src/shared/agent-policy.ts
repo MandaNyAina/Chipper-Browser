@@ -109,7 +109,7 @@ function parseUrl(text: string, base?: string): URL | null {
 }
 
 /** Whether the agent may go to `url` or act there: a public website. */
-function isAllowedTarget(url: URL, allowLoopback: boolean): boolean {
+export function isAllowedTarget(url: URL, allowLoopback: boolean): boolean {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     return false;
   }
