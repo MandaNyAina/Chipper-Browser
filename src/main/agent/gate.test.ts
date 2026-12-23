@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ElementPlace } from "../../shared/agent-types";
 import { ruleFor } from "../../shared/approval-rule";
 import type { Target } from "../../shared/library";
@@ -36,6 +36,11 @@ async function passed(places: ElementPlace[]): Promise<Look> {
     return Promise.resolve(gate.lookAt("click", driver, inspected, {}));
   });
 }
+it("an element that nothing tells gets no rule, in a dialog either", () => {
+  const { facts } = gate.lookAt("click", driver, null, {});
+  const element = { role: "button", name: "Yes", tag: "button", inputType: "button", href: null, inForm: false, searchField: false, secret: false, expandable: false, unique: false };
+  expect(ruleFor({ ...facts, element, place: placeFor(null, false, null, [1, 2], "Delete the draft?") }, "write", null)).toBeNull();
+});
 const pinOf = ({ facts }: Look): string | null | undefined => ruleFor(facts, "write", null)?.pin;
 
 it("a page whose text always changes is asked about once, and its rule still holds that text", async () => {
@@ -49,12 +54,36 @@ it("a page whose text always changes is asked about once, and its rule still hol
 
 it("so is a dialog that counts down, but not one that asks something else", async () => {
   const dialog = (text: string): ElementPlace => placeFor(TARGET, true, "", [1, 1], text);
-  const first = await passed([dialog("Delete the draft? 1:00"), dialog("Delete the draft? 59"), dialog("Delete the draft? 9")]);
+  const first = await passed([dialog("Delete the draft? 1:00"), dialog("Delete the draft? 0:59"), dialog("Delete the draft? 0:09")]);
   expect(asked).toBe(1);
-  expect(pinOf(await passed([dialog("Delete the draft? 9")]))).not.toBe(pinOf(first));
+  expect(pinOf(await passed([dialog("Delete the draft? 0:09")]))).not.toBe(pinOf(first));
   asked = 0;
-  await passed([dialog("Delete the draft? 9"), dialog("Delete the account? 9")]);
+  await passed([dialog("Delete the draft? 0:09"), dialog("Delete the account? 0:09")]);
   expect(asked).toBe(2);
+});
+
+/** A dialog whose button a description fits, one of two with the same name, and one in a page that cannot be read. */
+const DIALOGS: [string, (text: string) => ElementPlace][] = [
+  ["described", (text) => placeFor(TARGET, true, "", [1, 1], text)],
+  ["one of two", (text) => placeFor(null, false, `page ${text}`, [1, 2], text)],
+  ["in a page that cannot be read", (text) => placeFor(null, false, null, [1, 2], text)],
+];
+describe.each(DIALOGS)("a dialog (%s)", (_name, dialog) => {
+  it.each([
+    ["Sure? 10 s", "Sure? 9s"], ["Closes in 2 seconds", "Closes in 1 second"], ["Encore 12 secondes", "Encore 11 secondes"], ["Wait 9 sec.", "Wait 8 sec."],
+    ["2 min left", "1 min left"], ["In 5\nminutes", "In 4\nminutes"], ["Ends 1:02:03", "Ends 1:02:02"],
+  ])("that counts down is asked about once: %j, %j", async (before, after) => {
+    await passed([dialog(before), dialog(after)]);
+    expect(asked).toBe(1);
+  });
+
+  it.each([
+    ["Erase 3 files?", "Erase 5 files?"], ["Pay \u20ac5", "Pay \u20ac500"], ["Pay \u20ac5 s", "Pay \u20ac500 s"], ["Send 3 stickers", "Send 4 stickers"],
+    ["Delete the draft?", "Delete the account?"], ["Order 11:222", "Order 11:223"], ["Pay 1.50 min", "Pay 9.50 min"],
+  ])("that asks something else is asked about again: %j, %j", async (before, after) => {
+    await passed([dialog(before), dialog(after)]);
+    expect(asked).toBe(2);
+  });
 });
 
 it("another row is asked about again, whatever only differs by its number", async () => {

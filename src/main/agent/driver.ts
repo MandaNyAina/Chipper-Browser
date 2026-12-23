@@ -730,14 +730,15 @@ export class CdpDriver implements BrowserDriver {
     const dom = await this.domFacts(at);
     const node = nodeOf(nodes, at);
     const target = !complete || dom === null || dom.secret || node === undefined ? null : targetOf(nodes, node);
-    if (target === null || node === undefined) {
-      return { target: null };
+    const text = node === undefined ? undefined : dialogText(nodes, node);
+    const dialog = text === undefined ? {} : { dialog: text };
+    if (target === null) {
+      return { target, ...dialog };
     }
     // Checked as a replay will read it from the file.
     const step = fill({ do: "read", target, as: "check" }, {});
     const found = step.do === "read" && step.target !== null ? matches(nodes, step.target) : [];
-    const dialog = dialogText(nodes, node);
-    return { target: found.length === 1 && found[0] === node ? target : null, ...(dialog === undefined ? {} : { dialog }) };
+    return { target: found.length === 1 && found[0] === node ? target : null, ...dialog };
   }
 
   /** An operation that only looks at the page: when it does not answer, nothing was done to it. */

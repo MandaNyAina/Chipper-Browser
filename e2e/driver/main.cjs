@@ -329,8 +329,11 @@ async function run() {
 
   await visit("/asks");
   const asks = [await inspect("Erase"), await inspect("Erase")];
+  const yes = [await inspect("Yes", 0)];
   await js("what.textContent='Erase the account?';0");
   asks.push(await driver.inspect(ref("Erase")));
+  yes.push(await inspect("Yes", 0));
+  check("so does one given once, on a button with a twin", yes[0].place.kind === "page" && yes[0].place.look !== yes[1].place.look, yes.map(({ place }) => place));
   const [draft, sameDraft, account] = asks.map(({ place }) => place);
   check("an approval that lasts knows what a dialog without a name asks", draft.key !== undefined && draft.key === sameDraft.key && draft.key !== account.key, asks.map(({ place }) => place));
 

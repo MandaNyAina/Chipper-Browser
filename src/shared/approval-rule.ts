@@ -5,7 +5,7 @@
  */
 
 import { decide, type Destination, destinationOf, mayPay } from "./agent-policy";
-import type { ActionFacts, Amount, ApprovalRule, AskReason, RequestRule } from "./agent-types";
+import type { ActionFacts, Amount, ApprovalRule, AskReason, ElementPlace, RequestRule } from "./agent-types";
 import { addressWithout, digest, fieldsOf, fingerprint, type Json, labelOf, type RequestRef, type RequestSpec, variableFields } from "./request";
 import { isPurchase, isToken, operationText } from "./request-policy";
 import { clipText } from "./text";
@@ -48,6 +48,12 @@ export function needsMaximum(facts: ActionFacts, reason: AskReason): boolean {
   return facts.total !== null && pays(facts, reason);
 }
 
+type UnknownPlace = "unknown" | { readonly kind: "unknown"; readonly look: string };
+
+function isUnknown(place: ElementPlace): place is UnknownPlace {
+  return place === "unknown" || (typeof place === "object" && place.kind === "unknown");
+}
+
 /** What the user approved that the fields of the rule do not tell. `null`: it cannot be told either. */
 function detailsOf(facts: ActionFacts, reason: AskReason, { page, links, follows }: Destination, place: URL): Record<string, Json> | null {
   const { kind, element, key, input, targetUrl } = facts;
@@ -81,7 +87,7 @@ function detailsOf(facts: ActionFacts, reason: AskReason, { page, links, follows
       const isNamed = element?.unique === true && element.name.trim() !== "";
       if (element === null) {
         details.element = false;
-      } else if (facts.place === "unknown" || (facts.place === "alone" && !isNamed)) {
+      } else if (isUnknown(facts.place) || (facts.place === "alone" && !isNamed)) {
         return null;
       } else if (facts.place !== "alone") {
         details.place = facts.place.key;
@@ -352,7 +358,7 @@ function accountLimits(facts: ActionFacts, reason: AskReason, variable: readonly
 /** What else must be the same. `variable`: the fields that were left free, `null` while the user chooses. */
 function limitsOf(facts: ActionFacts, reason: AskReason, variable: readonly string[] | null): string[] {
   const { place, kind } = facts;
-  const isPlaced = typeof place === "object" && kind !== "request" && destinationOf(facts)?.follows !== true;
+  const isPlaced = place !== "alone" && !isUnknown(place) && kind !== "request" && destinationOf(facts)?.follows !== true;
   return [
     ...(isPlaced ? [`Only the one ${place.text}.`] : []),
     ...requestLimits(facts),

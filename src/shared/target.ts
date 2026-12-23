@@ -33,8 +33,9 @@ const CONTROLS: ReadonlySet<string> = new Set([
   "DisclosureTriangle", "DisclosureTriangleGrouped",
 ]);
 
-/** A number or a time: `9`, `1:05`. */
-const NUMBER = /\p{Nd}+(?:[:.,]\p{Nd}+)*/gu;
+/** What a countdown shows: `1:05`, `9 s`, `2 minutes`. Never any other number, nor an amount: they say what is agreed to. */
+const TIMER =
+  /(?<![\p{L}\p{Nd}:.,]|\p{Sc}\s*)(?:\d{1,2}(?::\d{2}){1,2}(?![\p{L}\p{Nd}:]|[.,]\d)|\d+\s*(?:s|secs?|seconds?|secondes?|mins?|minutes?)(?![\p{L}\p{Nd}]))/giu;
 const WORDS = /[\p{L}\p{N}]/u;
 
 /** A named zone and those around it. Shared between nodes, so a deep tree costs nothing more. */
@@ -475,6 +476,11 @@ export function dialogText(nodes: readonly AxNode[], node: AxNode): string | nul
   return texts.join("\n");
 }
 
+/** What two looks at a dialog compare: its text, but for a countdown. */
+function lookOf(dialog: string): string {
+  return dialog.replace(TIMER, "0:00");
+}
+
 /**
  * What an approval that lasts must know of an element besides its name. `target`: its description, when it fits it
  * alone; `dialog`: see {@link dialogText}. Its row, its headings and its zones count even when nothing else has its
@@ -496,11 +502,14 @@ export function placeFor(
     const zone = within.length === 0 ? "with this exact name" : `within ${within.map(quoted).join(", ")}`;
     const text = `${row === undefined ? zone : `in the row ${quoted(row)}`}${dialog === undefined ? "" : ", while its dialog shows this same text"}`;
     const keyWith = (shown: string | null): string => digest({ within, frame, row: row ?? null, column: column ?? null, dialog: shown });
-    return { kind: "described", key: keyWith(dialog ?? null), look: keyWith(dialog?.replace(NUMBER, "0") ?? null), text };
+    return { kind: "described", key: keyWith(dialog ?? null), look: keyWith(typeof dialog === "string" ? lookOf(dialog) : null), text };
   }
-  return pageText === null
-    ? "unknown"
-    : { kind: "page", key: digest([...among, pageText]), look: "", text: `at this place (${String(among[0])} of ${String(among[1])}), while the page shows this same text` };
+  // The whole page may change all the time, but not what the dialog asks.
+  const look = typeof dialog === "string" ? digest(lookOf(dialog)) : "";
+  if (pageText === null) {
+    return look === "" ? "unknown" : { kind: "unknown", look };
+  }
+  return { kind: "page", key: digest([...among, pageText]), look, text: `at this place (${String(among[0])} of ${String(among[1])}), while the page shows this same text` };
 }
 
 /** Every element that `target`, with its templates filled, may describe. Only one alone may be acted on. */

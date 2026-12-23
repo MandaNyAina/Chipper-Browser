@@ -46,10 +46,12 @@ export interface RequestFacts {
  * name and its page do, as it is under no heading and in no zone, dialog or row. `"unknown"`: nothing does. Else `key` does, and `text` says it to the user.
  * `look` is what stays the same between two looks at one page, for an approval that is given once: a clock or a
  * countdown changes `key`, and the user would be asked without end. A rule never uses it.
+ * With `kind: "unknown"` nothing tells the element either, but the dialog it is in could be read.
  */
 export type ElementPlace =
   | "alone"
   | "unknown"
+  | { readonly kind: "unknown"; readonly look: string }
   | { readonly kind: "described" | "page"; readonly key: string; readonly look: string; readonly text: string };
 
 /** Everything the policy knows about one action. */
