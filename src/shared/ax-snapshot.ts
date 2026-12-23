@@ -46,6 +46,8 @@ export interface AxRef {
   readonly backendNodeId: number;
   readonly frameId: string;
   readonly sessionId: string;
+  /** Can be read, not acted on. */
+  readonly readOnly?: true;
 }
 
 const INTERACTIVE: ReadonlySet<string> = new Set([
@@ -54,6 +56,10 @@ const INTERACTIVE: ReadonlySet<string> = new Set([
   // Chromium's own names, for what ARIA has no role for.
   "DisclosureTriangle", "DisclosureTriangleGrouped", "Date", "DateTime", "InputTime", "ColorWell",
 ]);
+/** Parts of the page that get a read-only ref. */
+const READABLE: ReadonlySet<string> = new Set(["table", "grid", "treegrid", "article"]);
+/** These only when named: without a name most are menus and wrappers. */
+const READABLE_NAMED: ReadonlySet<string> = new Set(["region", "form", "list", "LayoutTable"]);
 /** Shown without a ref, so the model knows where it is. */
 const CONTEXT: ReadonlySet<string> = new Set(["heading", "dialog", "alertdialog", "alert", "status"]);
 /** Focusable, but never a control: the page itself and its frames. */
@@ -86,7 +92,13 @@ function quoted(text: string): string {
   return JSON.stringify(clipText(text.replace(/[\s\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").trim(), MAX_LABEL_CHARS));
 }
 
-function isInteractive(node: AxNode): boolean {
+function isReadable(node: AxNode): boolean {
+  const role = roleOf(node);
+  return READABLE.has(role) || (READABLE_NAMED.has(role) && nameOf(node).trim() !== "");
+}
+
+/** Whether a node can be clicked, filled or chosen; others can at most be read. */
+export function isInteractive(node: AxNode): boolean {
   const role = roleOf(node);
   return INTERACTIVE.has(role) || (propertyOf(node, "focusable") === true && !CONTAINERS.has(role) && nameOf(node).trim() !== "");
 }
@@ -111,7 +123,7 @@ function lineOf(node: AxNode): string {
 }
 
 /**
- * Writes the page as text and numbers what can be acted on, from `firstRef` on. Only an element
+ * Writes the page as text and numbers what can be acted on or read, from `firstRef` on. Only an element
  * that is in the text gets a ref.
  */
 export function buildSnapshot(nodes: readonly AxNode[], firstRef = 1): { text: string; refs: ReadonlyMap<string, AxRef> } {
@@ -129,17 +141,18 @@ export function buildSnapshot(nodes: readonly AxNode[], firstRef = 1): { text: s
     seen.add(node.nodeId);
     const backendNodeId = node.backendDOMNodeId;
     const actionable = backendNodeId !== undefined && isInteractive(node);
-    if (node.ignored !== true && (actionable || (CONTEXT.has(roleOf(node)) && nameOf(node).trim() !== ""))) {
+    const hasRef = backendNodeId !== undefined && (actionable || isReadable(node));
+    if (node.ignored !== true && (hasRef || (CONTEXT.has(roleOf(node)) && nameOf(node).trim() !== ""))) {
       const ref = `e${String(firstRef + refs.size)}`;
-      const line = actionable ? `[${ref}] ${lineOf(node)}` : lineOf(node);
+      const line = hasRef ? `[${ref}] ${lineOf(node)}${actionable ? "" : " (read only)"}` : lineOf(node);
       if (size + line.length + 1 + TRUNCATED.length > MAX_PAGE_TEXT_CHARS) {
         lines.push(TRUNCATED);
         break;
       }
       size += line.length + 1;
       lines.push(line);
-      if (actionable) {
-        refs.set(ref, { backendNodeId, frameId: node.frameId ?? "", sessionId: node.sessionId ?? "" });
+      if (hasRef) {
+        refs.set(ref, { backendNodeId, frameId: node.frameId ?? "", sessionId: node.sessionId ?? "", ...(actionable ? {} : { readOnly: true }) });
       }
     }
     if (node.secret !== true && !WHOLE.has(roleOf(node))) {

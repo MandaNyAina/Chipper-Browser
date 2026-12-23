@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decide } from "../../shared/agent-policy";
 import type { AxNode } from "../../shared/ax-snapshot";
-import { CdpDriver, type DebuggerPort } from "./driver";
+import { CdpDriver, type DebuggerPort, mayHaveHappened } from "./driver";
 import type { DomFacts } from "./page-library";
 
 const BUTTON: DomFacts = { tag: "button", inputType: "button", href: null, inForm: false, searchField: false, secret: false, expandable: false };
@@ -673,6 +673,43 @@ describe("CdpDriver", () => {
     expect(driver.sources()).toEqual(["https://main.example/", "https://account.example/"]);
     expect(await driver.hasText("Order lost", 0)).toBe(false);
     await expect(driver.hasText(" ", 0)).rejects.toThrow("no text");
+  });
+
+  it("a read-only ref is read, and never acted on", async () => {
+    add(5, "Orders", { role: "table" });
+    port.main.text = "Order 1";
+    await driver.snapshot();
+    const isRefused = async (ref: string): Promise<void> => {
+      expect(await driver.readRegion(ref)).toBe("Order 1");
+      const token = async (): Promise<string> => (await driver.inspect(ref))?.token ?? "";
+      await expect(driver.click(ref, await token())).rejects.toThrow("only be read");
+      await expect(driver.type(ref, "x", await token())).rejects.toThrow("only be read");
+      await expect(driver.select(ref, "x", await token())).rejects.toThrow("only be read");
+    };
+    await isRefused("e1");
+    expect(await driver.find({ role: "table", name: "Orders", within: [], frame: "https://main.example" }, 0)).toEqual({ ref: "e2" });
+    await isRefused("e2");
+    expect(port.inputs()).toEqual([]);
+  });
+
+  it("a page that does not answer a wait or a read did nothing", async () => {
+    vi.useFakeTimers();
+    add(5, "Orders", { role: "table" });
+    await driver.snapshot();
+    port.silent.add("");
+    for (const wait of [
+      () => driver.hasPasswordField(),
+      () => driver.targetFor("e1"),
+      () => driver.readRegion("e1"),
+      () => driver.hasText("Go", 0),
+      () => driver.find({ role: "button", name: "Go", within: [], frame: "https://main.example" }, 0), // Forgets the refs.
+    ]) {
+      const failure = wait().then(() => null, (error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(30_000);
+      const error = await failure;
+      expect(error).toMatchObject({ message: "the page does not respond" });
+      expect(mayHaveHappened(error)).toBe(false);
+    }
   });
 
   it("a region is read without secrets, and its documents are noted", async () => {

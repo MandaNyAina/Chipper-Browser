@@ -51,6 +51,22 @@ describe("buildSnapshot", () => {
     expect(text).not.toContain("2031");
   });
 
+  it("gives a read-only ref to the parts of the page that can be read", () => {
+    const { text, refs } = buildSnapshot([
+      node(1, "table", ""),
+      node(2, "region", "Sales"),
+      node(3, "region", ""),
+      node(4, "form", "Billing"),
+      node(5, "list", "Orders"),
+      node(6, "list", ""),
+      node(7, "article", ""),
+      node(8, "button", "Go"),
+    ]);
+    expect(text).toBe('[e1] table "" (read only)\n[e2] region "Sales" (read only)\n[e3] form "Billing" (read only)\n[e4] list "Orders" (read only)\n[e5] article "" (read only)\n[e6] button "Go"');
+    expect(refs.get("e1")?.readOnly).toBe(true);
+    expect(refs.get("e6")?.readOnly).toBeUndefined();
+  });
+
   it("numbers from the given ref and survives a cycle", () => {
     const { text } = buildSnapshot([node(1, "tab", "A", { childIds: ["2"] }), node(2, "tab", "B", { parentId: "1", childIds: ["1"] })], 8);
     expect(text).toBe('[e8] tab "A"\n[e9] tab "B"');

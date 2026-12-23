@@ -84,9 +84,47 @@ describe("targetOf and matches", () => {
     expect(matches(after, target)).toEqual([]);
   });
 
-  it("no row when it is not needed, and several matches when it does not help", () => {
-    const one = page([row([text("Order 1")])]);
-    expect(described(one, named(one, "Delete"))).not.toHaveProperty("row");
+  it("the row is told even when it is the only one: another single row is not it", () => {
+    const one = page([row([text("Order 1"), text("Paid")])]);
+    const target = described(one, named(one, "Delete"));
+    expect(target.row).toBe("Order 1 Paid Delete");
+    expect(matches(page([row([text("Order 2"), text("Paid")])]), target)).toEqual([]);
+  });
+
+  it("a cell that tells the rows apart stands for its row, whatever changes beside it", () => {
+    const orders = (...cells: readonly (readonly string[])[]): AxNode[] => page([el("table", "", cells.map((one) => row(one.map(text))))]);
+    const nodes = orders(["Order 1001", "9 €", "Paid", "2 days ago", "3"], ["Order 1002", "8 €", "New", "1 day ago", "4"], ["Order 1003", "7 €", "New", "5 days ago", "5"]);
+    const target = described(nodes, named(nodes, "Delete"));
+    // "Paid" is alone in its row, but its column repeats: tomorrow it may be in another one.
+    expect(target.row).toBe("Order 1001");
+    const later = orders(["Order 1003", "9 €", "Paid", "2 days ago", "3"], ["Order 1001", "12 €", "Sent", "3 days ago", "1"]);
+    expect(matches(later, target)).toEqual([named(later, "Delete", 1)]);
+    expect(matches(orders(["Order 10012", "9 €", "Paid", "2 days ago", "3"]), target)).toEqual([]);
+    expect(matches(orders(["See Order 1001", "9 €", "Paid", "2 days ago", "3"]), target)).toEqual([]);
+  });
+
+  it("two rows are too few to tell which cell names them", () => {
+    const nodes = page([row([text("Order 1001"), text("Paid")]), row([text("Order 1002"), text("New")])]);
+    expect(described(nodes, named(nodes, "Delete")).row).toBe("Order 1001 Paid Delete");
+  });
+
+  it("the shortest cell wins, and amounts, dates and small numbers never do", () => {
+    const nodes = page(["1", "2", "3"].map((n) => row([text(`Customer number ${n}`), text(`#100${n}`), text(`${n},00 €`), text(`2026-01-0${n}`), text(n)])));
+    expect(described(nodes, named(nodes, "Delete")).row).toBe("#1001");
+    const plain = page(["1", "2", "3"].map((n) => row([text(`${n}.50 USD`), text(`Jan ${n}, 2026`)])));
+    expect(described(plain, named(plain, "Delete")).row).toBe("1.50 USD Jan 1, 2026 Delete");
+  });
+
+  it("a text block stands for its list item, but a part of a line does not", () => {
+    const button = el("button", "Delete", [text("Delete")]);
+    const blocks = page(["Ann", "Bob", "Cid"].map((name) => el("listitem", "", [el("paragraph", "", [text(name), el("strong", "", [text("Smith")])]), el("paragraph", "", [text("since 2020")]), button])));
+    const target = described(blocks, named(blocks, "Delete"));
+    expect(target.row).toBe("Ann Smith");
+    const line = page([el("listitem", "", [text("Mary"), el("generic", "", [text("Ann Smith")]), button])]);
+    expect(matches(line, target)).toEqual([]);
+  });
+
+  it("several matches when the row does not help", () => {
     const twins = page([row([text("Same")]), row([text("Same")])]);
     expect(matches(twins, described(twins, named(twins, "Delete")))).toHaveLength(2);
     const bare = page([el("button", "Delete"), el("button", "Delete")]);

@@ -330,13 +330,17 @@ async function run() {
   // --- Elements described and found again
   await visit("/library");
   const recorded = {};
-  for (const [key, name, index] of [["publish", "Publish"], ["first", "Delete", 0], ["second", "Delete", 1], ["shipping", "Save", 1], ["framed", "Child"]]) {
+  for (const [key, name, index] of [["publish", "Publish"], ["first", "Delete", 0], ["second", "Delete", 1], ["shipping", "Save", 1], ["framed", "Child"], ["client", "Remove", 0], ["member", "Kick", 0]]) {
     recorded[key] = await driver.targetFor(named(name, index));
   }
   check("a described button", JSON.stringify(recorded.publish) === JSON.stringify({ role: "button", name: "Publish", within: ["Rest"], frame: site }), recorded.publish);
   check("a repeated button has its row, braces escaped", recorded.first?.row === "Order 1 {{vip}} Delete" && recorded.second?.row === "Order 12 Delete", recorded);
   check("two forms are told apart", recorded.shipping?.within[0] === "Shipping" && recorded.shipping.row === undefined, recorded.shipping);
   check("a frame of another site is described", recorded.framed?.frame.startsWith("http://b.test"), recorded.framed);
+  check("a cell or a paragraph stands for its row", recorded.client?.row === "Ann Smith" && recorded.member?.row === "Dan Lee", [recorded.client, recorded.member]);
+  found = await driver.readRegion(ref("\"Clients\""));
+  check("a table is read by its ref, without what was typed in it", found.includes("Ann Smith") && !found.includes("typed") && !found.includes("Order"), found);
+  check("a table is not clicked", /only be read/.test(await refusal(click("Clients"))) && (await log()).length === 0);
   const unnamed = page.split("\n").find((line) => line.endsWith('button ""'))?.match(/\[(e\d+)\]/)[1];
   check("twins, unnamed and secret names are not described", unnamed !== undefined && (await driver.targetFor(named("Twin"))) === null && (await driver.targetFor(unnamed)) === null && (await driver.targetFor(ref("Say "))) === null, page);
   await js("pub.focus()");
@@ -371,6 +375,11 @@ async function run() {
   check("a frame in a region is said to be missing", found.startsWith("(a part") && found.includes("Before") && !found.includes("Total"), found);
   await driver.open(`${site}/library?renamed`);
   check("a renamed button is not found", (await refound("publish", 700)) === "none");
+  await driver.open(`${site}/library?later`);
+  for (const [key, event] of [["client", "ANN"], ["member", "DAN"]]) {
+    message = await clickFound(key);
+    check(`"${key}" is found after its price or date changed`, message === null && (await log()).includes(event), message);
+  }
   await driver.open(`${site}/library?gone`);
   check("a row that is gone is not taken for another", (await refound("first", 700)) === "none");
   await driver.open(`${site}/library?late`);

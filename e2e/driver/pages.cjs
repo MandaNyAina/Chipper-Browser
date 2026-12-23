@@ -96,12 +96,15 @@ document.title=/native code/.test(Element.prototype.attachShadow.toString())}</s
   "/library": `${LOG}<h2>Orders</h2><table><tr><th>Order<th>Action</tr>
 <tr><td>Order 1 {vip}<td><button onclick="log.push('DEL1')">Delete</button></tr><tr><td>Order 12<td><button onclick="log.push('DEL12')">Delete</button></tr></table>
 <form aria-label=Billing onsubmit="return false"><button onclick="log.push('BILL')">Save</button></form><form aria-label=Shipping onsubmit="return false"><button onclick="log.push('SHIP')">Save</button></form>
+<table aria-label=Clients><tr><td>Ann Smith<td>9 €<td><input aria-label=Note value=typed><td><button onclick="log.push('ANN')">Remove</button></tr><tr><td>Bob<td>8 €<td><td><button>Remove</button></tr><tr><td>Cid<td>7 €<td><td><button>Remove</button></tr></table>
+<ul aria-label=Team><li><p>Dan <b>Lee</b></p><p>9 days ago</p><button onclick="log.push('DAN')">Kick</button></li><li><p>Eve</p><p>8 days ago</p><button>Kick</button></li><li><p>Flo</p><p>7 days ago</p><button>Kick</button></li></ul>
 <h2>Rest</h2><button id=pub onclick="log.push('PUB')">Publish</button><button>Twin</button><button>Twin</button><button></button>
 <label>Token <input type=password id=pw value=hunter2 style="display:none"></label><button>Say hunter2</button>
 <section aria-label=Sales><p>Total <b>42</b></p><p style="display:none">not shown</p><p>hunter2</p></section>
 <section aria-label=Framed><p>Before</p><iframe src="http://b.test:PORT/child" style="width:300px;height:120px"></iframe></section>
 <div id=late></div><script>
 if(location.search.includes('renamed'))pub.textContent='Publish all';
+if(location.search.includes('later'))document.body.innerHTML=document.body.innerHTML.replace('9 €','99 €').replace('9 days ago','10 days ago');
 if(location.search.includes('gone'))document.querySelectorAll('tr')[1].remove();
 if(location.search.includes('late'))pub.remove(),setTimeout(()=>{late.innerHTML='<button>Publish</button><p>All<br>done</p>'},1200)</script>`,
 

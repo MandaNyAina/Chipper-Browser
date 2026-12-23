@@ -10,7 +10,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { ElementFacts } from "../../shared/agent-types";
-import { type AxNode, type AxRef, buildSnapshot, MAX_PAGE_TEXT_CHARS, nameOf, propertyOf, roleOf } from "../../shared/ax-snapshot";
+import { type AxNode, type AxRef, buildSnapshot, isInteractive, MAX_PAGE_TEXT_CHARS, nameOf, propertyOf, roleOf } from "../../shared/ax-snapshot";
 import { fill, type Target } from "../../shared/library";
 import { matches, shownText, targetOf } from "../../shared/target";
 import { clipText, plainWords } from "../../shared/text";
@@ -145,6 +145,7 @@ const STALE = "this ref is stale: take a new snapshot";
 const CHANGED = "the element changed since it was checked: take a new snapshot";
 const COVERED = "another element covers this one: nothing was clicked";
 const UNCHECKED = "this element was not checked: inspect it first";
+const READ_ONLY = "this part of the page can only be read: act on an element inside it";
 const UNSTABLE = "the page keeps changing, or a part of it does not respond: nothing was done";
 const UNKNOWN = "the result is unknown: take a new snapshot to see it, and do not repeat the action";
 const DIALOG = "the page opened a dialog, which was closed without accepting it: take a new snapshot to see the result";
@@ -426,7 +427,7 @@ export class CdpDriver implements BrowserDriver {
   }
 
   targetFor(ref: string | null): Promise<Target | null> {
-    return this.exclusive(async () => {
+    return this.looking(async () => {
       const at = ref === null ? await this.findFocused() : await this.locate(ref);
       return at === null ? null : this.settled(() => this.targetAt(at));
     });
@@ -453,13 +454,13 @@ export class CdpDriver implements BrowserDriver {
       }
       const ref = `e${String(this.nextRef++)}`;
       this.frames = list;
-      this.refs = new Map([[ref, { backendNodeId, frameId, sessionId }]]);
+      this.refs = new Map([[ref, { backendNodeId, frameId, sessionId, ...(isInteractive(node) ? {} : { readOnly: true }) }]]);
       return { done: true, value: { ref } };
     });
   }
 
   readRegion(ref: string): Promise<string> {
-    return this.exclusive(() =>
+    return this.looking(() =>
       this.reading(async () => {
         const at = await this.locate(ref);
         if (at === null) {
@@ -489,7 +490,7 @@ export class CdpDriver implements BrowserDriver {
   }
 
   hasPasswordField(): Promise<boolean> {
-    return this.exclusive(() =>
+    return this.looking(() =>
       this.settled(async () => {
         const { fields } = await this.scan((await this.tracker.frames()).list);
         for (const { frame, handle, secret } of fields.values()) {
@@ -512,13 +513,13 @@ export class CdpDriver implements BrowserDriver {
       // Written so that a time that is no number is over.
       const isLast = (): boolean => attempt > 1 && !(Date.now() + READ_RETRY_MS <= deadline);
       try {
-        const { done, value } = await this.exclusive(read, Math.max(deadline - Date.now(), MIN_READ_MS));
+        const { done, value } = await this.looking(read, Math.max(deadline - Date.now(), MIN_READ_MS));
         if (done || isLast()) {
           return value;
         }
       } catch (error) {
         // Otherwise the page was being replaced.
-        if (error instanceof PageTimeoutError || error instanceof Refusal || isLast()) {
+        if (error instanceof Refusal || isLast()) {
           throw error;
         }
       }
@@ -539,6 +540,15 @@ export class CdpDriver implements BrowserDriver {
     const step = fill({ do: "read", target, as: "check" }, {});
     const found = step.do === "read" && step.target !== null ? matches(nodes, step.target) : [];
     return found.length === 1 && found[0] === node ? target : null;
+  }
+
+  /** An operation that only looks at the page: when it does not answer, nothing was done to it. */
+  private async looking<T>(operation: () => Promise<T>, limitMs?: number): Promise<T> {
+    try {
+      return await this.exclusive(operation, limitMs);
+    } catch (error) {
+      throw error instanceof PageTimeoutError ? new Refusal(error.message) : error;
+    }
   }
 
   /** Runs a read, and notes in `from` the documents that are there before and after it. */
@@ -796,6 +806,9 @@ export class CdpDriver implements BrowserDriver {
 
   /** The element of a ref, as it was when `token` was given. */
   private async require(ref: string, token: string): Promise<{ readonly at: Located; readonly facts: string }> {
+    if (this.refs.get(ref)?.readOnly === true) {
+      throw new Error(READ_ONLY);
+    }
     const at = await this.locate(ref);
     if (at === null) {
       throw new Error(STALE);
