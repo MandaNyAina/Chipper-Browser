@@ -209,16 +209,24 @@ describe("an answer to a request of ours", () => {
     expect((await network.shown({ ...answer, text }, [])).text).toBe(text);
   });
 
-  it("hides each value that was sent, a short one too, but not an ordinary value of an answer", async () => {
+  it("hides each value that was sent, a short one where it stands alone, but not an ordinary value of an answer", async () => {
     await network.send("t", {} as never);
     const learn = sender.send.mock.lastCall?.[2] as (value: string, ref: RequestRef) => void;
     learn("sent-value-9", { ref: "meta", name: "nonce" });
-    learn("k7", { ref: "meta", name: "short" });
+    learn("k7ab", { ref: "meta", name: "short" });
+    learn("fr", { ref: "meta", name: "lang" });
     learn("42", { ref: "answer", name: "id" });
     expect((await network.shown({ ...answer, text: "sent-value-9 42" }, [])).text).toBe("[secret: meta nonce] 42");
-    expect((await network.shown({ ...answer, text: "a k7" }, ["k7"]))).toMatchObject({ text: null, values: ["[secret]"] });
-    add("1", `${SITE}/api?k=k7`, "k7");
-    expect(JSON.stringify(await network.detail("r1"))).not.toContain("k7");
+    expect(await network.shown({ ...answer, text: "fr k7ab xk7abz" }, ["k7ab"])).toMatchObject({ text: "fr [secret: meta short] xk7abz", values: ["[secret: meta short]"], note: null });
+    add("1", `${SITE}/api?k=k7ab`, "k7ab", { headers: { "x-k": "k7ab" } });
+    expect(JSON.stringify(await network.detail("r1"))).not.toContain("k7ab");
+  });
+
+  it.each(["timeout", "silent", "marker"] as const)("hides the start of a short value that was sent at the end of a part: %s", async (end) => {
+    await network.send("t", {} as never);
+    const learn = sender.send.mock.lastCall?.[2] as (value: string, ref: RequestRef) => void;
+    learn("k7ab", { ref: "meta", name: "short" });
+    expect((await network.shown({ ...answer, end, text: "id 7, k7a" }, [])).text).toBe("id 7, [secret]");
   });
 
   it("tells the sender which kept value is a secret of the page", async () => {

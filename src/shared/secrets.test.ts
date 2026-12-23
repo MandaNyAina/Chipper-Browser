@@ -278,6 +278,41 @@ it("knows a text that holds a learned value, and not one that only looks like a 
   expect(masker.knows("order-12345")).toBe(false);
 });
 
+describe("a value too short to be hidden everywhere", () => {
+  const masker = new Masker();
+  masker.learnShort("k7ab", { ref: "meta", name: "nonce" });
+  masker.learnShort('a"b1', null);
+
+  it.each([
+    ["a field of JSON", '{"k":"k7ab"}', '{"k":"[secret: meta nonce]"}'],
+    ["a parameter", "/api?k=k7ab&x=1", "/api?k=[secret: meta nonce]&x=1"],
+    ["all of the text", "k7ab", "[secret: meta nonce]"],
+    ["encoded", "k%3Dk7ab%26", "k%3D[secret: meta nonce]%26"],
+    ["after an escape", "one\\nk7ab", "one\\n[secret: meta nonce]"],
+    ["escaped itself", '{"p":"a\\"b1"}', '{"p":"[secret]"}'],
+  ])("is hidden where it stands alone: %s", (_name, text, expected) => {
+    expect(masker.mask(text)).toBe(expected);
+  });
+
+  it.each(["xk7ab", "k7abz", "k7ab-1", "1_k7ab", "ék7ab"])("and a text that only contains it is left: %s", (text) => {
+    expect(masker.mask(text)).toBe(text);
+    expect(masker.holds(text)).toBe(false);
+    expect(masker.knows(text)).toBe(false);
+  });
+
+  it("is known, and its start is hidden where a text is cut", () => {
+    expect(masker.knows('"k7ab"')).toBe(true);
+    expect(masker.maskPart("id 7, k7", [])).toBe("id 7, [secret]");
+  });
+
+  it("under 4 characters is not learned", () => {
+    const other = new Masker();
+    for (const value of ["", "1", "fr", " fr ", "abc"]) other.learnShort(value, null);
+    expect(other.mask("fr 1 abc")).toBe("fr 1 abc");
+    expect(other.maskPart("a f", [])).toBe("a f");
+  });
+});
+
 describe("a text whose end is missing", () => {
   const masker = knowing("secret/välue-1");
   it.each([

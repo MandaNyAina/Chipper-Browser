@@ -10,6 +10,10 @@ import { decoded, KEY } from "./trace";
 
 /** A shorter value is too common a text to be hidden everywhere. */
 const MIN_CHARS = 8;
+/** Shorter still, it is not hidden at all: `fr` or `1` would hide a part of every answer. */
+const MIN_SHORT_CHARS = 4;
+/** Next to one of these, a short value is a part of something else. */
+const TOKEN_CHAR = /[\p{L}\p{N}_-]/u;
 const MIN_RANDOM_CHARS = 24;
 /** What is compared at each place of a text. Past it, a value is followed only where it began. */
 const HEAD_CHARS = 256;
@@ -289,6 +293,8 @@ export class Masker {
   private readonly needles = new Map<string, Bucket>();
   /** What is shown for each secret, until another one is learned. */
   private readonly labels = new Map<Secret, string>();
+  /** Values too short to be hidden everywhere: only where they stand alone. */
+  private readonly short = new Map<string, Secret>();
 
   /** `ref`: how a request can name this value. The first one given is kept. */
   learn(value: string, ref: RequestRef | null): void {
@@ -320,6 +326,25 @@ export class Masker {
     const token = /^(?:basic|bearer|token)\s+(\S+)$/iu.exec(plain)?.[1];
     if (token !== undefined) {
       this.learn(token, null);
+    }
+  }
+
+  /**
+   * Learns a value that `learn` leaves out as too short, but known to be a secret. It is hidden where
+   * it is a whole field or word, not within another one. One of 3 characters or less is not learned.
+   */
+  learnShort(value: string, ref: RequestRef | null): void {
+    const plain = value.trim();
+    if (plain.length < MIN_SHORT_CHARS || plain.length >= MIN_CHARS) {
+      return;
+    }
+    this.labels.clear();
+    const secret = this.short.get(plain) ?? { ref };
+    secret.ref ??= ref;
+    for (const form of [plain, decoded(plain)].flatMap((one) => [one, one.replaceAll(" ", "+")])) {
+      if (form.length >= MIN_SHORT_CHARS) {
+        this.short.set(form, secret);
+      }
     }
   }
 
@@ -364,7 +389,7 @@ export class Masker {
     const budget: Budget = { left: MIN_WORK + WORK_PER_CHAR * text.length };
     let view: View | null = { text, starts: null, ends: null };
     for (let level = 0; view !== null && level <= MAX_ESCAPES; level++) {
-      if (!this.knownSpans(view.text, budget).next().done || budget.left < 0) {
+      if (!this.knownSpans(view.text, budget).next().done || !this.shortSpans(view.text).next().done || budget.left < 0) {
         return true;
       }
       view = unescaped(view);
@@ -400,12 +425,12 @@ export class Masker {
       const { starts, ends }: View = view;
       // The end of an escape is no part of the text after it: `%2F<id>` is an id. The next view reads both.
       const plain = level < MAX_ESCAPES ? view.text.replace(ESCAPE, (escape) => " ".repeat(escape.length)) : view.text;
-      for (const search of [this.knownSpans(view.text, budget), keySpans(view.text), randomSpans(plain)]) {
+      for (const search of [this.knownSpans(view.text, budget), this.shortSpans(view.text), keySpans(view.text), randomSpans(plain)]) {
         for (const { start, end, secret } of search) {
           found.push({ start: starts?.[start] ?? start, end: ends?.[end - 1] ?? end, secret });
         }
       }
-      const begun = others === null ? null : this.begunAt(view.text, others, budget);
+      const begun = others === null ? null : this.begunAt(view.text, [...others, ...this.short.keys()], budget);
       if (begun !== null) {
         found.push({ start: starts?.[begun] ?? begun, end: text.length, secret: null });
       }
@@ -459,6 +484,19 @@ export class Masker {
       }
     }
     return null;
+  }
+
+  /** Where a short value stands alone. */
+  private *shortSpans(text: string): Generator<Span> {
+    const joins = (at: number): boolean => TOKEN_CHAR.test(text[at - 1] ?? "") && TOKEN_CHAR.test(text[at] ?? "");
+    for (const [value, secret] of this.short) {
+      for (let start = text.indexOf(value); start !== -1; start = text.indexOf(value, start + 1)) {
+        const end = start + value.length;
+        if (!joins(start) && !joins(end)) {
+          yield { start, end, secret };
+        }
+      }
+    }
   }
 
   /** Ends early once the budget is spent. */
@@ -528,6 +566,6 @@ export class Masker {
   /** Whether a name, which the page chose, holds a secret itself or could be read as something else. */
   private isUnsafeName(name: string): boolean {
     const budget: Budget = { left: MIN_WORK };
-    return name.length > MAX_NAME_CHARS || /[[\]\p{C}]/u.test(name) || !this.knownSpans(name, budget).next().done || budget.left < 0 || !keySpans(name).next().done;
+    return name.length > MAX_NAME_CHARS || /[[\]\p{C}]/u.test(name) || !this.knownSpans(name, budget).next().done || !this.shortSpans(name).next().done || budget.left < 0 || !keySpans(name).next().done;
   }
 }
