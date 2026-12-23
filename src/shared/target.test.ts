@@ -178,6 +178,55 @@ describe("targetOf and matches", () => {
     expect(matches(page([el("listitem", "", [text("Ann"), el("link", "Settings", [text("Settings")])])]), target)).toEqual([]);
   });
 
+  const link = (name: string): Tree => el("link", name, [text(name)]);
+  const item = (...children: readonly Tree[]): Tree => el("listitem", "", children);
+
+  it("other links, pictures and list numbers alone never name a row", () => {
+    for (const [inside, name] of [
+      [[link("Edit"), link("Delete")], "Delete"],
+      [[el("image", "File"), remove], "Delete"],
+      [[el("image", "File 7"), link("Delete")], "Delete"],
+      [[el("link", "Edit"), link("Delete")], "Delete"],
+      [[el("button", "Edit", [text("Edit")]), link("Delete")], "Delete"],
+      [[el("ListMarker", "1. ", [text("1. ")]), remove], "Delete"],
+    ] as const) {
+      const nodes = page([item(...inside)]);
+      expect(targetOf(nodes, named(nodes, name))).toBeNull();
+      const around = page([row([text("Order 2"), item(...inside)], "Open")]);
+      expect(described(around, named(around, name)).row).toContain("Order 2");
+    }
+    // Beside a text they stay: "Paid" alone would fit the next paid order.
+    const nodes = page([row([link("Ann"), text("Paid")])]);
+    expect(described(nodes, named(nodes, "Delete")).row).toBe("Ann Paid");
+  });
+
+  it("a link with a number or an address names its row", () => {
+    for (const name of ["#1001", "ann@shop.example"]) {
+      for (const nodes of [page([item(link(name), remove)]), page([item(link(name), link("Delete"))]), page([row([link(name)])])]) {
+        const target = described(nodes, named(nodes, "Delete"));
+        expect(target.row).toBe(name);
+        expect(matches(nodes, target)).toEqual([named(nodes, "Delete")]);
+      }
+    }
+  });
+
+  it("a menu can be recorded, but not a lone link that a row around it may explain", () => {
+    const marker = el("ListMarker", "• ", [text("• ")]);
+    const menu = page([el("list", "", [item(marker, link("Home")), item(link("Products"), el("list", "", [item(link("Shoes"))]))])]);
+    for (const name of ["Home", "Products"]) {
+      const target = described(menu, named(menu, name));
+      expect(target.row).toBe(name);
+      expect(matches(menu, target)).toEqual([named(menu, name)]);
+    }
+    for (const nodes of [
+      page([item(link("Ann"), el("list", "", [item(link("Delete"))]))]),
+      page([row([link("Ann"), item(link("Delete"))], "Open")]),
+      page([el("row", "", [el("cell", "", [link("Delete")])])]),
+    ]) {
+      expect(targetOf(nodes, named(nodes, "Delete"))).toBeNull();
+    }
+  });
+
   it("a target without a row is not in one", () => {
     const bare = page([el("button", "Delete")]);
     const target = described(bare, named(bare, "Delete"));

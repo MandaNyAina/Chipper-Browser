@@ -30,6 +30,8 @@ const CONTROLS: ReadonlySet<string> = new Set([
   "DisclosureTriangle", "DisclosureTriangleGrouped",
 ]);
 
+const WORDS = /[\p{L}\p{N}]/u;
+
 /** A named zone and those around it. Shared between nodes, so a deep tree costs nothing more. */
 interface Zone {
   readonly node: AxNode;
@@ -50,8 +52,14 @@ interface Place {
 interface RowTexts {
   /** Everything but controls, fields and the element looked for. */
   readonly text: string;
-  /** Has words that are in no link or picture: those may only say what they do. */
-  readonly isPlain: boolean;
+  /**
+   * Has words that may name the row. Those of pictures and links may only say what they show or do
+   * ("File", "Edit"), but for a link with a number or an address in it. They stay in `text`: next
+   * to "Paid", the name in a link is what tells two rows apart.
+   */
+  readonly isTelling: boolean;
+  /** Nothing is beside the element, but for the rows inside this one. */
+  readonly isAlone: boolean;
   /** The outermost cells. */
   readonly cells: readonly { readonly node: AxNode; readonly text: string }[];
 }
@@ -94,7 +102,8 @@ function childrenOf(byId: ReadonlyMap<string, AxNode>, node: AxNode): AxNode[] {
 /** Whether nothing in a node is part of the text of a row. */
 function isLeftOut(node: AxNode): boolean {
   const role = roleOf(node);
-  return node.secret === true || FIELDS.has(role) || CONTROLS.has(role);
+  // The number of a list item is its place, and another item takes it.
+  return node.secret === true || FIELDS.has(role) || CONTROLS.has(role) || role === "ListMarker";
 }
 
 /** Walks the page in its order, once. A stack, not recursion: the page decides how deep it is. */
@@ -170,18 +179,25 @@ function readRow({ byId, sizes }: Layout, row: AxNode, element: AxNode): RowText
     readonly inLink: boolean;
     /** In the element itself: that its name is there says nothing of the row. */
     readonly isOwn: boolean;
+    readonly inInnerRow: boolean;
   }
-  const stack: Item[] = [{ node: row, cell: null, inLink: false, isOwn: false }];
-  let isPlain = false;
+  const stack: Item[] = [{ node: row, cell: null, inLink: false, isOwn: false, inInnerRow: false }];
+  let isTelling = false;
+  let isAlone = true;
   let size = 0;
   for (let item = stack.pop(); item !== undefined; item = stack.pop()) {
     const { node } = item;
     const role = roleOf(node);
+    const isOwn = item.isOwn || node === element;
+    const inInnerRow = item.inInnerRow || (node !== row && ROWS.has(role));
+    const isBeside = !isOwn && !inInnerRow && node.ignored !== true && role !== "ListMarker";
+    if (isBeside && (isLeftOut(node) || role === "link" || (TEXTS.has(role) && WORDS.test(labelOf(node))))) {
+      isAlone = false;
+    }
     if (seen.has(node) || isLeftOut(node)) {
       continue;
     }
     seen.add(node);
-    const isOwn = item.isOwn || node === element;
     if (TEXTS.has(role)) {
       if (node.ignored !== true) {
         if (node.redacted === true) {
@@ -192,7 +208,7 @@ function readRow({ byId, sizes }: Layout, row: AxNode, element: AxNode): RowText
         item.cell?.push(text);
         if (!isOwn) {
           whole.push(text);
-          isPlain ||= role === "StaticText" && !item.inLink && /[\p{L}\p{N}]/u.test(text);
+          isTelling ||= role === "StaticText" && (item.inLink ? /[\p{Nd}@]/u : WORDS).test(text);
         }
       }
     } else {
@@ -204,14 +220,14 @@ function readRow({ byId, sizes }: Layout, row: AxNode, element: AxNode): RowText
       const inLink = item.inLink || role === "link";
       // One by one: a row may have more children than a call can have arguments.
       for (const child of childrenOf(byId, node).reverse()) {
-        stack.push({ node: child, cell, inLink, isOwn });
+        stack.push({ node: child, cell, inLink, isOwn, inInnerRow });
       }
     }
     if (size > MAX_PART_CHARS || seen.size > MAX_ROW_NODES) {
       return null;
     }
   }
-  return { text: shownText(whole.join(" ")), isPlain, cells: cells.map(({ node, parts }) => ({ node, text: shownText(parts.join(" ")) })) };
+  return { text: shownText(whole.join(" ")), isTelling, isAlone, cells: cells.map(({ node, parts }) => ({ node, text: shownText(parts.join(" ")) })) };
 }
 
 /** The rows around a node, innermost first. */
@@ -225,12 +241,13 @@ function* rowsAround({ places }: Layout, node: AxNode): Generator<AxNode> {
 
 /**
  * The texts that name the row of a node: of each row around it that says something of its own,
- * innermost first. When there are only links, that of the outermost; when there is only this link,
- * its own name, as in a menu. Empty: nothing tells this row from another. `null`: it cannot be read.
+ * innermost first. A link alone in its list item, as in a menu, is named by itself, unless a row
+ * around it says anything. Empty: nothing tells this row from another. `null`: it cannot be read.
  */
 function rowNames(layout: Layout, node: AxNode): string[] | null {
   const names: string[] = [];
-  let links = "";
+  let isMenuItem = roleOf(node) === "link";
+  let isNearest = true;
   for (const row of rowsAround(layout, node)) {
     const texts = readRow(layout, row, node);
     if (texts === null) {
@@ -239,19 +256,13 @@ function rowNames(layout: Layout, node: AxNode): string[] | null {
       }
       break;
     }
-    if (texts.isPlain) {
+    if (texts.isTelling) {
       names.push(texts.text);
-    } else if (/[\p{L}\p{N}]/u.test(texts.text)) {
-      links = texts.text;
     }
+    isMenuItem &&= isNearest ? roleOf(row) === "listitem" && texts.isAlone : !WORDS.test(texts.text);
+    isNearest = false;
   }
-  if (names.length > 0) {
-    return names;
-  }
-  if (links !== "") {
-    return [links];
-  }
-  return roleOf(node) === "link" ? [labelOf(node)] : [];
+  return names.length === 0 && isMenuItem ? [labelOf(node)] : names;
 }
 
 /** The names of the columns of a row: only headers that are sure to be above the right cell. */
