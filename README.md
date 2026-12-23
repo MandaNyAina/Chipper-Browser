@@ -5,8 +5,8 @@
 <h1 align="center">Chipper Browser</h1>
 
 <p align="center">
-  Un navigateur macOS minimal et durci.<br>
-  Il fait peu de choses, mais les fait sans compromis.
+  Le navigateur qui apprend vos tâches.<br>
+  Demandez une fois à l'IA, relancez ensuite sans elle.
 </p>
 
 <p align="center">
@@ -20,17 +20,31 @@
   <img src="docs/images/home.png" alt="Page d'accueil de Chipper Browser : une seule zone de texte, Search ou Ask" width="860">
 </p>
 
-## Pourquoi Chipper ?
+## Le point fort : faire une fois, relancer sans IA
 
-La plupart des navigateurs veulent être tout à la fois : synchronisation, comptes, boutiques d'extensions, mesures d'usage.
-Chipper prend le chemin inverse. C'est un navigateur **qui bloque ce que vous lui dites de bloquer**, qui **refuse par défaut** tout ce qui touche à votre machine, et qui **ne parle à personne** en dehors des sites que vous visitez.
+Un assistant qui pilote un navigateur refait tout le raisonnement à chaque demande, et vous le payez à chaque fois. Chipper garde ce qui a marché.
+
+1. **Demandez** en langage courant : « ouvre mes commandes et lis le total ». L'agent le fait dans son onglet, sous vos yeux, avec vos sessions connectées.
+2. **Enregistrez** la tâche réussie comme **action** ou comme **test**. Vous relisez les étapes, en retirez, et transformez une valeur en paramètre.
+3. **Relancez** depuis `chipper://library`, **sans IA, sans fournisseur et sans dépenser un token**. Les mêmes étapes, les mêmes validations.
+
+Plus vous enregistrez de tâches répétitives, moins vous avez à payer le modèle pour les refaire.
+
+- 🧪 **Des tests de bout en bout sans écrire de code** : le test se crée en le demandant, puis répond réussi ou échoué, avec l'étape fautive.
+- 🧩 **Des briques réutilisables** : l'agent peut lancer vos actions enregistrées au lieu de recommencer. Un fichier se copie dans un autre profil de Chipper.
+- 🔑 **Votre modèle, vos clés** : Anthropic, OpenAI, Amazon Bedrock, OpenRouter, ou Ollama sur votre Mac.
+- ✋ **Vous gardez la main** : envoyer, acheter ou supprimer demande votre accord. C'est le navigateur qui l'impose, pas le modèle. « Always » retient un choix, révocable.
+- 📋 **Des compétences livrées** : navigation, rapports, tests de bout en bout.
+
+## Et un navigateur qui se protège
 
 - 🛡️ **Votre propre liste de blocage**, éditable depuis le navigateur, prioritaire sur tout le reste.
 - 🚫 **Bloqueur de publicités et de traqueurs** actif dès le premier chargement, popups comprises.
 - 🔒 **Refus par défaut** : caméra, micro, capture d'écran, géolocalisation, notifications, téléchargements… tout est refusé sans poser de question.
-- 🎬 **Lecture vidéo complète** : H.264, AAC et HLS fonctionnent (c'est la raison d'être de la version Electron, voir plus bas).
-- 🤖 **Un agent, si vous le voulez** : il travaille dans un onglet avec le modèle de votre choix, et demande avant d'envoyer, d'acheter ou de supprimer. Sans fournisseur configuré, il n'existe pas.
-- 🙈 **Ni compte, ni synchronisation, ni télémétrie, ni gestionnaire de mots de passe.**
+- 🎬 **Lecture vidéo complète** : H.264, AAC et HLS fonctionnent.
+- 🙈 **Ni compte, ni synchronisation, ni télémétrie, ni gestionnaire de mots de passe.** Sans fournisseur configuré, l'agent n'existe pas.
+
+**À venir, pas encore disponible** : agir par les requêtes des sites (XHR), réparer automatiquement une action cassée, piloter Chipper depuis un autre assistant (MCP), et lancer la bibliothèque depuis une API ou un pipeline.
 
 ## Ce que ça donne
 

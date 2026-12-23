@@ -88,9 +88,13 @@ Les trois premiers points ont été validés par l'utilisateur le 2026-12-23.
    montrés ; toute valeur égale à un cookie, une entrée de stockage ou un en-tête d'authentification vu est
    masquée, y compris encodée ; les longues chaînes d'aspect aléatoire sont masquées. Le reste est un risque
    écrit dans le README.
-3. **Destination d'une référence.** Une référence ne part que là où la page elle-même a été vue
-   envoyer cette valeur (même origine, même en-tête ou champ), y compris vers une autre origine dans ce cas,
-   jamais dans une adresse. La carte la nomme, et sa valeur est masquée dans les réponses.
+3. **Destination d'une référence** (élargi le 2026-12-23 : l'utilisateur veut que cela marche sur tous les
+   sites). Deux cas. Une valeur que la page a été vue envoyer part au même endroit (même origine, même
+   en-tête ou champ). Une valeur **jamais vue envoyée** peut partir vers **son propre site** (même domaine
+   enregistrable, sous-domaines compris), dans un en-tête ou un champ, **après validation** : la carte dit
+   que la page n'a pas été vue l'envoyer là et nomme la destination. Dans les deux cas, jamais dans une
+   adresse, jamais vers un autre site, et la valeur est masquée dans les réponses. Risque accepté : un
+   modèle trompé peut placer un jeton au mauvais endroit du même site si l'on valide sans lire.
 
 Mes choix pour le reste :
 - **Références** structurées (`{"ref":"meta","name":"csrf-token"}`) et non `{{…}}`, déjà pris par
