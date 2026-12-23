@@ -116,6 +116,12 @@ Mes choix pour le reste :
   inattendu donnent « échoué ».
 - **Ordre** : un essai technique sur le site local, puis la lecture, puis l'écriture.
 
+Décisions du 2026-12-23 (elles priment) :
+- **Lectures** : un `GET` ou `HEAD` dont l'adresse évoque un achat n'est pas traité comme un achat.
+- **« Always » sur les écritures** : une fois accordé, `POST`, `PUT`, `PATCH` et `DELETE` partent sans
+  nouvelle demande, pour la même requête (champs variables déclarés mis à part). Après un résultat
+  incertain ou un refus du site, elle redemande.
+
 ## Skills
 - `skills/browser` : agir dans la page (existant).
 - `skills/requests` (nouveau) : observer, comprendre, rejouer une requête ; références ; quand préférer
