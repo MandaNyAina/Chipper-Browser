@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Test shop</title>
+<h1>Test shop</h1>
+<label>Size <input name="size"></label>
+<button type="button">Add to cart</button>
+<p id="cart"></p>
+<script>
+  document.querySelector("button").addEventListener("click", () => {
+    // Later than the click, as on a real site.
+    setTimeout(() => { document.getElementById("cart").textContent = "Added to your cart"; }, 300);
+  });
+</script>
+</html>

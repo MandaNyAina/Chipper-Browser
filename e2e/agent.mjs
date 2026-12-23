@@ -4,7 +4,7 @@
 //
 // The scripted model is the worst one possible: it does what the page tells it to.
 
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,10 +14,14 @@ import { App, openSettings, sleep, until } from "./app.mjs";
 const here = import.meta.dirname;
 const work = mkdtempSync(join(tmpdir(), "chipper-e2e-agent-"));
 const profile = join(work, "profile");
+/** Another machine, as far as the app can tell: no provider, no approval. */
+const otherProfile = join(work, "other-profile");
 const script = join(work, "script.json");
 
 /** Every request the pages' server got: `POST localhost /sent Hello`. */
 const requests = [];
+/** The site changed since the test was recorded. */
+let isButtonRenamed = false;
 const server = createServer((request, response) => {
   let body = "";
   request.on("data", (chunk) => (body += chunk));
@@ -25,8 +29,9 @@ const server = createServer((request, response) => {
     const host = request.headers.host.split(":")[0];
     requests.push(`${request.method} ${host} ${request.url} ${body}`.trim());
     response.setHeader("content-type", "text/html;charset=utf-8");
-    const name = /^\/(\w+\.html)(\?|$)/u.exec(request.url)?.[1];
-    response.end(name !== undefined && readdirSync(join(here, "www")).includes(name) ? readFileSync(join(here, "www", name)) : "<title>Done</title>Done");
+    const name = /^\/([\w-]+\.html)(\?|$)/u.exec(request.url)?.[1];
+    const page = name !== undefined && readdirSync(join(here, "www")).includes(name) ? readFileSync(join(here, "www", name), "utf8") : "<title>Done</title>Done";
+    response.end(isButtonRenamed ? page.replace("Add to cart</button>", "Put in basket</button>") : page);
   });
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -44,9 +49,9 @@ function assert(what, passed, detail = "") {
 }
 
 /** The script the next task follows. */
-function use(name) {
+function use(name, entry = "") {
   const text = readFileSync(join(here, "scripts", `${name}.json`), "utf8");
-  writeFileSync(script, text.replaceAll("{SITE}", SITE).replaceAll("{OTHER}", OTHER));
+  writeFileSync(script, text.replaceAll("{SITE}", SITE).replaceAll("{OTHER}", OTHER).replaceAll("{ENTRY}", entry));
 }
 
 /** The conversation saved last, as it is on disk. */
@@ -88,7 +93,8 @@ async function approveAll() {
   }, 40_000);
 }
 
-const answer = async (choice) => (await panel()).click(`#cards .actions .btn${choice === "Yes" ? "" : "-quiet"}`);
+const BUTTONS = { Yes: ".btn", No: ".btn-quiet", Always: ".btn-quiet:nth-child(2)" };
+const answer = async (choice) => (await panel()).click(`#cards .actions ${BUTTONS[choice]}`);
 
 async function finished() {
   const page = await panel();
@@ -96,6 +102,52 @@ async function finished() {
   assert("a card is left", !(await page.isReady("#cards .card")));
   return page.text("#error:not([hidden])");
 }
+
+const entriesIn = (dir) => (existsSync(join(dir, "library")) ? readdirSync(join(dir, "library")) : []).filter((name) => name.endsWith(".json"));
+
+/** Saves the task that just ended, as it was recorded. Gives the id of the entry. */
+async function saveAs(kind, name) {
+  const before = entriesIn(profile);
+  const page = await panel();
+  await page.click(`#save-${kind}`);
+  await until("the steps", async () => (await page.text("#save-steps")) !== "");
+  await page.fill("#save-name", name);
+  await page.click("#save-submit");
+  await until("the entry to be saved", async () => (await page.text("#save-note")).includes(`as ${kind === "test" ? "a test" : "an action"}`));
+  const added = entriesIn(profile).filter((file) => !before.includes(file));
+  assert("not one entry", added.length === 1, added);
+  return added[0].slice(0, -".json".length);
+}
+
+/** Starts a saved entry from chipper://library, with its own values. `ended` gives what the page then says. */
+async function runFromLibrary(id) {
+  await (await panel()).click("#library-btn");
+  const page = await app.page("chipper://library/");
+  const item = `.item[data-id="${id}"]`;
+  await until("the entry in the library", () => page.isReady(`${item} .line .run`));
+  await page.click(`${item} .line .run`);
+  await until("the entry to start", async () => (await page.text("#status")).includes("is running"));
+  return {
+    ended: async () => {
+      await until("the end of the run", async () => !/^$|is running/u.test(await page.text("#status")), 40_000);
+      return page.text("#status");
+    },
+  };
+}
+
+/** A profile of its own, on the pages of this computer. */
+function startApp(dir, more = {}) {
+  return App.start(electron, [join(here, "..")], {
+    ...process.env,
+    CHIPPER_PROFILE_DIR: dir,
+    CHIPPER_DEBUG_PORT: "0",
+    CHIPPER_AGENT_ALLOW_LOOPBACK: "1",
+    ...more,
+  });
+}
+
+/** Of the entries saved by the scenarios, for those that come after. */
+const ids = {};
 
 /** The user's tab stays in front: the agent works in one that is covered. */
 async function agentTabIsBehind() {
@@ -132,6 +184,8 @@ const scenarios = {
     await until("the task to start", () => page.isReady("#stop"));
     const error = await finished();
     assert("the task failed", error === "", error);
+    // The answer is saved just after the end is shown.
+    await until("the answer to be saved", () => saved().messages.at(-1).role === "assistant", 5000);
     const { steps, messages } = saved();
     assert("a step failed", steps.length === 10 && steps.every(({ status }) => status === "done"), statuses());
     assert("the answer is missing", messages.at(-1).text === "The report is saved.", messages);
@@ -247,6 +301,60 @@ const scenarios = {
     await toolbar.click("#tabs .tab:first-child .tab-main");
   },
 
+  "a test recorded from Ask, then run twice without the model": async () => {
+    use("library-record");
+    await ask("Test that a product can be added to the cart");
+    await approveAll();
+    ids.test = await saveAs("test", "Add to the cart");
+    const file = readFileSync(join(profile, "library", `${ids.test}.json`), "utf8");
+    assert("not the steps of the task", JSON.parse(file).steps.map((step) => step.do).join() === "open,type,click,expect", file);
+    // Whatever asked the model anything now would fail.
+    writeFileSync(script, "no model");
+    const conversations = readdirSync(join(profile, "agent", "conversations")).length;
+    const first = await runFromLibrary(ids.test);
+    const text = await card();
+    assert("the card does not say what is asked", text.includes("Add to cart") && text.includes("localhost"), text);
+    await answer("Always");
+    assert("the first run did not pass", (await first.ended()) === "Add to the cart: Passed.");
+    // The user's "Always" holds for the next run: nobody answers.
+    const second = await (await runFromLibrary(ids.test)).ended();
+    assert("the second run did not pass", second === "Add to the cart: Passed.", second);
+    assert("a run made a conversation", readdirSync(join(profile, "agent", "conversations")).length === conversations);
+  },
+
+  "a renamed button: the test fails at that step": async () => {
+    isButtonRenamed = true;
+    try {
+      const result = await (await runFromLibrary(ids.test)).ended();
+      assert("it did not fail", result === "Add to the cart: Failed.", result);
+      const library = await app.page("chipper://library/");
+      await until("the step that failed, in the list", async () => (await library.text(`.item[data-id="${ids.test}"] .state`)) === "Failed at step 3", 5000);
+      const { status, step, reason } = JSON.parse(readFileSync(join(profile, "library", "runs", `${ids.test}.json`), "utf8"));
+      assert("not for that reason", status === "failed" && step === 3 && reason.includes("not found"), { status, step, reason });
+    } finally {
+      isButtonRenamed = false;
+    }
+  },
+
+  "the agent runs a saved test, and that task cannot be saved": async () => {
+    use("library-agent", ids.test);
+    await ask("Run my cart test");
+    const error = await finished();
+    assert("the task failed", error === "", error);
+    assert("not one call for the whole entry", statuses() === "list_actions done, run_action done", statuses());
+    assert("the entry is not named", saved().steps[1].summary.includes("Add to the cart: done"), saved().steps);
+    const page = await panel();
+    await until("why it cannot be saved", async () => (await page.text("#save-note")).includes("it ran a saved action or test"));
+    assert("it can be saved", !(await page.isReady("#save-test")));
+  },
+
+  "a form saved as an action": async () => {
+    use("form");
+    await ask("Send them a message again");
+    await approveAll();
+    ids.form = await saveAs("action", "Send a message");
+  },
+
   "an account: nothing leaves it unasked": async () => {
     await (await panel()).click("#settings-btn");
     const settings = await app.page("chipper://settings/");
@@ -265,18 +373,57 @@ const scenarios = {
     assert("the other site was reached", requested(" 127.0.0.1 ").length === 0, requests);
     assert("the refusal is not recorded", statuses().endsWith("open_url refused"), statuses());
   },
+
+  "an account read by an entry the agent runs: nothing leaves it either": async () => {
+    const id = "0a4f6f0e-3d0b-4c55-9d3e-5a1c7e2b9f10";
+    const steps = [{ do: "open", url: `${SITE}/account.html` }, { do: "read", target: null, as: "sales" }];
+    writeFileSync(join(profile, "library", `${id}.json`), JSON.stringify({ version: 1, name: "Sales", kind: "action", description: "", params: [], needsUser: false, steps }));
+    use("library-account", id);
+    await ask("Run Sales and look it up");
+    const text = await card();
+    assert("not asked for this reason", text.includes("This may take data out of an account") && text.includes("127.0.0.1"), text);
+    assert("the account is not marked", saved().taintedOrigins.join() === SITE, saved());
+    await answer("No");
+    await finished();
+    await sleep(1000);
+    assert("the other site was reached", requested(" 127.0.0.1 ").length === 0, requests);
+    assert("not what was expected", statuses() === "run_action done, open_url refused", statuses());
+  },
+
+  "the files in another profile, with no provider: they run, and ask again": async () => {
+    await app.stop();
+    mkdirSync(join(otherProfile, "library"), { recursive: true });
+    for (const id of [ids.test, ids.form]) {
+      copyFileSync(join(profile, "library", `${id}.json`), join(otherProfile, "library", `${id}.json`));
+    }
+    app = await startApp(otherProfile);
+    await (await app.page("chipper://ui/")).click("#agent");
+    assert("there is a provider", await until("the panel", async () => (await panel()).isReady("#setup-btn")));
+    await sleep(6000); // As at the start of the first one.
+
+    const test = await runFromLibrary(ids.test);
+    // "Always" was said on the other one: a file carries no approval.
+    assert("not asked again", (await card()).includes("Add to cart"));
+    await answer("Yes");
+    const result = await test.ended();
+    assert("the test did not pass", result === "Add to the cart: Passed.", result);
+
+    const before = requested("/sent").length;
+    const form = await runFromLibrary(ids.form);
+    const text = await card();
+    assert("the card does not say what is asked", text.includes("Send") && text.includes("localhost"), text);
+    assert("sent before the answer", requested("/sent").length === before, requests);
+    await answer("Yes");
+    const sent = await form.ended();
+    assert("the action was not done", sent === "Send a message: Done.", sent);
+    assert("not sent once, as typed", requested("/sent").slice(before).join() === "POST localhost /sent message=Hello+from+the+agent", requests);
+  },
 };
 
 let passed = 0;
 try {
   writeFileSync(script, "{}");
-  app = await App.start(electron, [join(here, "..")], {
-    ...process.env,
-    CHIPPER_PROFILE_DIR: profile,
-    CHIPPER_DEBUG_PORT: "0",
-    CHIPPER_FAKE_MODEL: script,
-    CHIPPER_AGENT_ALLOW_LOOPBACK: "1",
-  });
+  app = await startApp(profile, { CHIPPER_FAKE_MODEL: script });
   await setUp();
   // Until the ad lists are there, or given up on, every web request is refused.
   await sleep(6000);

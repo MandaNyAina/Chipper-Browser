@@ -1,0 +1,7 @@
+{
+  "toolCalls": [
+    [{ "id": "1", "name": "list_actions", "args": {} }],
+    [{ "id": "2", "name": "run_action", "args": { "id": "{ENTRY}", "values": {} } }]
+  ],
+  "text": "The test passed."
+}

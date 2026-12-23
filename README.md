@@ -47,6 +47,7 @@ Chipper prend le chemin inverse. C'est un navigateur **qui bloque ce que vous lu
 | **Popups** | Aucune fenêtre native ne s'ouvre jamais. Une popup autorisée devient un onglet **en arrière-plan**, à condition qu'elle vienne d'un vrai geste de l'utilisateur, qu'elle soit en http(s), qu'elle ne soit ni dans votre liste ni une publicité, et dans la limite d'une popup par action réelle. |
 | **Accueil** (`chipper://home`) | Une seule zone de texte et un sélecteur **Search \| Ask** : chercher sur le web (DuckDuckGo) ou poser la question. **Ask** lance l'agent si un fournisseur est configuré, sinon ouvre claude.ai. Le texte n'est envoyé que lorsque vous validez. |
 | **Agent** (`chipper://settings`, `⌘⇧A`) | Une demande en langage courant, exécutée étape par étape dans un onglet à part, avec rapports en Markdown. Voir [plus bas](#lagent). |
+| **Actions et tests** (`chipper://library`) | Une tâche réussie de l'agent s'enregistre dans un fichier et se relance sans IA. Voir [plus bas](#actions-et-tests-enregistrés). |
 | **Onglets, favoris, historique** | Étoile des favoris, page d'historique (`chipper://history`) effaçable, favicons. Tout reste en local. |
 | **Plein écran correct** | Le plein écran d'une vidéo ne vous fait pas sortir de votre propre plein écran macOS, et inversement. |
 
@@ -92,6 +93,19 @@ L'historique, les favoris et la liste de blocage ne quittent **jamais** la machi
 
 Les conversations, les notes et les rapports restent dans `agent/`, dans le dossier de l'application, en clair mais lisibles par votre seul compte macOS. Les conversations se suppriment depuis le panneau.
 
+### Actions et tests enregistrés
+
+Quand l'agent a terminé une tâche, **Save as action** ou **Save as test**, sous sa réponse, la garde dans la bibliothèque (`chipper://library`). Elle se relance ensuite **sans IA et sans fournisseur** : le navigateur refait les mêmes étapes dans un onglet à part.
+
+- Une **action** refait la tâche et rend les textes qu'elle a lus. Un **test** répond réussi ou échoué, avec le numéro de l'étape qui a échoué.
+- **Avant d'enregistrer**, vous voyez chaque étape, vous pouvez en retirer et transformer une valeur en paramètre, à changer au lancement. Le nettoyage par l'IA est facultatif.
+- **Les mêmes questions.** Une relance demande votre accord comme l'agent. Un fichier ne contient aucune autorisation : vos « Always » restent sur votre machine.
+- **Au moindre doute, elle échoue.** Chaque élément doit être retrouvé, seul de son espèce, en 15 secondes au plus. Si un bouton a changé de nom, l'étape échoue et rien n'est cliqué à sa place.
+- **L'agent peut s'en servir** : demandez-lui de lancer une entrée par son nom. Ce qu'elle lit part alors chez votre fournisseur, comme toute page lue par l'agent, et la protection de « Mes comptes » s'applique.
+- **Copier une entrée** : le fichier `library/<identifiant>.json`, dans le dossier de l'application, marche dans un autre profil de Chipper.
+
+Pour créer un test, décrivez à l'agent ce qu'il doit vérifier sur le site.
+
 ### Limites à connaître
 
 La décision de demander est prise par le navigateur, pas par le modèle : une page piégée peut tromper le modèle, pas supprimer la question. Mais cette protection a des trous, et il vaut mieux les connaître :
@@ -108,6 +122,7 @@ La décision de demander est prise par le navigateur, pas par le modèle : une p
 - **Ne tapez jamais de mot de passe dans une réponse à l'agent** : elle est envoyée au fournisseur. Connectez-vous dans son onglet.
 - **Pages non prises en charge.** Les boîtes de dialogue d'une page (« Êtes-vous sûr ? ») sont fermées d'office dans l'onglet de l'agent, donc une action qui en dépend échoue. C'est encore vrai si vous gardez cet onglet pour vous : rouvrez la page dans un nouvel onglet. Ni téléchargement ni envoi de fichier.
 - **Une tâche à la fois**, 50 actions au plus par tâche. L'onglet de l'agent se ferme quand vous passez à une autre conversation, sauf si vous l'avez utilisé ou s'il est affiché.
+- **Actions et tests** : une tâche ne s'enregistre pas si vous avez agi dans l'onglet de l'agent sans qu'il le demande, si le résultat d'une action est incertain, si un élément ne peut pas être désigné à coup sûr, ou si elle a elle-même lancé une entrée. Il n'y a pas de réparation automatique : si le site change, refaites la tâche. Relisez les étapes avant d'enregistrer ou de partager un fichier : un nom ou une adresse visible sur la page peut s'y trouver. Les cartes et clés reconnues comme telles sont refusées.
 - **Ollama** : pas de captures d'écran, et un petit modèle peut échouer là où un grand réussit.
 
 ## Sécurité
@@ -147,7 +162,7 @@ npm run e2e:agent    # l'agent de bout en bout : vraie application, pages locale
 npm run e2e:packaged # l'agent dans l'application empaquetée (après npm run package)
 ```
 
-Les données de l'application vivent dans `~/Library/Application Support/Chipper/` : `blocklist.txt`, `bookmarks.json`, `history.json`, `agent/` (réglages, clé chiffrée, autorisations, conversations, notes et rapports de l'agent), le cache des listes de pub et le profil Chromium. Supprimer ce dossier remet le navigateur à zéro.
+Les données de l'application vivent dans `~/Library/Application Support/Chipper/` : `blocklist.txt`, `bookmarks.json`, `history.json`, `agent/` (réglages, clé chiffrée, autorisations, conversations, notes et rapports de l'agent), `library/` (actions et tests, et leur dernier résultat dans `library/runs/`), le cache des listes de pub et le profil Chromium. Supprimer ce dossier remet le navigateur à zéro.
 
 ## Architecture
 
@@ -159,8 +174,9 @@ Les données de l'application vivent dans `~/Library/Application Support/Chipper
 │                 filtre de requêtes (liste perso, puis moteur de pub), magasins
 ├─ src/agent/     processus de l'agent : modèle et outils, sans accès aux onglets
 ├─ src/preload/   donne `window.cefQuery` aux pages chipper:// uniquement
-├─ skills/        consignes fournies à l'agent : navigateur, rapport
-└─ ui/            barre d'outils et pages internes (accueil, blocage, historique, agent, réglages)
+├─ skills/        consignes fournies à l'agent : navigateur, rapport, test d'un site
+└─ ui/            barre d'outils et pages internes (accueil, blocage, historique, agent,
+                  bibliothèque, réglages)
 ```
 
 La règle du dépôt : **toute décision se prend dans `src/shared/`**, en fonctions pures avec des tests, et le processus principal ne fait que la brancher sur Electron. Le détail des choix, des mesures et de ce qui n'est pas fait est dans [`docs/development.md`](docs/development.md).
@@ -172,7 +188,7 @@ Chipper a d'abord été écrit en Rust sur CEF, dont les binaires ne lisent pas 
 Chipper est un projet personnel, utilisable au quotidien mais jeune. Ce qui n'est pas fait ou pas parfait :
 
 - **Pas encore porté** depuis l'ancienne version Rust : la liste de suggestions de la barre d'adresse, la règle « tab-under » (redirection d'onglet par une pub) et le filtrage cosmétique. Le blocage est réseau seulement.
-- **Agent** : testé avec un modèle scripté et des pages locales, pas encore avec un vrai fournisseur.
+- **Agent, actions et tests** : essayés avec un modèle scripté et des pages locales, pas encore avec un vrai fournisseur ni sur de vrais sites.
 - **Téléchargements refusés** en bloc : il n'y a pas encore de confirmation.
 - **Lecteurs vidéo** : Vidzy, Uqload, Filmoon et Dood sont testés et lisent ; **Voe ne démarre pas** (cause pas encore trouvée) et Dood peut demander une vérification Cloudflare.
 - **Distribution** : signature ad hoc, pas de notarisation, chiffrement des cookies désactivé (il déclencherait une demande de trousseau à chaque build).
