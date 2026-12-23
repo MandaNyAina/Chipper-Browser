@@ -256,3 +256,111 @@ it("does not run when the accounts to protect cannot be read", async () => {
   await expect(agent.run(await add(OPEN), {})).rejects.toThrow("could not be read");
   expect(done).toEqual([]);
 });
+
+const provider = () => settings.saveProvider({ provider: "anthropic", model: "", region: null, baseUrl: null }, { apiKey: "sk-secret" });
+
+it("says that a replay runs, which step, and how it ended", async () => {
+  const id = await add(OPEN, READ, SEND);
+  expect(agent.state().replay).toBeNull();
+  const result = agent.run(id, {});
+  // From the start: whatever is asked must never show over a conversation without a word.
+  expect(agent.state().replay).toMatchObject({ entry: null, step: null, result: null });
+  await until(() => agent.state().approval !== null);
+  const during = agent.state().replay;
+  expect(during).toMatchObject({ entry: { name: "Sales", kind: "action" }, step: 3, result: null });
+  expect(during?.entry?.steps.map(({ label }) => label)).toEqual(["Open", "Read the page as “page”", "Click"]);
+  await agent.answer(agent.state().approval?.id ?? "", "no", null);
+  await result;
+  expect(agent.state().replay).toMatchObject({ runId: during?.runId, step: 3, result: { status: "refused", step: 3, reads: [{ name: "page", text: "Sales: 12" }] } });
+});
+
+it("an entry that cannot be read leaves no replay, only why", async () => {
+  await expect(agent.run("00000000-0000-4000-8000-000000000001", {})).rejects.toThrow("no longer exists");
+  expect(agent.state()).toMatchObject({ replay: null, running: false, error: expect.stringContaining("no longer exists") as string });
+});
+
+it("a stopped replay still says how it ended, and never over the next one", async () => {
+  holdsClick = true;
+  const id = await add(OPEN, SEND);
+  const first = agent.run(id, {});
+  await until(() => agent.state().approval !== null);
+  await agent.answer(agent.state().approval?.id ?? "", "once", null);
+  await until(() => land !== null);
+  agent.stop();
+  expect(agent.state()).toMatchObject({ running: false, error: null, replay: { result: null } });
+  const second = agent.run(await add(OPEN), {});
+  const { runId } = agent.state().replay ?? {};
+  land?.();
+  await first;
+  await second;
+  expect(agent.state().replay).toMatchObject({ runId, result: { status: "passed" } });
+});
+
+it("a task takes the place of the replay shown", async () => {
+  await provider();
+  await agent.run(await add(OPEN), {});
+  expect(agent.state().replay).not.toBeNull();
+  await agent.ask("Do it", null);
+  expect(agent.state().replay).toBeNull();
+});
+
+it("an analysis sends what was read as data, in a conversation that knows the accounts", async () => {
+  await provider();
+  await settings.setAccounts(["shop.example"]);
+  await agent.run(await add(OPEN, READ), {});
+  await agent.analyze(agent.state().replay?.runId ?? "");
+  const start = sent.find((message) => message.type === "start");
+  expect(start).toMatchObject({ history: [] });
+  expect(start?.type === "start" ? start.prompt : "").toContain("Sales: 12");
+  const { conversation, replay } = agent.state();
+  expect(replay).toBeNull();
+  expect(conversation).toMatchObject({ title: "Analyze: Sales", taintedOrigins: [SHOP], visitedOrigins: [SHOP] });
+  // Before anything was sent, on the disk too.
+  expect(await files.get(conversation?.id ?? "")).toMatchObject({ taintedOrigins: [SHOP] });
+  const call = (callId: string, name: ToolName, args: Record<string, unknown>): void => {
+    tell({ type: "tool-call", runId: start?.type === "start" ? start.runId : "", callId, name, args });
+  };
+  call("1", "open_url", { url: "https://other.example/" });
+  await until(() => agent.state().approval !== null);
+  expect(agent.state().approval).toMatchObject({ reason: "leaves-account", site: "https://other.example" });
+});
+
+it("a site listed as an account after the replay is one for the analysis", async () => {
+  await provider();
+  await agent.run(await add(OPEN, READ), {});
+  await settings.setAccounts(["shop.example"]);
+  await agent.analyze(agent.state().replay?.runId ?? "");
+  expect(agent.state().conversation?.taintedOrigins).toEqual([SHOP]);
+});
+
+it("only the run shown, once it ended with something read, can be analyzed, and only with a provider", async () => {
+  const id = await add(OPEN, READ);
+  await agent.run(id, {});
+  const runId = agent.state().replay?.runId ?? "";
+  await expect(agent.analyze(runId)).rejects.toThrow("no provider");
+  // Refused, so what was read is still there.
+  expect(agent.state().replay?.runId).toBe(runId);
+  await provider();
+  await expect(agent.analyze("other")).rejects.toThrow("no longer");
+  await agent.run(await add(OPEN), {});
+  await expect(agent.analyze(runId)).rejects.toThrow("no longer");
+  await expect(agent.analyze(agent.state().replay?.runId ?? "")).rejects.toThrow("Nothing was read");
+  const running = agent.run(await add(OPEN, READ, SEND), {});
+  await until(() => agent.state().approval !== null);
+  await expect(agent.analyze(agent.state().replay?.runId ?? "")).rejects.toThrow("already running");
+  agent.stop();
+  await running;
+  expect(sent).toEqual([]);
+});
+
+it("a page cannot close the place where its text is put", async () => {
+  await provider();
+  await agent.run(await add(OPEN, READ), {});
+  await agent.analyze(agent.state().replay?.runId ?? "");
+  const start = sent.find((message) => message.type === "start");
+  const prompt = start?.type === "start" ? start.prompt : "";
+  const [, mark] = /<page-text id="([0-9a-f-]{36})">/u.exec(prompt) ?? [];
+  expect(prompt.endsWith(`</page-text id="${mark ?? "?"}">`)).toBe(true);
+  // The names come from a file that anyone may have written: they are data too.
+  expect(prompt.indexOf("<page-text")).toBeLessThan(prompt.indexOf('"Sales"'));
+});

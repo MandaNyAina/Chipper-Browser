@@ -27,7 +27,7 @@ import { BlocklistStore } from "./stores/blocklist-store";
 import { BookmarkStore } from "./stores/bookmark-store";
 import { HistoryStore } from "./stores/history-store";
 import { LibraryStore } from "./stores/library-store";
-import { HISTORY_URL, SETTINGS_URL, TabManager } from "./tab-manager";
+import { HISTORY_URL, LIBRARY_URL, SETTINGS_URL, TabManager } from "./tab-manager";
 import { AppWindow } from "./window";
 
 const log = (message: string): void => {
@@ -161,6 +161,7 @@ async function main(): Promise<void> {
   const agentSettings = new AgentSettingsStore(agentDir, cipher);
   const approvals = new ApprovalStore(agentDir);
   const agentFiles = new AgentFiles(agentDir);
+  const library = new LibraryStore(profile);
   await Promise.all([blocklist.load().then(() => history.load()), bookmarks.load(), ads.start(), agentSettings.load(), approvals.load()]);
   if (agentSettings.view().lockedReason !== null) {
     log("agent: the settings could not be read, the agent is disabled");
@@ -261,7 +262,7 @@ async function main(): Promise<void> {
     settings: agentSettings,
     approvals,
     files: agentFiles,
-    library: new LibraryStore(profile),
+    library,
     skillsDir: join(__dirname, "..", "..", "skills"),
     // Unpackaged only: lets the end-to-end scenarios use pages served on this computer.
     allowLoopback: !app.isPackaged && process.env.CHIPPER_AGENT_ALLOW_LOOPBACK === "1",
@@ -276,10 +277,14 @@ async function main(): Promise<void> {
     settings: agentSettings,
     approvals,
     files: agentFiles,
+    library,
     setPanel,
     changed: tellAgentState,
     openSettings: () => {
       tabs.openInternal(SETTINGS_URL);
+    },
+    openLibrary: () => {
+      tabs.openInternal(LIBRARY_URL);
     },
     reveal: (path) => {
       shell.showItemInFolder(path);

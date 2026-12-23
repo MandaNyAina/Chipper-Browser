@@ -3,7 +3,7 @@
  *
  * Ported from `chipper-app::bridge`. Pure: no Electron types. Incoming messages are JSON
  * objects `{"op": "...", ...}`; anything malformed is a {@link BridgeError}, never another
- * exception. Seven pages may send messages ({@link Sender}); each has its own set of ops and
+ * exception. Eight pages may send messages ({@link Sender}); each has its own set of ops and
  * the dispatcher refuses the others ({@link opAllowed}).
  */
 
@@ -11,7 +11,7 @@ import type { ProviderSecrets } from "./agent-config";
 import { isMaxAmount } from "./agent-policy";
 import type { Amount } from "./agent-types";
 import { MAX_DESCRIPTION_CHARS, parseChoices, type SaveChoices } from "./cleanup";
-import { LibraryError } from "./library";
+import { isParamName, LibraryError, MAX_PARAMS } from "./library";
 import { parseMode, parseTarget, validateText, HomeError, type HomeMode, type HomeTarget } from "./home";
 
 /** Longest accepted address-bar input / URL, in bytes. */
@@ -38,7 +38,7 @@ export const MAX_COORD = 100_000;
 const MAX_TAB_ID = 0xffff_ffff;
 
 /** Which of our pages sent a message (decided by the main process, never by the page). */
-export type Sender = "toolbar" | "blocklist-page" | "home-page" | "history-page" | "suggest-page" | "agent-panel" | "settings-page";
+export type Sender = "toolbar" | "blocklist-page" | "home-page" | "history-page" | "suggest-page" | "agent-panel" | "settings-page" | "library-page";
 
 /** An operation requested by one of our pages. */
 export type Op =
@@ -86,6 +86,12 @@ export type Op =
       readonly kind: "action" | "test";
       readonly description: string;
     }
+  | { readonly op: "library.open" | "library.list" }
+  | { readonly op: "library.get" | "library.delete"; readonly id: string }
+  /** Only the values the user gave: the others are the entry's defaults. */
+  | { readonly op: "library.run"; readonly id: string; readonly values: Readonly<Record<string, string>> }
+  /** What was read is the browser's own: the panel only names the run. */
+  | { readonly op: "library.analyze"; readonly runId: string }
   | { readonly op: "settings.open" | "settings.get" | "settings.test" }
   | {
       readonly op: "settings.save";
@@ -153,6 +159,12 @@ const AUDIENCE: Readonly<Record<Op["op"], Sender>> = {
   "library.draft": "agent-panel",
   "library.cleanup": "agent-panel",
   "library.save": "agent-panel",
+  "library.open": "agent-panel",
+  "library.analyze": "agent-panel",
+  "library.list": "library-page",
+  "library.get": "library-page",
+  "library.run": "library-page",
+  "library.delete": "library-page",
   "settings.open": "agent-panel",
   "settings.get": "settings-page",
   "settings.save": "settings-page",
@@ -249,6 +261,8 @@ function build(op: string, fields: Fields): Op {
     case "agent.resume":
     case "agent.close":
     case "agent.conversations":
+    case "library.open":
+    case "library.list":
     case "settings.open":
     case "settings.get":
     case "settings.test":
@@ -274,6 +288,8 @@ function build(op: string, fields: Fields): Op {
       return { op, requestId: plainText(fields, "requestId", MAX_FIELD_BYTES), text: typedText(fields, "text") };
     case "agent.open":
     case "agent.delete":
+    case "library.get":
+    case "library.delete":
     case "settings.revoke":
       return { op, id: plainText(fields, "id", MAX_FIELD_BYTES) };
     case "agent.report":
@@ -284,6 +300,10 @@ function build(op: string, fields: Fields): Op {
       return { op, id: plainText(fields, "id", MAX_FIELD_BYTES), choices: saveChoices(fields) };
     case "library.save":
       return librarySave(fields);
+    case "library.run":
+      return { op, id: plainText(fields, "id", MAX_FIELD_BYTES), values: runValues(fields) };
+    case "library.analyze":
+      return { op, runId: plainText(fields, "runId", MAX_FIELD_BYTES) };
     case "settings.save":
       return settingsSave(fields);
     case "settings.accounts":
@@ -396,6 +416,18 @@ function librarySave(fields: Fields): Op {
     kind,
     description,
   };
+}
+
+function runValues(fields: Fields): Readonly<Record<string, string>> {
+  const { values } = fields;
+  if (typeof values !== "object" || values === null || Array.isArray(values)) {
+    throw new BridgeError("field `values` has the wrong type");
+  }
+  const names = Object.keys(values);
+  if (names.length > MAX_PARAMS || !names.every(isParamName)) {
+    throw new BridgeError("field `values` is not valid");
+  }
+  return Object.fromEntries(names.map((name) => [name, typedText(values as Fields, name)]));
 }
 
 /** A settings field of one line. */

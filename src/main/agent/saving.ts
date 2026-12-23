@@ -28,10 +28,15 @@ interface DraftValue {
   readonly part: string | null;
 }
 
-interface DraftStep {
+/** A step in words. */
+export interface ShownStep {
   readonly label: string;
   readonly element: string | null;
   readonly where: string;
+  readonly values: readonly Pick<DraftValue, "field" | "parts">[];
+}
+
+interface DraftStep extends ShownStep {
   readonly values: readonly DraftValue[];
   /** How the row is told: `chosen`, or as `recorded`, is a column; `null` is the whole row. */
   readonly row: { readonly recorded: string | null; readonly chosen: string | null; readonly columns: readonly { readonly column: string; readonly label: string; readonly text: string }[] } | null;
@@ -160,6 +165,20 @@ function valuesOf(step: LibraryStep): DraftValue[] {
   ];
 }
 
+function describe(step: LibraryStep): Pick<ShownStep, "label" | "element" | "where"> {
+  const target = targetOf(step);
+  return {
+    label: labelOf(step),
+    element: target === null ? null : `“${visible(target.name)}” ${visible(target.role)}`,
+    where: target === null ? "" : [...target.within.map(visible), new URL(target.frame).host].join(" · "),
+  };
+}
+
+/** A saved step, as it is in the file: parameters by their name. */
+export function shownStep(step: LibraryStep): ShownStep {
+  return { ...describe(step), values: valuesOf(step).map(({ field, parts }) => ({ field, parts })) };
+}
+
 /** What the save screen shows. Throws as {@link entryOf} does, so that a bad choice is told at once. */
 export function draftOf(trace: Trace, choices: SaveChoices, accounts: readonly string[]): Draft {
   const { recorded, steps, params } = build(trace, choices);
@@ -171,13 +190,10 @@ export function draftOf(trace: Trace, choices: SaveChoices, accounts: readonly s
     steps: recorded.map((original, index) => {
       const at = kept.indexOf(index);
       const step = steps[at] ?? original;
-      const target = targetOf(step);
       const columns = cellsFor(trace, index);
       const before = trace.steps[index];
       return {
-        label: labelOf(step),
-        element: target === null ? null : `“${visible(target.name)}” ${visible(target.role)}`,
-        where: target === null ? "" : [...target.within.map(visible), new URL(target.frame).host].join(" · "),
+        ...describe(step),
         values: valuesOf(step),
         row: columns.length === 0 ? null : {
           recorded: visible((before === undefined ? null : targetOf(before)?.column) ?? "") || null,

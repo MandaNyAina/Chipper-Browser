@@ -3,6 +3,7 @@
 // what the browser says it would save. Every text comes from a page or a model: set as text only.
 
 import { icon, node, send } from "./bridge.js";
+import { rowText, stepText } from "./steps.js";
 
 const $ = (id) => document.getElementById(id);
 const FIELD_NAMES = { url: "address", text: "text", value: "choice", row: "row" };
@@ -107,20 +108,6 @@ export function createSaveView({ close }) {
 
   // ---------------------------------------------------------------- steps
 
-  function valueText({ parts }) {
-    const text = node("span", "value");
-    for (const part of parts) text.append(part.isParam ? node("span", "param", `{${part.text}}`) : part.text);
-    return text;
-  }
-
-  function stepText(step) {
-    const line = node("p", "", step.label);
-    const own = step.values.find(({ field }) => field !== "row");
-    if (own) line.append(...(own.field === "url" ? [" ", valueText(own)] : [" “", valueText(own), "”"]));
-    if (step.element) line.append(own ? " in " : /^Press|^Read/.test(step.label) ? ": " : " ", step.element);
-    return line;
-  }
-
   function rowChoice(step, index) {
     const select = node("select", "field");
     const { recorded, chosen, columns } = step.row;
@@ -202,12 +189,8 @@ export function createSaveView({ close }) {
     if (step.dropped) {
       item.append(node("p", "muted", "Removed"));
     } else {
-      const row = step.values.find(({ field }) => field === "row");
-      if (row) {
-        const line = node("p", "muted", "Row: ");
-        line.append(valueText(row));
-        item.append(line);
-      }
+      const row = rowText(step);
+      if (row) item.append(row);
       if (step.row) item.append(rowChoice(step, index));
       if (step.asks) item.append(node("p", "note", "Opening this address may ask for your approval on every run."));
       for (const value of step.values) {

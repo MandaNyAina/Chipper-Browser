@@ -1,5 +1,5 @@
 /**
- * The bridge ops of the agent panel and of the settings page. No Electron here: what needs the
+ * The bridge ops of the agent panel, of the settings page and of the library page. No Electron here: what needs the
  * window or the Finder comes in {@link PanelDeps}. A reply never holds a key.
  */
 
@@ -9,7 +9,9 @@ import { LibraryError } from "../../shared/library";
 import { type AgentFiles, AgentFilesError } from "../stores/agent-files";
 import type { AgentSettingsStore } from "../stores/agent-settings-store";
 import { ApprovalError, type ApprovalStore } from "../stores/approval-store";
+import type { LibraryStore } from "../stores/library-store";
 import { type AgentCoordinator, CoordinatorError } from "./coordinator";
+import { libraryEntry, libraryList } from "./library-view";
 import { visible } from "./look";
 
 export type AgentOp = Extract<Op, { op: Exclude<Extract<Op["op"], `agent.${string}` | `library.${string}` | `settings.${string}`>, "agent.toggle"> }>;
@@ -17,15 +19,17 @@ export type AgentOp = Extract<Op, { op: Exclude<Extract<Op["op"], `agent.${strin
 export interface PanelDeps {
   readonly coordinator: Pick<
     AgentCoordinator,
-    "ready" | "state" | "ask" | "answer" | "reply" | "stop" | "resume" | "open" | "test" | "deleteConversation" | "draft" | "cleanUp" | "save"
+    "ready" | "state" | "ask" | "answer" | "reply" | "stop" | "resume" | "open" | "test" | "deleteConversation" | "draft" | "cleanUp" | "save" | "run" | "analyze"
   >;
   readonly settings: AgentSettingsStore;
   readonly approvals: ApprovalStore;
   readonly files: AgentFiles;
+  readonly library: Pick<LibraryStore, "list" | "get" | "lastRun" | "delete">;
   readonly setPanel: (open: boolean) => void;
   /** The settings changed: the panel has to hear whether a task can start. */
   readonly changed: () => void;
   readonly openSettings: () => void;
+  readonly openLibrary: () => void;
   /** Shows a file in the Finder. */
   readonly reveal: (path: string) => void;
 }
@@ -163,6 +167,25 @@ export async function runAgentOp(op: AgentOp, deps: PanelDeps): Promise<string> 
     case "library.save":
       await coordinator.save(op.id, op.choices, { name: op.name, kind: op.kind, description: op.description });
       return "";
+    case "library.open":
+      deps.openLibrary();
+      return "";
+    case "library.analyze":
+      await coordinator.analyze(op.runId);
+      return "";
+    case "library.list":
+      return JSON.stringify(await libraryList(deps.library));
+    case "library.get":
+      return JSON.stringify(await libraryEntry(deps.library, op.id));
+    case "library.run": {
+      // Opened first: what the run asks, and a refusal to start, are about what the panel shows.
+      deps.setPanel(true);
+      const { status } = await coordinator.run(op.id, op.values);
+      return JSON.stringify({ status });
+    }
+    case "library.delete":
+      await deps.library.delete(op.id);
+      return JSON.stringify(await libraryList(deps.library));
     case "settings.open":
       deps.openSettings();
       return "";

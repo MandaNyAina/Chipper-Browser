@@ -27,7 +27,7 @@ describe("allowMainFrameNavigation", () => {
   });
 
   it("refuses a website that sends its tab to one of our pages", () => {
-    for (const page of ["chipper://history/", "chipper://blocklist/", "chipper://home/", "chipper://ui/"]) {
+    for (const page of ["chipper://history/", "chipper://library/", "chipper://blocklist/", "chipper://home/", "chipper://ui/"]) {
       expect(allowMainFrameNavigation(page, web), page).toBe(false);
     }
   });

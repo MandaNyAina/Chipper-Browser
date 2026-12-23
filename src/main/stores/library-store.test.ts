@@ -82,9 +82,25 @@ describe("LibraryStore", () => {
   it("never overwrites a last run it cannot read", async () => {
     const id = await store.add(entry);
     await plant(join("runs", `${id}.json`), "garbage");
-    expect(await store.list()).toEqual([{ id, entry, lastRun: null }]);
+    // Said, not hidden: the results to come cannot be kept either.
+    expect(await store.list()).toEqual([{ id, entry, lastRun: null, runError: expect.any(String) as string }]);
+    await expect(store.lastRun(id)).rejects.toThrow(LibraryError);
     await expect(store.setLastRun(id, run)).rejects.toThrow(LibraryError);
     expect(await readFile(library("runs", `${id}.json`), "utf8")).toBe("garbage");
+  });
+
+  it("tells that a last run is too large", async () => {
+    const id = await store.add(entry);
+    await plant(join("runs", `${id}.json`), JSON.stringify({ ...run, reads: { page: "a".repeat(256 * 1024) } }));
+    expect(await store.list()).toEqual([{ id, entry, lastRun: null, runError: expect.any(String) as string }]);
+  });
+
+  it("gives the last run of one entry", async () => {
+    const id = await store.add(entry);
+    expect(await store.lastRun(id)).toBeNull();
+    await store.setLastRun(id, run);
+    expect(await store.lastRun(id)).toStrictEqual(run);
+    await expect(store.lastRun("../x")).rejects.toThrow(LibraryError);
   });
 
   it("refuses a run for an entry that is gone", async () => {

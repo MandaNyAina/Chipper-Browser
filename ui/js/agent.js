@@ -4,6 +4,7 @@
 
 import { icon, node, send } from "./bridge.js";
 import { renderMarkdown } from "./markdown.js";
+import { createReplayView } from "./replay.js";
 import { createSaveView } from "./save.js";
 
 const $ = (id) => document.getElementById(id);
@@ -19,11 +20,16 @@ const REASONS = {
   "unknown-control": "It is not clear what this control does",
   memory: "The agent wants to remember this",
 };
+/** No agent chose anything during a replay. */
+const REPLAY_REASONS = { ...REASONS, "composed-url": "This address may send a value of this run to the site" };
 
 let payload = null;
 let view = "chat";
 /** The conversation left with "New conversation": it stays off the screen. */
 let dismissed = null;
+/** The replay shown last, and the one the user went back from. */
+let replayId = null;
+let leftReplay = null;
 let shownLog = "";
 let stepsOpen = true;
 let cardKey = "";
@@ -51,6 +57,15 @@ async function act(message) {
   }
 }
 
+/** Where the panel goes back to: the replay while there is one, else the conversation. */
+const base = () => (payload?.state.replay && payload.state.replay.runId !== leftReplay ? "replay" : "chat");
+
+/** The conversation, even when a replay was shown over it. */
+function showChat() {
+  leftReplay = payload?.state.replay?.runId ?? null;
+  show("chat");
+}
+
 // ------------------------------------------------------------------ views
 
 function showSetup() {
@@ -63,14 +78,22 @@ function enableRows() {
   for (const open of document.querySelectorAll("#conversations .open")) open.disabled = running || open.dataset.readable !== "true";
 }
 
+function showComposer() {
+  const running = payload?.state.running === true;
+  // The save screen has a form of its own. A task that runs closes it, so Stop is never missing.
+  $("composer").hidden = view === "save" || (view === "replay" && !running);
+  // A replay takes no request: only Stop is left.
+  $("prompt").hidden = running && Boolean(payload.state.replay);
+}
+
 function show(next) {
   view = next;
   $("list").hidden = view !== "list";
   $("report").hidden = view !== "report";
   $("chat").hidden = view !== "chat";
   $("save").hidden = view !== "save";
-  // The screen has a form of its own. A task that runs closes it, so Stop is never missing.
-  $("composer").hidden = view === "save";
+  $("replay").hidden = view !== "replay";
+  showComposer();
   showSetup();
   $("list-btn").setAttribute("aria-expanded", String(view === "list"));
 }
@@ -95,7 +118,7 @@ function fillList(conversations) {
       open.append(node("small", "", date));
       open.addEventListener("click", async () => {
         dismissed = null;
-        if ((await act({ op: "agent.open", id: conversation.id })) !== null) show("chat");
+        if ((await act({ op: "agent.open", id: conversation.id })) !== null) showChat();
       });
       const remove = node("button", "icon-btn");
       remove.type = "button";
@@ -240,10 +263,10 @@ function arm(buttons) {
 /** "€42.50": as many decimals as the currency has. */
 const money = ({ value, currency }) => new Intl.NumberFormat("en", { style: "currency", currency, currencyDisplay: "code" }).format(value);
 
-function approvalCard(approval) {
+function approvalCard(approval, isReplay) {
   const card = node("section", "card");
   card.setAttribute("aria-labelledby", "card-title");
-  const title = node("p", "title", REASONS[approval.reason] ?? "Approval needed");
+  const title = node("p", "title", (isReplay ? REPLAY_REASONS : REASONS)[approval.reason] ?? "Approval needed");
   title.id = "card-title";
   card.append(title, node("p", "quoted", approval.action));
   if (approval.label) card.append(node("p", "quoted", approval.label));
@@ -349,9 +372,33 @@ function renderCards(state) {
   // Rebuilt only for a new request: what the user is typing stays.
   if (key === cardKey) return;
   cardKey = key;
-  const card = state.approval ? approvalCard(state.approval) : state.question ? questionCard(state.question) : null;
+  const card = state.approval ? approvalCard(state.approval, state.replay !== null) : state.question ? questionCard(state.question) : null;
   $("cards").replaceChildren(...(card ? [card] : []));
-  if (card) $("status").textContent = state.approval ? "The agent needs your approval." : "The agent has a question.";
+  if (!card) return;
+  // Never over something else than what it is about.
+  if (state.replay !== null) show("replay");
+  $("status").textContent = state.approval ? `${state.replay ? "The saved action" : "The agent"} needs your approval.` : "The agent has a question.";
+}
+
+// ------------------------------------------------------------------ replay
+
+const replayView = createReplayView();
+
+/** A replay that starts takes the screen, and leaves it to the task that takes its place. */
+function renderReplay({ state, ready }) {
+  const { replay } = state;
+  const id = replay?.runId ?? null;
+  if (id !== replayId) {
+    replayId = id;
+    if (id !== null) {
+      show("replay");
+      $("scroll").scrollTop = 0;
+      $("replay-h").focus();
+    } else if (view === "replay") {
+      show("chat");
+    }
+  }
+  if (replay) replayView.render(replay, state, ready);
 }
 
 // ------------------------------------------------------------------ state
@@ -359,6 +406,8 @@ function renderCards(state) {
 function render() {
   const { state, ready, reason, loading } = payload;
   const conversation = current();
+  renderReplay(payload);
+  showComposer();
   showSetup();
   enableRows();
   $("setup-text").textContent = reason ?? "No provider configured. Choose a model provider and give its key to use the agent.";
@@ -370,6 +419,7 @@ function render() {
   saveView.setReady(ready);
   renderCards(state);
   $("paused").hidden = !state.paused;
+  $("paused-text").textContent = state.replay ? "Paused: you used the tab of this run." : "Paused: you used the agent's tab.";
   showError(state.error);
   $("stop").hidden = !state.running;
   $("send").hidden = state.running;
@@ -385,7 +435,8 @@ function onEvent(event) {
   if (event?.type !== "agent.state") return;
   const wasRunning = payload?.state.running === true;
   payload = event;
-  if (wasRunning && !event.state.running) {
+  // A replay says how it ended itself.
+  if (wasRunning && !event.state.running && !event.state.replay) {
     // The reason is announced by the error itself.
     $("status").textContent = event.state.error === null ? "The agent is done." : "The agent stopped before the end.";
   }
@@ -407,7 +458,7 @@ $("form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const text = $("prompt").value;
   if (text.trim() === "" || payload?.state.running || !payload?.ready) return;
-  show("chat");
+  showChat();
   $("prompt").value = "";
   if ((await act({ op: "agent.ask", text, conversationId: current()?.id ?? null })) === null) $("prompt").value = text;
 });
@@ -417,10 +468,10 @@ $("resume").addEventListener("click", () => act({ op: "agent.resume" }));
 $("close-btn").addEventListener("click", () => act({ op: "agent.close" }));
 $("settings-btn").addEventListener("click", () => act({ op: "settings.open" }));
 $("setup-btn").addEventListener("click", () => act({ op: "settings.open" }));
-$("list-btn").addEventListener("click", () => (view === "list" ? show("chat") : openList()));
+$("list-btn").addEventListener("click", () => (view === "list" ? show(base()) : openList()));
 $("new-btn").addEventListener("click", () => {
   dismissed = payload?.state.conversation?.id ?? null;
-  show("chat");
+  showChat();
   if (payload) render();
   showError("");
   $("prompt").focus();
@@ -428,6 +479,17 @@ $("new-btn").addEventListener("click", () => {
 $("save-action").addEventListener("click", () => openSave("action"));
 $("save-test").addEventListener("click", () => openSave("test"));
 $("report-back").addEventListener("click", () => show("chat"));
+$("library-btn").addEventListener("click", () => act({ op: "library.open" }));
+$("replay-back").addEventListener("click", () => {
+  showChat();
+  $("prompt").focus();
+});
+$("replay-analyze").addEventListener("click", async () => {
+  // Once: the first one takes the screen.
+  $("replay-analyze").disabled = true;
+  await act({ op: "library.analyze", runId: replayId });
+  $("replay-analyze").disabled = false;
+});
 $("report-reveal").addEventListener("click", () => act({ op: "agent.reveal_report", name: reportName }));
 
 async function load() {

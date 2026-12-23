@@ -3,16 +3,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeError, parseMessage } from "../../shared/bridge";
+import type { Entry } from "../../shared/library";
 import { AgentFiles } from "../stores/agent-files";
 import { AgentSettingsStore } from "../stores/agent-settings-store";
 import { ApprovalStore } from "../stores/approval-store";
+import { LibraryStore } from "../stores/library-store";
 import { type AgentOp, type PanelDeps, panelState, runAgentOp } from "./panel-bridge";
 
 let dir = "";
 let deps: PanelDeps;
+let library: LibraryStore;
 const coordinator = {
   ready: vi.fn(() => true),
-  state: vi.fn(() => ({ conversation: null, running: false, paused: false, approval: null, question: null, error: null, ended: null })),
+  state: vi.fn(() => ({ conversation: null, running: false, paused: false, approval: null, question: null, error: null, ended: null, replay: null })),
   ask: vi.fn(() => Promise.resolve()),
   answer: vi.fn(() => Promise.resolve()),
   reply: vi.fn(),
@@ -24,6 +27,8 @@ const coordinator = {
   draft: vi.fn(() => ({ steps: [], params: [], needsUser: false })),
   cleanUp: vi.fn(() => Promise.resolve({ choices: { drop: [], params: [], rows: [], cleared: [] }, name: "n", description: "" })),
   save: vi.fn(() => Promise.resolve()),
+  run: vi.fn(() => Promise.resolve({ status: "passed" as const, reads: { page: "private" }, at: "" })),
+  analyze: vi.fn(() => Promise.resolve()),
 };
 
 beforeEach(async () => {
@@ -35,7 +40,8 @@ beforeEach(async () => {
   });
   const approvals = new ApprovalStore(dir);
   await Promise.all([settings.load(), approvals.load()]);
-  deps = { coordinator, settings, approvals, files: new AgentFiles(dir), changed: vi.fn(), setPanel: vi.fn(), openSettings: vi.fn(), reveal: vi.fn() };
+  library = new LibraryStore(dir);
+  deps = { coordinator, settings, approvals, files: new AgentFiles(dir), changed: vi.fn(), setPanel: vi.fn(), openSettings: vi.fn(), openLibrary: vi.fn(), library, reveal: vi.fn() };
 });
 afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
@@ -169,5 +175,68 @@ describe("the panel", () => {
       await expect(run({ op: "agent.reveal_report", name: bad })).rejects.toThrow(BridgeError);
     }
     expect(deps.reveal).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the library", () => {
+  const entry: Entry = {
+    version: 1, name: "Sales\u202e", kind: "action", description: "", needsUser: false,
+    params: [{ name: "period", default: "30 days" }],
+    steps: [{ do: "open", url: "https://shop.example/?p={period}" }, { do: "read", target: null, as: "page" }],
+  };
+
+  it("lists the entries without what was read, and the broken files with why", async () => {
+    const id = await library.add(entry);
+    await library.setLastRun(id, { status: "failed", step: 2, reason: "no\u202e", reads: { page: "private" }, at: "2026-12-23T10:00:00.000Z" });
+    const broken = "00000000-0000-4000-8000-000000000000";
+    await writeFile(join(dir, "library", `${broken}.json`), "{");
+    await writeFile(join(dir, "library", "a\u202eb.json"), "{");
+    const reply = await run({ op: "library.list" });
+    expect(reply).not.toContain("private");
+    const { entries, broken: files } = JSON.parse(reply) as { entries: unknown[]; broken: unknown[] };
+    expect(entries).toEqual([{
+      id, name: "Sales\ufffd", kind: "action", params: 1, runError: null,
+      lastRun: { status: "failed", step: 2, reason: "no\ufffd", at: "2026-12-23T10:00:00.000Z" },
+    }]);
+    expect(files).toEqual([
+      { id: broken, file: `${broken}.json`, error: expect.any(String) as string, canDelete: true },
+      { id: "a\u202eb", file: "a\ufffdb.json", error: expect.any(String) as string, canDelete: false },
+    ]);
+  });
+
+  it("gives one entry, with its steps and what was read", async () => {
+    const id = await library.add(entry);
+    await library.setLastRun(id, { status: "passed", reads: { page: "a\nb\u202e" }, at: "x" });
+    const got = JSON.parse(await run({ op: "library.get", id })) as Record<string, unknown>;
+    expect(got).toMatchObject({ id, params: entry.params, needsUser: false, runError: null, lastRun: { status: "passed", reads: [{ name: "page", text: "a\nb\ufffd" }] } });
+    expect(got.steps).toEqual([
+      { label: "Open", element: null, where: "", values: [{ field: "url", parts: [{ text: "https://shop.example/?p=", isParam: false }, { text: "period", isParam: true }] }] },
+      { label: "Read the page as “page”", element: null, where: "", values: [] },
+    ]);
+    await writeFile(join(dir, "library", "runs", `${id}.json`), "garbage");
+    expect(JSON.parse(await run({ op: "library.get", id }))).toMatchObject({ lastRun: null, runError: expect.any(String) as string });
+    await expect(run({ op: "library.get", id: "00000000-0000-4000-8000-000000000001" })).rejects.toThrow("no longer exists");
+    await expect(run({ op: "library.get", id: "../agent/settings" })).rejects.toThrow("not a library id");
+  });
+
+  it("runs in the panel, and gives back no text of a page", async () => {
+    const reply = await run({ op: "library.run", id: "x", values: { period: "a" } });
+    expect(deps.setPanel).toHaveBeenCalledWith(true);
+    expect(coordinator.run).toHaveBeenCalledWith("x", { period: "a" });
+    expect(JSON.parse(reply)).toEqual({ status: "passed" });
+  });
+
+  it("deletes one entry and gives what is left; a file that is no entry stays", async () => {
+    const id = await library.add(entry);
+    await writeFile(join(dir, "library", "mine.json"), "{");
+    await expect(run({ op: "library.delete", id: "mine" })).rejects.toThrow("not a library id");
+    expect(JSON.parse(await run({ op: "library.delete", id }))).toMatchObject({ entries: [], broken: [{ id: "mine" }] });
+  });
+
+  it("is opened from the panel, and an analysis names only a run", async () => {
+    await run({ op: "library.open" });
+    expect(deps.openLibrary).toHaveBeenCalled();
+    await run({ op: "library.analyze", runId: "r", reads: { page: "forged" } });
+    expect(coordinator.analyze).toHaveBeenCalledWith("r");
   });
 });

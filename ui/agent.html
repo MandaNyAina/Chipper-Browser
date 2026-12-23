@@ -13,6 +13,7 @@
   <h1>Agent</h1>
   <button id="list-btn" class="icon-btn" type="button" title="Conversations" aria-label="Conversations" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="icons.svg#clock"></use></svg></button>
   <button id="new-btn" class="icon-btn" type="button" title="New conversation" aria-label="New conversation"><svg class="icon" aria-hidden="true"><use href="icons.svg#plus"></use></svg></button>
+  <button id="library-btn" class="icon-btn" type="button" title="Saved actions and tests" aria-label="Saved actions and tests"><svg class="icon" aria-hidden="true"><use href="icons.svg#library"></use></svg></button>
   <button id="settings-btn" class="icon-btn" type="button" title="Agent settings" aria-label="Agent settings"><svg class="icon" aria-hidden="true"><use href="icons.svg#gear"></use></svg></button>
   <button id="close-btn" class="icon-btn" type="button" title="Close the panel" aria-label="Close the panel"><svg class="icon" aria-hidden="true"><use href="icons.svg#close"></use></svg></button>
 </header>
@@ -47,6 +48,21 @@
         <button id="save-action" class="btn-quiet" type="button">Save as action</button>
         <button id="save-test" class="btn-quiet" type="button">Save as test</button>
       </div>
+    </div>
+  </section>
+
+  <section id="replay" class="replay" aria-labelledby="replay-h" hidden>
+    <div class="report-tools"><button id="replay-back" class="btn-quiet" type="button" hidden>Back to the conversation</button></div>
+    <h2 id="replay-h" tabindex="-1"></h2>
+    <p id="replay-status" class="replay-status" role="status"></p>
+    <ol id="replay-steps" class="save-steps" aria-label="Steps" hidden></ol>
+    <div id="replay-reads-block" hidden>
+      <h3>What was read</h3>
+      <div id="replay-reads"></div>
+    </div>
+    <div id="replay-analyze-row" hidden>
+      <button id="replay-analyze" class="btn" type="button" aria-describedby="replay-analyze-hint">Analyze with AI</button>
+      <p id="replay-analyze-hint" class="hint">Sends what was read to your model, in a new conversation.</p>
     </div>
   </section>
 
@@ -91,7 +107,7 @@
     <p id="error-text"></p>
   </div>
   <div id="paused" class="card" hidden>
-    <p>Paused: you used the agent's tab.</p>
+    <p id="paused-text"></p>
     <div class="actions"><button id="resume" class="btn" type="button">Resume</button></div>
   </div>
   <div id="cards"></div>

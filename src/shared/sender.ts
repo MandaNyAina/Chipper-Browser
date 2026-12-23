@@ -10,6 +10,7 @@ const PAGE_SENDERS: Readonly<Record<string, Sender>> = {
   history: "history-page",
   blocklist: "blocklist-page",
   settings: "settings-page",
+  library: "library-page",
 };
 
 /** What the main process knows about the frame that sent a message. */

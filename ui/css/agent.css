@@ -71,6 +71,9 @@ h2 {
   padding: var(--s-2) var(--s-3);
   border-radius: var(--r-md);
   background: var(--p-surface);
+  /* What a saved action read may be long. */
+  max-height: 50vh;
+  overflow-y: auto;
   white-space: pre-wrap;
 }
 
@@ -501,7 +504,7 @@ h2 {
 }
 
 /* Written by the page or the user: its own direction, lines kept. */
-.save .value {
+.value:is(span) {
   unicode-bidi: isolate;
   white-space: pre-wrap;
 }
@@ -598,4 +601,71 @@ h2 {
 
 .btn-quiet[aria-disabled="true"] {
   opacity: 0.6;
+}
+
+/* ------------------------------------------------------------------ a saved action that runs */
+
+.replay h2:focus {
+  outline: none;
+}
+
+.replay h3 {
+  margin: var(--s-5) 0 var(--s-2);
+  font-size: 14px;
+  font-weight: var(--w-bold);
+}
+
+.replay-status {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.replay-status.bad {
+  padding: var(--s-2);
+  border-radius: var(--r-sm);
+  background: var(--p-danger-tint);
+  color: var(--p-danger);
+}
+
+.step.ahead {
+  color: var(--p-muted);
+}
+
+.tag.current {
+  background: var(--p-accent);
+  color: var(--p-accent-ink);
+}
+
+.read {
+  margin-bottom: var(--s-2);
+  border-radius: var(--r-md);
+  box-shadow: inset 0 0 0 1px var(--p-line);
+}
+
+.read summary {
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-md);
+  font-weight: var(--w-semibold);
+  overflow-wrap: anywhere;
+}
+
+/* Text of a page: its own direction, lines kept. */
+.read-text {
+  max-height: 320px;
+  padding: var(--s-2) var(--s-3);
+  border-top: 1px solid var(--p-line);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+  white-space: pre-wrap;
+}
+
+#replay-analyze-row {
+  margin-top: var(--s-4);
+}
+
+#replay-analyze-row .hint {
+  margin: var(--s-1) 0 0;
+  color: var(--p-muted);
+  font-size: 12px;
 }

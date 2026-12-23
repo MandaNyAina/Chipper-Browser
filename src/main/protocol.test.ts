@@ -90,8 +90,9 @@ describe("fromWebPage", () => {
 
 describe("the agent's pages", () => {
   it("are served on their own host", () => {
-    const pages = new Set(["agent.html", "settings.html"]);
+    const pages = new Set(["agent.html", "settings.html", "library.html"]);
     expect(resolveAsset(new URL("chipper://agent/"), pages)).toBe("agent.html");
     expect(resolveAsset(new URL("chipper://settings/"), pages)).toBe("settings.html");
+    expect(resolveAsset(new URL("chipper://library/"), pages)).toBe("library.html");
   });
 });

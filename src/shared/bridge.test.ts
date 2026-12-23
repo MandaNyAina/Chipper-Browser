@@ -197,6 +197,12 @@ const AGENT_OPS: readonly (readonly [ReturnType<typeof audience>, Record<string,
   ["agent-panel", { op: "library.draft", id: ID, choices: {} }],
   ["agent-panel", { op: "library.cleanup", id: ID, choices: {} }],
   ["agent-panel", { op: "library.save", id: ID, choices: {}, name: "a", kind: "action", description: "" }],
+  ["agent-panel", { op: "library.open" }],
+  ["agent-panel", { op: "library.analyze", runId: ID }],
+  ["library-page", { op: "library.list" }],
+  ["library-page", { op: "library.get", id: ID }],
+  ["library-page", { op: "library.run", id: ID, values: {} }],
+  ["library-page", { op: "library.delete", id: ID }],
   ["agent-panel", { op: "settings.open" }],
   ["settings-page", { op: "settings.get" }],
   ["settings-page", { op: "settings.save", provider: "anthropic", model: "", region: "", baseUrl: "", apiKey: "k", accessKeyId: "", secretAccessKey: "" }],
@@ -204,7 +210,7 @@ const AGENT_OPS: readonly (readonly [ReturnType<typeof audience>, Record<string,
   ["settings-page", { op: "settings.accounts", hosts: ["a.com"] }],
   ["settings-page", { op: "settings.revoke", id: ID }],
 ];
-const SENDERS = ["toolbar", "blocklist-page", "home-page", "history-page", "suggest-page", "agent-panel", "settings-page"] as const;
+const SENDERS = ["toolbar", "blocklist-page", "home-page", "history-page", "suggest-page", "agent-panel", "settings-page", "library-page"] as const;
 
 describe("agent ops", () => {
   it("a tab page cannot send agent ops", () => {
@@ -222,6 +228,18 @@ describe("agent ops", () => {
     for (const bad of [{ choices: { steps: [] } }, { choices: null }, { choices: { drop: ["1"] } }, { kind: "tests" }, { name: "a\nb" }, { description: "x".repeat(2001) }]) {
       expect(() => ok({ ...save, ...bad }), JSON.stringify(bad)).toThrow(BridgeError);
     }
+  });
+
+  it("library.run takes named values, bounded in number and length", () => {
+    const start = (values: unknown) => ok({ op: "library.run", id: ID, values });
+    const longest = "é".repeat(MAX_PROMPT_CHARS);
+    expect(start({ note: "a\n\tb/?&#", "période_1": longest })).toEqual({ op: "library.run", id: ID, values: { note: "a\n\tb/?&#", "période_1": longest } });
+    const many = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, n) => [`p${String(n)}`, ""]));
+    expect(start(many(50))).toMatchObject({ values: { p49: "" } });
+    for (const bad of [undefined, null, [], "a", many(51), { a: 1 }, { a: null }, { "two words": "" }, { "": "" }, { [`a${"b".repeat(64)}`]: "" }, { a: `${longest}é` }, { a: "\u0000" }]) {
+      expect(() => start(bad), Object.keys(bad ?? {}).join().slice(0, 60)).toThrow(BridgeError);
+    }
+    expect(() => parseMessage(`{"op":"library.run","id":"${ID}","values":{"__proto__":"x"}}`)).toThrow(BridgeError);
   });
 
   it("agent.answer with an unknown choice is refused", () => {

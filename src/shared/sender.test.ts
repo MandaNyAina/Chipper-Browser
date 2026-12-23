@@ -65,6 +65,14 @@ describe("the agent panel and the settings page", () => {
     expect(panel("https://agent/")).toBeNull();
   });
 
+  it("the library is its own sender, in a tab only", () => {
+    expect(tab("chipper://library/")).toBe("library-page");
+    expect(tab("chipper://library/", false)).toBeNull();
+    expect(tab("chipper://library/js/library.js")).toBeNull();
+    expect(panel("chipper://library/")).toBeNull();
+    expect(tab("https://library/")).toBeNull();
+  });
+
   it("settings in a tab is the settings page", () => {
     expect(tab("chipper://settings/")).toBe("settings-page");
   });

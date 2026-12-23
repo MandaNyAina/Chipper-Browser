@@ -17,17 +17,24 @@ const MAX_ENTRIES = 200;
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const UNREADABLE = "This file could not be read, so it is left untouched.";
+const BAD_RUN = "The last result of this entry could not be read, so it is left untouched. New results cannot be kept.";
 
 export type LibraryItem =
-  | { readonly id: string; readonly entry: Entry; readonly lastRun: RunResult | null }
+  /** `runError`: there is a last run, and why it cannot be read. */
+  | { readonly id: string; readonly entry: Entry; readonly lastRun: RunResult | null; readonly runError?: string }
   | { readonly id: string; readonly error: string };
 
 function isNotFound(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
+/** Whether the store may read and delete `<id>.json`: any other file may be the user's own. */
+export function isLibraryId(id: string): boolean {
+  return UUID.test(id);
+}
+
 function checkId(id: string): string {
-  if (!UUID.test(id)) {
+  if (!isLibraryId(id)) {
     throw new LibraryError("This is not a library id.");
   }
   return id;
@@ -72,7 +79,7 @@ export class LibraryStore {
     this.dir = join(profileDir, "library");
   }
 
-  /** Every `.json` file, those not taken or unreadable with why. A last run that cannot be read shows as none. */
+  /** Every `.json` file, those not taken or unreadable with why. */
   async list(): Promise<LibraryItem[]> {
     const items: LibraryItem[] = [];
     // One at a time: bounds the memory held while reading.
@@ -91,8 +98,12 @@ export class LibraryStore {
       try {
         const entry = await this.get(id);
         if (entry !== null) {
-          const lastRun = await readJson(this.runFile(id), parseRunResult).catch(() => null);
-          items.push({ id, entry, lastRun });
+          items.push(
+            await this.lastRun(id).then(
+              (lastRun) => ({ id, entry, lastRun }),
+              (error: unknown) => ({ id, entry, lastRun: null, runError: error instanceof LibraryError ? error.message : UNREADABLE }),
+            ),
+          );
         }
       } catch (error) {
         items.push({ id, error: error instanceof LibraryError ? error.message : UNREADABLE });
@@ -104,6 +115,15 @@ export class LibraryStore {
   /** `null` when there is no such entry. Throws {@link LibraryError} when it cannot be read. */
   async get(id: string): Promise<Entry | null> {
     return readJson(this.entryFile(checkId(id)), parseEntry);
+  }
+
+  /** `null` when it never ran. Throws {@link LibraryError} when its last result cannot be read. */
+  async lastRun(id: string): Promise<RunResult | null> {
+    try {
+      return await readJson(this.runFile(checkId(id)), parseRunResult);
+    } catch (cause) {
+      throw UUID.test(id) ? new LibraryError(BAD_RUN) : cause;
+    }
   }
 
   /** Saves a new entry and returns its id. */
@@ -134,7 +154,7 @@ export class LibraryStore {
       if ((await this.get(id)) === null) {
         throw new LibraryError("This entry no longer exists.");
       }
-      await readJson(this.runFile(id), parseRunResult);
+      await this.lastRun(id);
       await writeJson(this.runFile(id), result, parseRunResult);
     });
   }

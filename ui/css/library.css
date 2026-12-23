@@ -1,0 +1,310 @@
+/* chipper://library: the saved actions and tests. Tokens: tokens.css, forms.css. */
+
+body {
+  font-size: var(--t-body);
+  line-height: 1.5;
+}
+
+.page {
+  max-width: 820px;
+  margin: 0 auto;
+  padding: var(--s-8) var(--s-6) 96px;
+}
+
+h1 {
+  margin: 0 0 var(--s-2);
+  font-size: var(--t-display);
+  font-weight: var(--w-bold);
+  line-height: 1.1;
+  letter-spacing: var(--track-display);
+}
+
+/* Takes the focus when the last entry is deleted, for assistive technology only. */
+h1:focus {
+  outline: none;
+}
+
+h2 {
+  margin: var(--s-6) 0 var(--s-3);
+  font-size: 20px;
+  font-weight: var(--w-bold);
+}
+
+h3 {
+  margin: var(--s-5) 0 var(--s-2);
+  font-size: 15px;
+  font-weight: var(--w-bold);
+}
+
+p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.lead {
+  max-width: 60ch;
+}
+
+.banner {
+  margin-top: var(--s-5);
+}
+
+/* ------------------------------------------------------------------ list */
+
+.list {
+  margin: 0;
+  padding: 0;
+  border-radius: var(--r-md);
+  background: var(--p-surface);
+  list-style: none;
+}
+
+.item + .item {
+  border-top: 1px solid var(--p-line);
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-2) var(--s-3) var(--s-2) var(--s-1);
+}
+
+.toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+  padding: var(--s-1) var(--s-2);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  text-align: left;
+  transition: background-color var(--m-out) var(--ease);
+}
+
+.toggle:hover {
+  background: var(--p-hover);
+}
+
+.toggle .icon {
+  color: var(--p-muted);
+  transition: transform var(--m-hover) var(--ease);
+}
+
+.toggle[aria-expanded="true"] .icon {
+  transform: rotate(90deg);
+}
+
+.toggle-text,
+.broken-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.broken-text {
+  padding: var(--s-1) var(--s-3);
+}
+
+.name,
+.about {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.name {
+  unicode-bidi: isolate;
+}
+
+.about,
+.broken-text .muted {
+  color: var(--p-muted);
+  font-size: var(--t-small);
+}
+
+.state {
+  font-weight: var(--w-medium);
+}
+
+.state.good {
+  color: var(--p-accent);
+}
+
+.state.bad {
+  color: var(--p-danger);
+}
+
+.run {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  padding: 0 var(--s-4) 0 var(--s-3);
+}
+
+.line .run {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--p-line);
+  color: inherit;
+}
+
+.line .run:hover {
+  background: var(--p-hover);
+}
+
+.run[aria-disabled="true"] {
+  opacity: 0.6;
+}
+
+.delete {
+  display: flex;
+  gap: var(--s-2);
+}
+
+.delete .icon-btn {
+  color: var(--p-muted);
+}
+
+.delete .icon-btn:hover {
+  color: var(--p-danger);
+}
+
+/* ------------------------------------------------------------------ details */
+
+.details {
+  padding: 0 var(--s-5) var(--s-5) 44px;
+}
+
+.details > :first-child {
+  margin-top: var(--s-1);
+}
+
+.description {
+  white-space: pre-wrap;
+  unicode-bidi: isolate;
+}
+
+.note {
+  margin-top: var(--s-2);
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-sm);
+  background: var(--p-warn-tint);
+  color: var(--p-warn);
+}
+
+.problem {
+  color: var(--p-danger);
+}
+
+.problem:empty {
+  display: none;
+}
+
+.params label {
+  display: block;
+  margin: var(--s-3) 0 var(--s-1);
+  font-weight: var(--w-semibold);
+  overflow-wrap: anywhere;
+}
+
+.params .field {
+  display: block;
+  resize: vertical;
+}
+
+.params .problem,
+.params .run {
+  margin-top: var(--s-3);
+}
+
+.steps {
+  margin: 0;
+  padding: 0;
+  border-radius: var(--r-md);
+  background: var(--p-bg);
+  box-shadow: inset 0 0 0 1px var(--p-line);
+  list-style: none;
+  counter-reset: step;
+}
+
+.step {
+  position: relative;
+  padding: var(--s-2) var(--s-4) var(--s-2) 44px;
+  counter-increment: step;
+  font-size: 14px;
+}
+
+.step + .step {
+  border-top: 1px solid var(--p-line);
+}
+
+.step::before {
+  content: counter(step);
+  position: absolute;
+  left: var(--s-4);
+  color: var(--p-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Written by a page or the user: its own direction, lines kept. */
+.value {
+  unicode-bidi: isolate;
+  white-space: pre-wrap;
+}
+
+.param {
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  background: var(--p-accent);
+  color: var(--p-accent-ink);
+  font-size: 12px;
+  font-weight: var(--w-medium);
+}
+
+.read {
+  margin-top: var(--s-2);
+  border-radius: var(--r-md);
+  background: var(--p-bg);
+  box-shadow: inset 0 0 0 1px var(--p-line);
+}
+
+.read summary {
+  padding: var(--s-2) var(--s-4);
+  border-radius: var(--r-md);
+  font-weight: var(--w-semibold);
+  overflow-wrap: anywhere;
+}
+
+/* Text of a page: its own direction, lines kept. */
+.read-text {
+  max-height: 320px;
+  padding: var(--s-2) var(--s-4) var(--s-3);
+  border-top: 1px solid var(--p-line);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  unicode-bidi: isolate;
+  white-space: pre-wrap;
+}
+
+/* ------------------------------------------------------------------ empty */
+
+.empty {
+  display: grid;
+  justify-items: center;
+  gap: var(--s-1);
+  padding: var(--s-8) var(--s-4);
+  color: var(--p-muted);
+  text-align: center;
+}
+
+.empty .icon {
+  width: 32px;
+  height: 32px;
+  margin-bottom: var(--s-2);
+}
+
+.empty-title {
+  color: var(--p-ink);
+  font-weight: var(--w-semibold);
+}

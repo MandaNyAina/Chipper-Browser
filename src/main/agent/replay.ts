@@ -20,6 +20,8 @@ export interface ReplayDeps extends GateDeps {
   readonly uncertain?: Set<string>;
   /** Opens the tab that `tab` gives from then on. */
   openTab(): AgentTab;
+  /** A step begins, from 1. */
+  onStep?(step: number): void;
 }
 
 type StepOf<T extends LibraryStep["do"]> = Extract<LibraryStep, { do: T }>;
@@ -130,6 +132,7 @@ class Replay {
       }
       for (const [at, { step, template }] of ready.entries()) {
         index = at;
+        this.deps.onStep?.(at + 1);
         await this.take(step, template);
       }
       // The tab closes next, which would take back what the last step has just sent.

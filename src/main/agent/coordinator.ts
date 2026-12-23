@@ -12,7 +12,7 @@ import { isAccountHost } from "../../shared/agent-config";
 import { ruleFor } from "../../shared/agent-policy";
 import type { AgentToMain, MainToAgent } from "../../shared/agent-protocol";
 import type { Amount, Conversation } from "../../shared/agent-types";
-import { parseCleanup, type SaveChoices } from "../../shared/cleanup";
+import type { SaveChoices } from "../../shared/cleanup";
 import { LibraryError, type RunResult } from "../../shared/library";
 import { clipText } from "../../shared/text";
 import { newTabMemory, type Trace, TraceRecorder } from "../../shared/trace";
@@ -21,11 +21,12 @@ import type { AgentSettingsStore } from "../stores/agent-settings-store";
 import type { ApprovalStore } from "../stores/approval-store";
 import type { LibraryStore } from "../stores/library-store";
 import { Asides, type Usage } from "./asides";
-import { accountsOf, type AgentTab, StoppedError, TabClosedError } from "./gate";
+import { type AgentTab, StoppedError, TabClosedError } from "./gate";
 import { type ApprovalRequest, visible } from "./look";
-import { replay } from "./replay";
+import { NO_ENTRY, type Origins, Replays, type ReplayView } from "./replays";
 import { Run } from "./run";
-import { type Draft, draftOf, type EntryLabels, entryOf, mergeCleanup, stepsForModel } from "./saving";
+import { Saver } from "./saver";
+import type { Draft, EntryLabels } from "./saving";
 import { ToolRunner } from "./tool-runner";
 
 export type { ApprovalRequest } from "./look";
@@ -50,6 +51,8 @@ export interface AgentState {
   readonly error: string | null;
   /** The latest task of the conversation, once it ran to its end: it can be saved unless `blocked`. */
   readonly ended: { readonly id: string; readonly title: string; readonly blocked: string | null } | null;
+  /** The replay under way or, until something else starts, the last one. What waits is then its own. */
+  readonly replay: ReplayView | null;
 }
 
 export interface CoordinatorDeps {
@@ -71,7 +74,6 @@ export interface CoordinatorDeps {
 export const MAX_CALLS = 50;
 /** Longer than the limit the agent process sets itself. */
 const TEST_TIMEOUT_MS = 45_000;
-const CLEANUP_TIMEOUT_MS = 105_000;
 const MAX_TITLE_CHARS = 80;
 
 const NOT_READY = "no provider configured";
@@ -79,9 +81,7 @@ const DIED = "The agent stopped unexpectedly.";
 const FAILED = "The task failed.";
 const STOPPED = "The task was stopped. An action already under way may still have gone through: check the site.";
 const BUSY = "a task is already running";
-const NO_ENTRY = "This entry no longer exists.";
 const NOT_ENDED = "Only the latest task can be saved, once it ran to its end.";
-const BAD_CLEANUP = "What the AI proposed cannot be used. The steps are as they were recorded.";
 const NOT_SAVED = "The conversation could not be saved, so the task was stopped.";
 
 export class AgentCoordinator {
@@ -104,7 +104,27 @@ export class AgentCoordinator {
   private readonly known = new WeakSet<AgentLink>();
   private readonly asides = new Asides(() => this.connect());
 
-  constructor(private readonly deps: CoordinatorDeps) {}
+  private readonly replays: Replays;
+  private readonly saver: Saver;
+
+  constructor(private readonly deps: CoordinatorDeps) {
+    this.replays = new Replays({
+      ...deps,
+      uncertain: this.uncertain,
+      changed: () => {
+        this.notify();
+      },
+    });
+    this.saver = new Saver({
+      ...deps,
+      asides: this.asides,
+      traceOf: (id) => this.endedTrace(id),
+      throwIfNotReady: () => {
+        this.throwIfNotReady();
+      },
+      refusal: (message, cause) => new CoordinatorError(message, { cause }),
+    });
+  }
 
   /** Whether a task can start. With settings that cannot be read, no account would be protected. */
   ready(): boolean {
@@ -121,6 +141,7 @@ export class AgentCoordinator {
       question: run?.asked ? { id: run.asked.id, text: visible(run.asked.text) } : null,
       error: this.error,
       ended: this.endedState(),
+      replay: this.replays.view(),
     };
   }
 
@@ -154,54 +175,39 @@ export class AgentCoordinator {
 
   /** What would be saved. Throws when the choices cannot be applied. */
   draft(id: string, choices: SaveChoices): Draft {
-    return draftOf(this.endedTrace(id), choices, accountsOf(this.deps.settings));
+    return this.saver.draft(id, choices);
   }
 
   /** Saves the latest task in the library. */
-  async save(id: string, choices: SaveChoices, labels: EntryLabels): Promise<void> {
-    const entry = entryOf(this.endedTrace(id), choices, labels);
-    if (this.deps.library === undefined) {
-      throw new CoordinatorError("There is no library.");
-    }
-    await this.deps.library.add(entry);
+  save(id: string, choices: SaveChoices, labels: EntryLabels): Promise<void> {
+    return this.saver.save(id, choices, labels);
+  }
+
+  /** Has the model propose what to leave out and which values to name: see {@link Saver.cleanUp}. */
+  cleanUp(id: string, choices: SaveChoices): ReturnType<Saver["cleanUp"]> {
+    const { conversation } = this;
+    return this.saver.cleanUp(id, choices, (usage) => {
+      this.countAside(conversation, usage);
+    });
   }
 
   /**
-   * Asks the model which steps to leave out and which values to name. It is given the steps left,
-   * without the text of their rows. Gives the user's choices with the model's added.
+   * Has the model analyze what the replay shown has read, in a new conversation. It starts with the
+   * accounts the replay read: nothing may leave them unasked there either.
    */
-  async cleanUp(id: string, choices: SaveChoices): Promise<{ choices: SaveChoices; name: string; description: string }> {
-    const steps = stepsForModel(this.endedTrace(id), choices);
-    if (this.deps.settings.keyPending) {
-      await this.deps.settings.unlock();
+  async analyze(runId: string): Promise<void> {
+    if (this.current !== null) {
+      throw new CoordinatorError(BUSY);
     }
-    this.throwIfNotReady();
-    const config = this.deps.settings.credentials();
-    if (config === null) {
-      throw new CoordinatorError(NOT_READY);
-    }
-    const { conversation } = this;
-    const answer = await this.asides.ask(
-      (runId) => ({ type: "cleanup", runId, config, steps }),
-      CLEANUP_TIMEOUT_MS,
-      (usage) => {
-        this.countAside(conversation, usage);
-      },
-    );
-    if (answer.type === "error") {
-      throw new CoordinatorError(answer.message);
-    }
-    const trace = this.endedTrace(id);
-    try {
-      const cleanup = parseCleanup(answer.type === "cleaned" ? answer.proposal : null);
-      return { choices: mergeCleanup(trace, choices, cleanup), name: cleanup.name, description: cleanup.description };
-    } catch (cause) {
-      throw new CoordinatorError(BAD_CLEANUP, { cause });
-    }
+    const { title, prompt, origins } = this.replays.findings(runId);
+    await this.ask(prompt, null, { title, origins });
   }
 
-  /** Starts a task, in a new conversation or in a saved one. Settles once it runs. */
-  async ask(prompt: string, conversationId: string | null): Promise<void> {
+  /**
+   * Starts a task, in a new conversation or in a saved one. Settles once it runs. `from`: what a new
+   * conversation starts with.
+   */
+  async ask(prompt: string, conversationId: string | null, from: Beginning | null = null): Promise<void> {
     if (this.current !== null) {
       throw new CoordinatorError(BUSY);
     }
@@ -221,10 +227,11 @@ export class AgentCoordinator {
     );
     this.current = run;
     this.error = null;
+    this.replays.clear();
     this.record();
     this.notify();
     try {
-      await this.start(run, prompt);
+      await this.start(run, prompt, from);
     } catch (error) {
       if (run.over) {
         return; // Stopped meanwhile: the state says so.
@@ -257,8 +264,9 @@ export class AgentCoordinator {
     run.conversation = files.create("");
     this.current = run;
     this.error = null;
+    this.replays.begin(run);
     // The run before may still be ending an action.
-    const result = this.previous.then(() => this.replay(run, library, id, values));
+    const result = this.previous.then(() => this.replay(run, id, values));
     run.work = result.then(
       () => undefined,
       () => undefined,
@@ -317,7 +325,8 @@ export class AgentCoordinator {
 
   stop(): void {
     if (this.current !== null) {
-      this.finish(this.current, STOPPED, true);
+      // A replay says it in its result.
+      this.finish(this.current, this.current.isReplay ? null : STOPPED, true);
     }
   }
 
@@ -460,7 +469,7 @@ export class AgentCoordinator {
     }
   }
 
-  private async start(run: Run, prompt: string): Promise<void> {
+  private async start(run: Run, prompt: string, from: Beginning | null): Promise<void> {
     // The run before may still be ending an action, and saving it.
     await this.previous;
     run.throwIfOver();
@@ -469,9 +478,13 @@ export class AgentCoordinator {
     run.throwIfOver();
     this.throwIfNotReady();
     const { conversationId } = run;
-    const conversation = conversationId === null ? files.create(prompt) : await files.get(conversationId);
+    const conversation = conversationId === null ? files.create(from?.title ?? prompt) : await files.get(conversationId);
     if (conversation === null) {
       throw new CoordinatorError("This conversation cannot be read.");
+    }
+    if (conversationId === null && from !== null) {
+      conversation.visitedOrigins.push(...from.origins.visitedOrigins);
+      conversation.taintedOrigins.push(...from.origins.taintedOrigins);
     }
     const memory = await files.memory();
     run.throwIfOver();
@@ -511,27 +524,11 @@ export class AgentCoordinator {
     run.link.send({ type: "start", runId: run.id, config, skillsDir, memory, history, prompt });
   }
 
-  private async replay(run: Run, library: Pick<LibraryStore, "get" | "setLastRun">, id: string, values: Readonly<Record<string, string>>): Promise<RunResult> {
-    const { allowLoopback, approvals, openTab, settings } = this.deps;
+  private async replay(run: Run, id: string, values: Readonly<Record<string, string>>): Promise<RunResult> {
     let failure: string | null = null;
     try {
-      const entry = await library.get(id);
-      if (entry === null) {
-        throw new LibraryError(NO_ENTRY);
-      }
-      const result = await replay(entry, values, {
-        run,
-        approvals,
-        allowLoopback,
-        uncertain: this.uncertain,
-        accounts: () => accountsOf(settings),
-        tab: () => run.tab,
-        openTab: () => (run.tab = openTab()),
-      });
-      run.tab?.release();
-      await library.setLastRun(id, result).catch((error: unknown) => {
-        failure = `The result could not be saved. ${error instanceof LibraryError ? error.message : ""}`.trim();
-      });
+      const { result, problem } = await this.replays.perform(run, id, values);
+      failure = problem;
       return result;
     } catch (cause) {
       failure = cause instanceof LibraryError ? cause.message : FAILED;
@@ -697,6 +694,11 @@ function countTokens({ tokens }: Conversation, { input, output }: { readonly inp
 function titleOf({ messages }: Conversation): string {
   const text = messages.findLast(({ role }) => role === "user")?.text ?? "";
   return clipText(text.replace(/[\s\p{Cc}]+/gu, " ").trim(), MAX_TITLE_CHARS);
+}
+
+interface Beginning {
+  readonly title: string;
+  readonly origins: Origins;
 }
 
 /** What the coordinator refused. `message` is shown to the user. */
