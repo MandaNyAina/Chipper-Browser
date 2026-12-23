@@ -13,6 +13,7 @@ npm test              # vitest
 npm run e2e:driver    # the agent's tab driver against hostile local pages, in a real Electron
 npm run e2e:agent-tab # the agent's tabs, process and coordinator together, in a real Electron
 npm run e2e:agent     # the real app from end to end: scripted model, local pages, own profiles
+npm run e2e:requests  # how the DevTools protocol treats requests, on a local site, in a real Electron
 npm run e2e:packaged  # the agent in the packaged app (after `npm run package`), in another home folder
 npm start             # build + run
 npm run package       # build + out/Chipper Browser-darwin-<arch>/*.app (ad-hoc signed)
@@ -63,6 +64,24 @@ Install by copying the `.app` into `/Applications`. Data lives in
 - **A tab the agent used keeps `disableDialogs`** (a `webPreferences` field, fixed at creation). When
   the agent lets go of a tab the user used or is looking at, the debugger is detached and the tab is
   throttled and hidden as usual, but its page still cannot show `alert` or `confirm`. Other tabs close.
+
+## Requests: what the protocol does
+
+Seen with Electron 45.8.2 by `npm run e2e:requests`, which fails when one of these stops being true.
+
+| # | Question | Answer |
+|---|---|---|
+| 1 | `fetch` from `Page.createIsolatedWorld` | The site's `Origin`, `Sec-Fetch-Site: same-origin`, the HttpOnly cookie. A `window.fetch` patched by the page is not called. |
+| 2 | The page's CSP | It applies: `connect-src 'none'` gives `TypeError: Failed to fetch`, nothing leaves, and the page gets a `securitypolicyviolation` event with the address. |
+| 3 | `urlFragment` | Holds the nonce in `Network.requestWillBeSent` and `Fetch.requestPaused`, with the same `networkId`. Not in the URLs of the protocol, the site's log, the answer's `url` or the page's resource timings. `webRequest` listeners do see it. |
+| 4 | Redirects under `Fetch.enable` `*` | One pause per hop, before it leaves, with the same `networkId`; `failRequest` keeps the hop from leaving. The fragment is **not** reliable after the first hop: a site replaces it with a `Location` that has its own. A hop that needs a preflight pauses first as an `OPTIONS` with another `networkId` and no `redirectedRequestId`; only `initiator.requestId` of its `Network.requestWillBeSent` names our request. |
+| 5 | The page's own requests meanwhile | All go through once continued (fetch, XHR, script, frames, navigation). What `webRequest` blocks pauses too, and stays blocked once continued. |
+| 6 | CORS preflight | Pauses, before the request, with the nonce and a `networkId` of its own. The request pauses after the `OPTIONS` was answered. Refusing the `OPTIONS` stops both. |
+| 7 | Service worker | It never answers the isolated world, bypass or not. `Network.setBypassServiceWorker` also takes the worker from the page's own requests while it is on. |
+| 8 | `getResponseBody` at `loadingFinished` | The body, also when the page leaves right after (10 of 10 to its own site, 10 of 10 to another). Over `maxResourceBufferSize`: "Request content was evicted from inspector cache". Asked after the page left: "No resource with given identifier found". |
+| 9 | `getRequestPostData` | Whole. Text is already in the event (300,000 characters seen); a `Blob`, a form with a file and a body over `maxPostDataSize` are not (`hasPostData` is true). |
+| 10 | A stream read with `getReader()` | One chunk at a time in a view that is not shown, also after `Fetch.disable`. `AbortController` closes the connection at the site. (The page reports `visible`: agent tabs have `backgroundThrottling: false`.) |
+| 11 | `Network.getCookies` | HttpOnly values included, but only the cookies of the page's address: one with `Path=/api` is missing unless that address is in `urls`. |
 
 ## Ad engine: timing, cost and failure policy
 
