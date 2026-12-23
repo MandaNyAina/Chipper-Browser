@@ -77,18 +77,18 @@ avec un délai maximum (60 s par défaut, réglable par étape). Un chat en WebS
 on attend que le texte ne change plus. Délai dépassé : `échoué`, avec ce qui a été reçu.
 
 ## Précisions (après relecture technique ; elles complètent ou remplacent ce qui précède)
-Trois points attendent la décision de l'utilisateur ; la proposition est écrite ici.
+Les trois premiers points ont été validés par l'utilisateur le 2026-12-23.
 
-1. **Portée d'« Always » (à valider).** La règle fige tout (adresse et paramètres, en-têtes, forme et valeurs
+1. **Portée d'« Always ».** La règle fige tout (adresse et paramètres, en-têtes, forme et valeurs
    du corps) sauf les champs que l'utilisateur marque comme variables sur la carte. Pas d'« Always » pour ce
    qui peut être un paiement, un lot GraphQL, une opération connue par sa seule empreinte, ou une requête
    qu'on ne sait pas lire entièrement.
-2. **Secrets (à valider) : protection au mieux, pas garantie.** Rien n'est enregistré pendant que
+2. **Secrets : protection au mieux, pas garantie.** Rien n'est enregistré pendant que
    l'utilisateur a la main ; les corps contenant la valeur d'un champ mot de passe ou carte ne sont pas
    montrés ; toute valeur égale à un cookie, une entrée de stockage ou un en-tête d'authentification vu est
    masquée, y compris encodée ; les longues chaînes d'aspect aléatoire sont masquées. Le reste est un risque
    écrit dans le README.
-3. **Destination d'une référence (à valider).** Une référence ne part que là où la page elle-même a été vue
+3. **Destination d'une référence.** Une référence ne part que là où la page elle-même a été vue
    envoyer cette valeur (même origine, même en-tête ou champ), y compris vers une autre origine dans ce cas,
    jamais dans une adresse. La carte la nomme, et sa valeur est masquée dans les réponses.
 
