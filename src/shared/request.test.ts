@@ -79,10 +79,12 @@ describe("parseRequest", () => {
     ["a parameter as the method, in JSON", { ...json({ _method: "" }), holes: [{ at: "/body/_method", param: "x", type: "string" }] }],
     ["a parameter as the method, in a form", { ...POST, body: { type: "form", fields: [["_method", ""]] }, holes: [{ at: "/body/0", param: "x", type: "string" }] }],
     ["a reference as the method", { ...json({ _method: "" }), holes: [{ at: "/body/_method", value: meta }] }],
-    ["a parameter as the operation", { ...json({ query: "" }), holes: [{ at: "/body/query", param: "x", type: "string" }] }],
-    ["a parameter as the operation, in a form", { ...POST, body: { type: "form", fields: [["query", ""]] }, holes: [{ at: "/body/0", param: "x", type: "string" }] }],
+    ["a parameter as the operation", { ...json({ query: "", variables: {} }), holes: [{ at: "/body/query", param: "x", type: "string" }] }],
+    ["a parameter as the operation, in a form", { ...POST, body: { type: "form", fields: [["query", ""], ["operationName", "A"]] }, holes: [{ at: "/body/0", param: "x", type: "string" }] }],
     ["a parameter as the operation, in a batch", { ...json([{ query: "" }]), holes: [{ at: "/body/0/query", param: "x", type: "string" }] }],
-    ["a parameter as the operation's name", { ...json({ operationName: "" }), holes: [{ at: "/body/operationName", param: "x", type: "string" }] }],
+    ["a parameter as the operation, at a GraphQL path", { ...json({ query: "" }), url: `${SITE}/graphql`, holes: [{ at: "/body/query", param: "x", type: "string" }] }],
+    ["a parameter as the operation, in the address", { ...GET, url: `${SITE}/graphql?query=`, holes: [{ at: "/query/0", param: "x", type: "string" }] }],
+    ["a parameter as the operation's name", { ...json({ query: "{ a }", operationName: "" }), holes: [{ at: "/body/operationName", param: "x", type: "string" }] }],
     ["a parameter as the operation's hash", { ...json({ extensions: { hash: "" } }), holes: [{ at: "/body/extensions/hash", param: "x", type: "string" }] }],
     ["a body on GET", { ...GET, body: { type: "json", value: {} } }],
     ["a body on HEAD", { ...GET, method: "HEAD", body: { type: "json", value: {} } }],
@@ -210,6 +212,30 @@ describe("fillRequest", () => {
   });
 });
 
+describe("a search is not an operation", () => {
+  const hole = (at: string): object[] => [{ at, param: "x", type: "string" }];
+  const form = (name: string): object => ({ ...POST, body: { type: "form", fields: [[name, ""]] }, holes: hole("/body/0") });
+  it.each([
+    ["query in JSON", { ...json({ query: "", page: 1 }), holes: hole("/body/query") }],
+    ["query, null, in JSON", { ...json({ query: null }), holes: hole("/body/query") }],
+    ["query in the address", { ...GET, url: `${SITE}/search?query=`, holes: hole("/query/0") }],
+    ["query in a form", form("query")],
+    ["operationName in a form", form("operationName")],
+    ["extensions in a form", form("extensions")],
+  ])("%s takes a parameter, but not an operation", (name, raw) => {
+    const spec = parseRequest(raw);
+    const filled = fillRequest(spec, { x: "l'été, red shoes?" });
+    expect(operationOf(filled)).toBeNull();
+    if (name.startsWith("query")) {
+      expect(() => fillRequest(spec, { x: "mutation { pay }" })).toThrow(RequestError);
+      expect(() => fillRequest(spec, { x: "{ a" })).toThrow(RequestError);
+    }
+  });
+  it("a hash as extensions is refused", () => {
+    expect(() => fillRequest(parseRequest(form("extensions")), { x: '{"persistedQuery":{}}' })).toThrow(RequestError);
+  });
+});
+
 describe("fieldsOf", () => {
   it("tells every part of the request, empty ones included", () => {
     const spec = parseRequest({
@@ -297,9 +323,9 @@ describe("fingerprint", () => {
     const pairs: [string, (value: string) => unknown][] = [
       ["/body/_method", (value) => json({ _method: value })],
       ["/body/0", (value) => ({ ...POST, body: { type: "form", fields: [["_method", value]] } })],
-      ["/body/0", (value) => ({ ...POST, body: { type: "form", fields: [["query", value]] } })],
-      ["/body/query", (value) => json({ query: value })],
-      ["/body/Query", (value) => json({ Query: value })],
+      ["/body/0", (value) => ({ ...POST, body: { type: "form", fields: [["query", `{${value}}`]] } })],
+      ["/body/query", (value) => json({ query: `{${value}}` })],
+      ["/body/Query", (value) => json({ Query: value, variables: {} })],
       ["/body/operationName", (value) => json({ query: "{ a }", operationName: value })],
       ["/body/extensions/hash", (value) => json({ extensions: { hash: value } })],
       ["/body/0/query", (value) => json([{ query: value }])],
@@ -311,6 +337,10 @@ describe("fingerprint", () => {
     const search = (words: string): string => print({ ...GET, url: `${SITE}/search?query=${words}` }, ["/query/0"]);
     expect(search("shoes")).toBe(search("hats"));
     expect(search("shoes")).not.toBe(search("mutation{a}"));
+    const body = (words: string): string => print(json({ query: words }), ["/body/query"]);
+    expect(body("shoes")).toBe(body("hats"));
+    expect(body("mutation{b}")).not.toBe(body("{a}"));
+    expect(body("mutation{b}")).not.toBe(body("shoes"));
     const inside = (words: string): string => print(json({ query: { match: words }, variables: { a: words } }), ["/body/query/match", "/body/variables/a"]);
     expect(inside("shoes")).toBe(inside("hats"));
   });
@@ -352,8 +382,10 @@ describe("operationOf", () => {
     ["query A { a ? }", {}, "opaque"],
     ["fragment F on T { a }", {}, "opaque"],
     ["type T { a: Int }", {}, "opaque"],
-    ["shoes", {}, "opaque"],
-    ["", {}, "opaque"],
+    ["shoes", {}, null],
+    ["", {}, null],
+    ["shoes", { variables: {} }, "opaque"],
+    ["shoes", { operationName: "A" }, "opaque"],
   ])("reads %j with %j", (query, rest, expected) => {
     expect(read(query, rest)).toEqual(expected);
   });
@@ -387,6 +419,7 @@ describe("operationOf", () => {
     expect(read("application/vnd.api+json", "a")).toBe("opaque");
     expect(read("text/plain", ' {"query": ')).toBe("opaque");
     expect(read("text/csv", "a,b")).toBeNull();
+    expect(read("application/graphql", "shoes")).toBe("opaque");
   });
 
   it("is null for what is not GraphQL, and opaque when a hole hides it", () => {

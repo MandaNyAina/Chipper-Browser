@@ -469,18 +469,21 @@ function bodyNameOf(spec: RequestSpec, keys: readonly string[]): string | null {
   return (spec.body?.type === "json" && Array.isArray(spec.body.value) ? keys[1] : keys[0]) ?? null;
 }
 
-/** Whether a place chooses the GraphQL operation. What is inside a `query` that is an object does not. */
+/**
+ * Whether a place chooses the operation of a GraphQL request. In any other request, `query` is a
+ * search. What is inside a `query` that is an object chooses nothing.
+ */
 function choosesOperation(spec: RequestSpec, place: Place): boolean {
+  let name: string | null | undefined;
+  let isInside = false;
   if (place.in === "query") {
-    const name = [...new URL(spec.url).searchParams.keys()][place.index]?.toLowerCase() ?? "";
-    return OPERATION_NAMES.has(name) && operationOf(spec) !== null;
+    name = [...new URL(spec.url).searchParams.keys()][place.index];
+  } else if (place.in === "body") {
+    name = bodyNameOf(spec, place.keys);
+    isInside = place.keys.length > (spec.body?.type === "json" && Array.isArray(spec.body.value) ? 2 : 1);
   }
-  const name = place.in === "body" ? bodyNameOf(spec, place.keys)?.toLowerCase() : undefined;
-  if (place.in !== "body" || name === undefined || !OPERATION_NAMES.has(name)) {
-    return false;
-  }
-  const isInside = place.keys.length > (spec.body?.type === "json" && Array.isArray(spec.body.value) ? 2 : 1);
-  return name !== "query" || !isInside;
+  const plain = name?.toLowerCase() ?? "";
+  return OPERATION_NAMES.has(plain) && !(plain === "query" && isInside) && operationOf(spec) !== null;
 }
 
 function choosesMethod(spec: RequestSpec, place: Place): boolean {
@@ -527,7 +530,7 @@ function holeOf(raw: unknown, spec: RequestSpec): Hole {
     }
     return { at, value: refOf(data.value) };
   }
-  if (place.in === "body" && choosesOperation(spec, place)) {
+  if (choosesOperation(spec, place)) {
     throw new RequestError("The GraphQL operation must be written out.");
   }
   const { param } = data;
@@ -610,6 +613,11 @@ export function fillRequest(spec: RequestSpec, values: Readonly<Record<string, s
   const [before, after] = [new URL(spec.url), new URL(filled.url)];
   if (before.origin !== after.origin || pathOf(spec.url).length !== pathOf(filled.url).length || queryOf(spec.url).length !== queryOf(filled.url).length) {
     throw new RequestError("A value would change the address.");
+  }
+  // A search was approved: its words must not make it an operation.
+  const places = spec.holes.flatMap((hole) => ("param" in hole ? [placeOf(hole.at)] : []));
+  if (places.some((place) => place !== null && choosesOperation(filled, place))) {
+    throw new RequestError("A value would be a GraphQL operation.");
   }
   return filled;
 }
@@ -923,10 +931,28 @@ function bodyParts(spec: RequestSpec, isHole: (at: string) => boolean): Part[] |
   return isRecord(json) ? Object.entries(json as JsonObject).map(([name, value]) => [name, isHole(pointer("body", name)) ? HIDDEN : value]) : [];
 }
 
-/** `?query=red+shoes` is a search: no server can run it. */
-function isPlainSearch(value: Part[1] | undefined): boolean {
-  const first = typeof value === "string" ? tokensOf(value)?.[0] : undefined;
-  return first?.kind === "name" && first.text !== "fragment" && !OPERATIONS.some((one) => one === first.text);
+/** Whether a field that is alone of its kind runs nothing: `query=red+shoes` is a search. */
+function isOrdinary([name, value]: Part): boolean {
+  if (value === HIDDEN) {
+    return false;
+  }
+  switch (name) {
+    case "query":
+      // No operation is without a brace.
+      return typeof value !== "string" || !value.includes("{");
+    case "operationname":
+      return true;
+    case "extensions":
+      return !/persisted|hash/iu.test(JSON.stringify(value));
+    default:
+      return false;
+  }
+}
+
+/** Whether the path or the type of the body says GraphQL. */
+function isToldGraphql({ url, headers, body }: RequestSpec): boolean {
+  const types = [headers["content-type"] ?? "", body?.type === "text" ? body.contentType : ""];
+  return /graphql|gql/iu.test(new URL(url).pathname) || types.some((type) => /graphql/iu.test(essence(type)));
 }
 
 /**
@@ -944,9 +970,8 @@ export function operationOf(spec: RequestSpec): Operation | "batch" | "opaque" |
   const parts = [...known(inAddress), ...known(inBody)];
   const queries = parts.filter(([name]) => name === "query").map(([, value]) => value);
   const [query] = queries;
-  const isOther = parts.length === 0 || (parts.length === 1 && ((typeof query === "object" && query !== null) || (known(inBody).length === 0 && isPlainSearch(query))));
-  if (isOther) {
-    return /graphql|gql/iu.test(new URL(spec.url).pathname) ? "opaque" : null;
+  if (parts.every(isOrdinary) && parts.length <= 1) {
+    return isToldGraphql(spec) ? "opaque" : null;
   }
   // `""` and `null` name nothing. Two names, or two texts: which one the server takes is not known.
   const names = new Set(parts.filter(([name, value]) => name === "operationname" && value !== "" && value !== null).map(([, value]) => value));
