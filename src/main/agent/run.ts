@@ -6,7 +6,7 @@
 import type { ActionFacts, AskReason, Conversation } from "../../shared/agent-types";
 import type { AgentLink } from "./coordinator";
 import { type AgentTab, type RunControl, StoppedError, type Takeover } from "./gate";
-import { type Action, type ApprovalRequest, type Look, requestFor } from "./look";
+import { type Action, type ApprovalRequest, type EntryProgress, type Look, requestFor } from "./look";
 import type { ToolRunner } from "./tool-runner";
 
 interface Waiting<T> {
@@ -34,6 +34,8 @@ export class Run implements RunControl {
   calls = 0;
   /** The tab of the entry being replayed, by itself or within a task. That of a task is the conversation's. */
   tab: AgentTab | null = null;
+  /** The entry that this task runs now, told on what it asks. */
+  within: EntryProgress | null = null;
   /** The tool calls so far, one after the other. Never rejects. */
   work: Promise<void> = Promise.resolve();
   approval: PendingApproval | null = null;
@@ -139,7 +141,7 @@ export class Run implements RunControl {
   }
 
   async approve(call: Action, look: Look, reason: AskReason, mayBeDone: boolean): Promise<boolean> {
-    const request = requestFor(globalThis.crypto.randomUUID(), call, look, reason, { rulesWork: this.rulesWork(), mayBeDone });
+    const request = requestFor(globalThis.crypto.randomUUID(), call, look, reason, { rulesWork: this.rulesWork(), mayBeDone, within: this.within });
     const { facts } = look;
     try {
       return await this.wait<boolean>((settle) => {

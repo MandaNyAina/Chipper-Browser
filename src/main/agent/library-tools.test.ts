@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { Entry, LibraryStep, RunResult } from "../../shared/library";
 import { TraceRecorder } from "../../shared/trace";
 import type { LibraryItem } from "../stores/library-store";
-import { TabClosedError } from "./gate";
 import { LibraryTools } from "./library-tools";
 
 const OPEN: LibraryStep = { do: "open", url: "https://shop.example/" };
@@ -103,7 +102,14 @@ describe("run", () => {
     expect((await make([item("a1")], {}, { problem: "The result could not be saved." }).tools.run("a1", {})).note).toContain("could not be saved");
   });
 
-  it("ends the task when the user closed the tab", async () => {
-    await expect(make([item("a1")], { status: "failed" }, { isTabClosed: true }).tools.run("a1", {})).rejects.toBeInstanceOf(TabClosedError);
+  it("tells when the user closed the tab, with what was done", async () => {
+    const result = await make([item("a1")], { status: "failed", step: 1, reason: "the tab was closed" }, { isTabClosed: true }).tools.run("a1", {});
+    expect(result).toMatchObject({ status: "failed", isTabClosed: true, note: "See an order: failed at step 1: the tab was closed" });
+  });
+
+  it("a sign-in asked for after the first step warns that something may already be sent", async () => {
+    const at = async (step: number) => (await make([item("a1")], { status: "sign-in", step }).tools.run("a1", {})).content;
+    expect(await at(1)).not.toContain("already");
+    expect(await at(3)).toMatch(/may already have sent[^.]*\. Check/u);
   });
 });

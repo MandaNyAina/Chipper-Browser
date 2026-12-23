@@ -31,6 +31,7 @@ let links: number;
 let land: (() => void) | null;
 let holdsClick: boolean;
 let isLost: boolean;
+let isTabClosed: boolean;
 let tell: (message: AgentToMain) => void;
 let sent: MainToAgent[];
 
@@ -52,8 +53,12 @@ function tabOf(id: number): AgentTab {
     snapshot: () => Promise.resolve("Send"),
     targetFor: () => Promise.resolve(null),
     readText: () => Promise.resolve("Sales: 12"),
-    find: () => Promise.resolve({ ref: "e1" }),
-    inspect: () => Promise.resolve(inspected),
+    find: ({ role }) => Promise.resolve({ ref: role === "textbox" ? "e2" : "e1" }),
+    inspect: (ref) => Promise.resolve(ref === "e2" ? { ...inspected, element: { ...inspected.element, role: "textbox", name: "Note", tag: "input", inputType: "text" } } : inspected),
+    type: (_ref, text) => {
+      done.push(`type ${text}`);
+      return Promise.resolve();
+    },
     click: async () => {
       if (holdsClick) {
         await new Promise<void>((resolve) => (land = resolve));
@@ -68,7 +73,7 @@ function tabOf(id: number): AgentTab {
     webContentsId: id,
     driver: driver as BrowserDriver,
     owns: (other) => other === id,
-    closed: () => false,
+    closed: () => isTabClosed,
     release: () => {
       released += 1;
     },
@@ -87,7 +92,7 @@ beforeEach(async () => {
   released = links = 0;
   nextTab = 7;
   land = null;
-  holdsClick = isLost = false;
+  holdsClick = isLost = isTabClosed = false;
   sent = [];
   agent = new AgentCoordinator({
     link: () => {
@@ -467,4 +472,58 @@ it("the user in the tab of an entry the agent runs pauses it, and no longer once
   // They kept that tab: it is theirs.
   agent.userActed(7);
   expect(agent.state().paused).toBe(false);
+});
+
+const typeStep = (text: string): LibraryStep => ({ do: "type", target: { role: "textbox", name: "Note", within: [], frame: SHOP }, text });
+
+it("a card within an entry the agent runs says which one, with what values, and all it typed", async () => {
+  const card = "4111 1111 1111 1111";
+  const id = await library.add({
+    version: 1, name: "Send\u202e a note", kind: "action", description: "", needsUser: false,
+    params: [{ name: "to" }, { name: "sign", default: "Ann" }, { name: "ref" }],
+    steps: [OPEN, typeStep("Dear {to}"), typeStep("From {sign}"), typeStep("Fixed"), typeStep("{ref}"), SEND],
+  });
+  const { send, answerTo } = await task();
+  const callId = send("run_action", { id, values: { to: 'Bob" \u202e', ref: card } });
+  await until(() => agent.state().approval !== null);
+  const context = agent.state().approval?.context;
+  const hidden = "(hidden: it may be a card number or a key)";
+  expect(context).toEqual([
+    'Part of the saved action "Send\ufffd a note", step 6',
+    'to: "Bob\\" \ufffd"',
+    `ref: ${hidden}`,
+    'Typed in "Note": "Dear Bob\\" \ufffd"',
+    'Typed in "Note": "From Ann"',
+    'Typed in "Note": "Fixed"',
+    `Typed in "Note": ${hidden}`,
+  ]);
+  await agent.answer(agent.state().approval?.id ?? "", "once", null);
+  await until(() => answerTo(callId) !== undefined);
+  // What the agent then does itself is no part of the entry.
+  send("open_url", { url: `${SHOP}/` });
+  send("remember", { note: "x" });
+  await until(() => agent.state().approval !== null);
+  expect(agent.state().approval?.context).toEqual([]);
+});
+
+it("a replay by itself has no context on its card: the panel shows its steps", async () => {
+  const result = agent.run(await add(OPEN, SEND), {});
+  await until(() => agent.state().approval !== null);
+  expect(agent.state().approval?.context).toEqual([]);
+  agent.stop();
+  await result;
+});
+
+it("closing the tab of an entry ends the task, and its step is kept", async () => {
+  const id = await add(OPEN, SEND);
+  const { send } = await task();
+  send("run_action", { id });
+  await until(() => agent.state().approval !== null);
+  isTabClosed = true;
+  await agent.answer(agent.state().approval?.id ?? "", "once", null);
+  await until(() => !agent.state().running);
+  await agent.flush();
+  expect(agent.state().error).toContain("tab was closed");
+  const conversation = await files.get(agent.state().conversation?.id ?? "");
+  expect(conversation?.steps).toMatchObject([{ tool: "run_action", status: "failed", summary: expect.stringContaining("Sales: failed at step 2") as string }]);
 });

@@ -616,9 +616,12 @@ export class AgentCoordinator {
       return;
     }
     try {
-      const { step, ok, content, image } = await run.tools.execute(call.name, call.args);
+      const { step, ok, content, image, isTabClosed } = await run.tools.execute(call.name, call.args);
       run.conversation.steps.push(step);
       run.throwIfOver(); // The end of the run saves the step.
+      if (isTabClosed === true) {
+        throw new TabClosedError();
+      }
       // Before the answer: if this fails, the agent never sees what an account's page said.
       await this.keep(run.conversation);
       this.send(run, { type: "tool-result", callId: call.callId, ok, content, image });

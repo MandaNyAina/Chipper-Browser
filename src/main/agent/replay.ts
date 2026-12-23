@@ -22,6 +22,8 @@ export interface ReplayDeps extends GateDeps {
   openTab(): AgentTab;
   /** A step begins, from 1. */
   onStep?(step: number): void;
+  /** A text was typed or chosen, in the element of that name. */
+  onInput?(kind: "type" | "select", name: string, text: string): void;
 }
 
 type StepOf<T extends LibraryStep["do"]> = Extract<LibraryStep, { do: T }>;
@@ -237,6 +239,9 @@ class Replay {
       }
     };
     await this.moving(step.do === "type" ? null : look, () => this.gate.send(look, send));
+    if (step.do !== "click") {
+      this.deps.onInput?.(step.do, step.target.name, step.do === "type" ? step.text : step.value);
+    }
   }
 
   private async pressOn(target: Target, key: StepOf<"press">["key"]): Promise<void> {

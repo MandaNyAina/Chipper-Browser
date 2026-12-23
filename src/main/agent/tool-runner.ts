@@ -37,6 +37,8 @@ export interface Outcome {
   readonly content: string;
   readonly image: string | null;
   readonly step: Step;
+  /** The user closed the tab of an entry: once the step is kept, the run ends. */
+  readonly isTabClosed?: boolean;
 }
 
 /** An element as a replay will look for it. */
@@ -52,6 +54,7 @@ interface Result {
   readonly note?: string;
   /** Absent: it was done. */
   readonly status?: Step["status"];
+  readonly isTabClosed?: boolean;
 }
 
 const STALE = "this ref is stale: take a new snapshot";
@@ -91,12 +94,12 @@ export class ToolRunner {
     const seen: { look: Look | null } = { look: null };
     this.showTrace();
     try {
-      const { content, image = null, note, status = "done" } = await this.perform(call, (look) => {
+      const { content, image = null, note, status = "done", isTabClosed = false } = await this.perform(call, (look) => {
         seen.look = look;
       });
       this.gate.noteVisit();
       this.showTrace();
-      return { ok: status === "done", content, image, step: stepFor(call, seen.look, this.siteOf(call), status, note) };
+      return { ok: status === "done", content, image, step: stepFor(call, seen.look, this.siteOf(call), status, note), isTabClosed };
     } catch (error) {
       if (error instanceof StoppedError || error instanceof TabClosedError) {
         throw error;

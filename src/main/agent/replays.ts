@@ -13,6 +13,7 @@ import type { ApprovalStore } from "../stores/approval-store";
 import type { LibraryStore } from "../stores/library-store";
 import { accountsOf, type AgentTab } from "./gate";
 import { type EntryView, entryViewOf, type ResultView, resultViewOf } from "./library-view";
+import type { EntryProgress } from "./look";
 import { replay } from "./replay";
 import type { Run } from "./run";
 
@@ -105,6 +106,9 @@ export class Replays {
         throw new LibraryError(NO_ENTRY);
       }
       this.update(run, { entry: entryViewOf(entry) });
+      // By itself, the panel shows its steps.
+      const progress: EntryProgress | null = run.isReplay ? null : { entry, step: 1, values, inputs: [] };
+      run.within = progress;
       const result = await replay(entry, values, {
         run,
         approvals,
@@ -114,7 +118,13 @@ export class Replays {
         tab: () => run.tab,
         openTab: () => (run.tab = openTab()),
         onStep: (step) => {
+          if (progress !== null) {
+            progress.step = step;
+          }
           this.update(run, { step });
+        },
+        onInput: (kind, name, text) => {
+          progress?.inputs.push({ do: kind, name, text });
         },
       });
       const isTabClosed = run.tab?.closed() === true;
@@ -131,6 +141,8 @@ export class Replays {
         this.shown = null;
       }
       throw error;
+    } finally {
+      run.within = null;
     }
   }
 

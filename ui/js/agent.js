@@ -278,6 +278,7 @@ function approvalCard(approval, isReplay) {
   card.append(title, node("p", "quoted", approval.action));
   if (approval.label) card.append(node("p", "quoted", approval.label));
   if (approval.site) card.append(node("p", "muted", approval.site));
+  card.append(...approval.context.map((line) => node("p", "quoted", line)));
   const { total } = approval;
   if (total !== null) card.append(node("p", "title", "Total on the page: " + money(total)));
 

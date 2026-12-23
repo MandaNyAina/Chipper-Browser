@@ -355,6 +355,26 @@ const scenarios = {
     ids.form = await saveAs("action", "Send a message");
   },
 
+  "the agent runs a saved action: the card says what it typed": async () => {
+    const id = "1b5a7c1f-4e1c-4d66-8e4f-6b2d8f3c0a21";
+    const entry = JSON.parse(readFileSync(join(profile, "library", `${ids.form}.json`), "utf8"));
+    const steps = entry.steps.map((step) => (step.do === "type" ? { ...step, text: "Dear {to}, from the shop" } : step));
+    writeFileSync(join(profile, "library", `${id}.json`), JSON.stringify({ ...entry, name: "Write to a client", params: [{ name: "to" }], steps }));
+    const before = requested("/sent").length;
+    use("library-values", id);
+    await ask("Write to Bob");
+    const text = await card();
+    for (const part of ["Click", 'Part of the saved action "Write to a client", step 3', 'to: "Bob"', 'Typed in "Message": "Dear Bob, from the shop"']) {
+      assert("missing on the card", text.includes(part), { part, text });
+    }
+    assert("sent before the answer", requested("/sent").length === before, requests);
+    await answer("No");
+    await finished();
+    await sleep(1000);
+    assert("sent after No", requested("/sent").length === before, requests);
+    assert("the refusal is not recorded", statuses() === "run_action refused", statuses());
+  },
+
   "an account: nothing leaves it unasked": async () => {
     await (await panel()).click("#settings-btn");
     const settings = await app.page("chipper://settings/");
@@ -401,12 +421,14 @@ const scenarios = {
     assert("there is a provider", await until("the panel", async () => (await panel()).isReady("#setup-btn")));
     await sleep(6000); // As at the start of the first one.
 
-    const test = await runFromLibrary(ids.test);
-    // "Always" was said on the other one: a file carries no approval.
-    assert("not asked again", (await card()).includes("Add to cart"));
-    await answer("Yes");
-    const result = await test.ended();
-    assert("the test did not pass", result === "Add to the cart: Passed.", result);
+    for (const turn of ["first", "second"]) {
+      const test = await runFromLibrary(ids.test);
+      // "Always" was said on the other one: a file carries no approval.
+      assert(`not asked, ${turn} time`, (await card()).includes("Add to cart"));
+      await answer("Yes");
+      const result = await test.ended();
+      assert(`the test did not pass the ${turn} time`, result === "Add to the cart: Passed.", result);
+    }
 
     const before = requested("/sent").length;
     const form = await runFromLibrary(ids.form);

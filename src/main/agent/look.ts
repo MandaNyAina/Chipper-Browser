@@ -8,7 +8,9 @@
 import { decide, ruleFor } from "../../shared/agent-policy";
 import type { ToolCall } from "../../shared/agent-protocol";
 import type { ActionFacts, ActionKind, Amount, AskReason, Step } from "../../shared/agent-types";
+import type { Entry } from "../../shared/library";
 import { clipText } from "../../shared/text";
+import { holdsSecret } from "../../shared/trace";
 import type { BrowserDriver, Inspected } from "./driver";
 
 /** A tool call that acts, and so goes through the policy. */
@@ -30,6 +32,19 @@ export interface ApprovalRequest {
   readonly label: string;
   readonly canRemember: boolean;
   readonly total: Amount | null;
+  /** What the action is part of, a line each. Empty but for an entry that a task runs. */
+  readonly context: readonly string[];
+}
+
+/** An entry that a task runs, as far as it is. The user only sees the action they are asked about. */
+export interface EntryProgress {
+  readonly entry: Pick<Entry, "name" | "kind">;
+  /** From 1. */
+  step: number;
+  /** Those the model gave. */
+  readonly values: Readonly<Record<string, string>>;
+  /** What was put in the pages so far, defaults and fixed texts included. */
+  readonly inputs: { readonly do: "type" | "select"; readonly name: string; readonly text: string }[];
 }
 
 const MAX_STEP_CHARS = 500;
@@ -72,6 +87,17 @@ export function isStillApproved(approved: Look, now: Look, reason: AskReason): b
 /** `text` between quotes it cannot close: a name must not pass for the words of the browser. */
 function quoted(text: string): string {
   return `"${visible(text).replace(/["\\]/gu, "\\$&")}"`;
+}
+
+const HIDDEN = "(hidden: it may be a card number or a key)";
+
+function contextOf({ entry, step, values, inputs }: EntryProgress): string[] {
+  const shown = (text: string): string => (holdsSecret(text) ? HIDDEN : quoted(text));
+  return [
+    `Part of the saved ${entry.kind} ${quoted(entry.name)}, step ${String(step)}`,
+    ...Object.entries(values).map(([name, value]) => `${visible(name)}: ${shown(value)}`),
+    ...inputs.map((input) => `${input.do === "type" ? "Typed" : "Chosen"} in ${quoted(input.name.replace(/\s+/gu, " "))}: ${shown(input.text)}`),
+  ];
 }
 
 /** What the call does, in a few words and with all of its text. */
@@ -149,9 +175,11 @@ interface Circumstances {
   readonly rulesWork: boolean;
   /** The same action was sent before in this run, and its result is unknown. */
   readonly mayBeDone: boolean;
+  /** The entry that the task runs. */
+  readonly within: EntryProgress | null;
 }
 
-export function requestFor(id: string, call: Action, look: Look, reason: AskReason, { rulesWork, mayBeDone }: Circumstances): ApprovalRequest {
+export function requestFor(id: string, call: Action, look: Look, reason: AskReason, { rulesWork, mayBeDone, within }: Circumstances): ApprovalRequest {
   return {
     id,
     reason,
@@ -161,6 +189,7 @@ export function requestFor(id: string, call: Action, look: Look, reason: AskReas
     label: labelOf(call, look),
     canRemember: rulesWork && canRemember(look.facts, reason),
     total: look.facts.total,
+    context: within === null ? [] : contextOf(within),
   };
 }
 

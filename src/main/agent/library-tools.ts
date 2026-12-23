@@ -12,7 +12,6 @@ import { type Entry, LibraryError, type RunResult } from "../../shared/library";
 import { clipText } from "../../shared/text";
 import type { TraceRecorder } from "../../shared/trace";
 import type { LibraryStore } from "../stores/library-store";
-import { TabClosedError } from "./gate";
 import { visible } from "./look";
 import { NO_ENTRY, type Performed } from "./replays";
 
@@ -28,6 +27,8 @@ export interface EntryOutcome {
   readonly content: string;
   /** For the user. */
   readonly note: string;
+  /** The user closed its tab: the task ends. */
+  readonly isTabClosed: boolean;
 }
 
 const MAX_DESCRIPTION_CHARS = 500;
@@ -42,6 +43,8 @@ const ADVICE = {
   refused: "The user refused this action: do not try to reach the same effect another way.",
   "sign-in": "Open the site with open_url, use ask_user so that the user signs in there, then run it again.",
 } as const;
+
+const ALREADY = "The steps before it may already have sent something. Check that on the site, and ask the user before you run it again.";
 
 export class LibraryTools {
   constructor(private readonly deps: LibraryToolsDeps) {}
@@ -58,7 +61,7 @@ export class LibraryTools {
     return [LIST_INTRO, ...listed, ...(left === 0 ? [] : [`${String(left)} more are not listed: the list is too long.`])].join("\n");
   }
 
-  /** Throws when nothing was run, and a {@link TabClosedError} when the user closed its tab. */
+  /** Throws when nothing was run. */
   async run(id: string, values: Readonly<Record<string, string>>): Promise<EntryOutcome> {
     const entry = (await this.deps.library?.get(id)) ?? null;
     if (entry === null) {
@@ -71,14 +74,12 @@ export class LibraryTools {
     }
     this.deps.trace.ranEntry();
     const { result, problem, isTabClosed } = await this.deps.replay(id, values);
-    if (isTabClosed) {
-      throw new TabClosedError();
-    }
     const { status } = result;
     const end = endOf(result);
     return {
       status: status === "passed" ? "done" : status === "refused" ? "refused" : "failed",
-      content: [status === "passed" ? "Every step was done." : `It ${end}. ${ADVICE[status]}`, ...readsOf(result)].join("\n"),
+      content: [status === "passed" ? "Every step was done." : `It ${end}. ${adviceOf(result, status)}`, ...readsOf(result)].join("\n"),
+      isTabClosed,
       note: `${entry.name}: ${end}${problem === null ? "" : `. ${problem}`}`,
     };
   }
@@ -101,6 +102,10 @@ function endOf({ status, step, reason }: RunResult): string {
   }
   const where = step === undefined ? "" : ` at step ${String(step)}`;
   return `${status === "refused" ? "was refused" : "failed"}${where}${reason === undefined ? "" : `: ${reason}`}`;
+}
+
+function adviceOf({ step }: RunResult, status: keyof typeof ADVICE): string {
+  return status === "sign-in" && step !== 1 ? `${ALREADY} ${ADVICE[status]}` : ADVICE[status];
 }
 
 function readsOf({ reads }: RunResult): string[] {

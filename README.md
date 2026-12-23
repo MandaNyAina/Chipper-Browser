@@ -111,7 +111,7 @@ Pour créer un test, décrivez à l'agent ce qu'il doit vérifier sur le site.
 La décision de demander est prise par le navigateur, pas par le modèle : une page piégée peut tromper le modèle, pas supprimer la question. Mais cette protection a des trous, et il vaut mieux les connaître :
 
 - **Seuls les comptes listés sont protégés** contre la fuite de données. Un site absent de « Mes comptes » est traité comme une page publique. Un compte ajouté pendant une tâche ne compte, pour les pages déjà lues, qu'à partir de la demande suivante.
-- **Saisie enregistrée à la frappe.** Certaines pages enregistrent ou envoient ce qu'on tape sans bouton d'envoi. L'agent remplit un champ sans demander : rien ne peut alors l'arrêter. Chaque saisie apparaît dans les étapes.
+- **Saisie enregistrée à la frappe.** Certaines pages enregistrent ou envoient ce qu'on tape sans bouton d'envoi. L'agent remplit un champ sans demander : rien ne peut alors l'arrêter. Chaque saisie de l'agent apparaît dans les étapes. Pour une entrée enregistrée qu'il lance, l'étape montre les valeurs qu'il a données ; le reste du texte tapé se voit dans `chipper://library`, et dans la question quand l'entrée doit demander votre accord.
 - **Un site peut mentir sur ses boutons.** Un lien ou un onglet au libellé anodin qui supprime quelque chose passe sans question.
 - **Un site peut mentir sur son total.** Le montant maximum d'un « Always » se compare au total affiché par la page, pas à celui qui sera débité.
 - **« Always » ne regarde pas le contenu.** Accordé à un bouton « Send », il couvre tous les envois suivants par ce bouton sur cette page, quel que soit le texte.
@@ -121,7 +121,7 @@ La décision de demander est prise par le navigateur, pas par le modèle : une p
 - **Le résultat peut être faux.** Le modèle se trompe, et une page peut l'influencer. Relisez un rapport avant de vous en servir.
 - **Ne tapez jamais de mot de passe dans une réponse à l'agent** : elle est envoyée au fournisseur. Connectez-vous dans son onglet.
 - **Pages non prises en charge.** Les boîtes de dialogue d'une page (« Êtes-vous sûr ? ») sont fermées d'office dans l'onglet de l'agent, donc une action qui en dépend échoue. C'est encore vrai si vous gardez cet onglet pour vous : rouvrez la page dans un nouvel onglet. Ni téléchargement ni envoi de fichier.
-- **Une tâche à la fois**, 50 actions au plus par tâche. L'onglet de l'agent se ferme quand vous passez à une autre conversation, sauf si vous l'avez utilisé ou s'il est affiché.
+- **Une tâche à la fois**, 50 actions au plus par tâche. Une entrée enregistrée lancée par l'agent compte pour une seule action, et peut contenir jusqu'à 200 étapes. L'onglet de l'agent se ferme quand vous passez à une autre conversation, sauf si vous l'avez utilisé ou s'il est affiché.
 - **Actions et tests** : une tâche ne s'enregistre pas si vous avez agi dans l'onglet de l'agent sans qu'il le demande, si le résultat d'une action est incertain, si un élément ne peut pas être désigné à coup sûr, ou si elle a elle-même lancé une entrée. Il n'y a pas de réparation automatique : si le site change, refaites la tâche. Relisez les étapes avant d'enregistrer ou de partager un fichier : un nom ou une adresse visible sur la page peut s'y trouver. Les cartes et clés reconnues comme telles sont refusées.
 - **Ollama** : pas de captures d'écran, et un petit modèle peut échouer là où un grand réussit.
 
