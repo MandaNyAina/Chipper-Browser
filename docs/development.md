@@ -108,7 +108,7 @@ secrets, then goes through the gate. Only a read that needed no
 approval and names no change is tried a second time. The step says whether the site gave JSON, a page
 or a text: another kind fails, and so does an answer that is cut, hidden, or whose secrets cannot all
 be known. A read that waits compares the text with what it was before the last action, and does not
-count silence while a request of that action is under way.
+count silence while a request of that action, or of the page that was just opened, is under way.
 
 ## Ad engine: timing, cost and failure policy
 

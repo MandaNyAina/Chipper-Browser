@@ -325,7 +325,7 @@ class Replay {
         return { text: await this.readOnce(target) };
       },
       (ms) => this.run.sleep(ms),
-      this.before.has(step) ? { before: this.before.get(step), isBusy: () => this.isSending() } : null,
+      { isBusy: () => this.isAnswering(), change: this.before.has(step) ? { before: this.before.get(step) } : null },
     );
     this.reads.set(as, last.text);
     if (end === "changing") {
@@ -546,6 +546,14 @@ class Replay {
   /** Whether what was done has a request under way. */
   private isSending(): boolean {
     return this.deps.tab()?.pendingBetween?.(this.actedAt, this.lastActedAt, this.endedAt + FOLLOW_MS) === true;
+  }
+
+  /**
+   * Whether the text of the page may still be on its way. Unlike for {@link isSending}, what a page that
+   * just came asked for counts until its end: that is what fills it.
+   */
+  private isAnswering(): boolean {
+    return this.deps.tab()?.pendingBetween?.(this.actedAt, Infinity, this.endedAt + FOLLOW_MS) === true;
   }
 
   /** Refs and tokens only mean something in their own tab, and the user watches the one in front. */

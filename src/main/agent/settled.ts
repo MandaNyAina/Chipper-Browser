@@ -9,12 +9,15 @@ export const STILL_MS = SILENCE_MS;
 /** Longest wait for the first change, once nothing is on its way that is seen. */
 const FIRST_CHANGE_MS = 15_000;
 
-/** What the text is to be read after. */
-interface After {
-  /** What the text was then: until it is another one, it is not the answer. `null`: it was not there, `undefined`: not known. */
-  readonly before: string | null | undefined;
-  /** Whether the site still answers. */
+/** What is known of the page besides its text. */
+interface Watch {
+  /** Whether the site still answers: that is no silence. */
   readonly isBusy: () => boolean;
+  /**
+   * Set when an action is to change the text. `before`: what it was then, and until it is another one
+   * it is not the answer. `null`: it was not there, `undefined`: not known.
+   */
+  readonly change: { readonly before: string | null | undefined } | null;
 }
 
 /** `still`: it did not change for {@link STILL_MS}. `changing`: the time was over first. `unchanged`: it never changed. */
@@ -23,19 +26,19 @@ export type SettleEnd = "still" | "changing" | "unchanged";
 export async function readUntilStill<T extends { readonly text: string }>(
   read: () => Promise<T>,
   sleep: (ms: number) => Promise<void>,
-  after: After | null = null,
+  { isBusy: isAnswering, change }: Watch = { isBusy: () => false, change: null },
 ): Promise<{ readonly last: T; readonly end: SettleEnd }> {
   const startedAt = Date.now();
   let lastChunkAt = startedAt;
   let busyAt = startedAt;
-  let hasChanged = after === null;
-  let before = after?.before;
+  let hasChanged = change === null;
+  let before = change?.before;
   let previous: string | null = null;
   for (;;) {
     const askedAt = Date.now();
     const last = await read();
     const now = Date.now();
-    const isBusy = after?.isBusy() === true;
+    const isBusy = isAnswering();
     before = before === undefined ? last.text : before;
     // An empty place for the answer is not an answer.
     hasChanged ||= last.text.trim() !== "" && last.text !== before;

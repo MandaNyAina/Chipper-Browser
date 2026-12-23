@@ -1364,6 +1364,40 @@ describe("a read that waits, after an action", () => {
     expect((await played([OPEN, CLICK_TAB, OPEN, CHAT])).status).toBe("passed");
   });
 
+  it.each(["open", "goBack"])("after %s, the data that the page still asks for is waited for", async (operation) => {
+    let requests = 0;
+    driver.during = (what) => {
+      if (what !== operation) return;
+      const requestId = `data${String((requests += 1))}`;
+      driver.text = "Loading…";
+      driver.requests.onEvent("Page.frameNavigated", { frame: { id: "main", loaderId: "new" } }, "");
+      // Sent by the new page, a little after it came.
+      setTimeout(() => {
+        driver.requests.onEvent("Network.requestWillBeSent", { requestId, type: "Fetch", frameId: "main", loaderId: "new", wallTime: Date.now() / 1000 }, "");
+      }, 300);
+      setTimeout(() => {
+        driver.text = "42 orders";
+        driver.requests.onEvent("Network.loadingFinished", { requestId }, "");
+      }, 12_000);
+    };
+    const steps: LibraryStep[] = operation === "open" ? [OPEN, CHAT] : [OPEN, OPEN, { do: "back" }, CHAT];
+    expect(await played(steps)).toMatchObject({ status: "passed", reads: { chat: "Log: 42 orders" } });
+  });
+
+  it("the same for the page that an action led to", async () => {
+    driver.during = (what) => {
+      if (what !== "act") return;
+      driver.text = "Loading…";
+      driver.requests.onEvent("Page.frameNavigated", { frame: { id: "main", loaderId: "new" } }, "");
+      driver.requests.onEvent("Network.requestWillBeSent", { requestId: "data", type: "Fetch", frameId: "main", loaderId: "new", wallTime: Date.now() / 1000 }, "");
+      setTimeout(() => {
+        driver.text = "42 orders";
+        driver.requests.onEvent("Network.loadingFinished", { requestId: "data" }, "");
+      }, 12_000);
+    };
+    expect(await played([OPEN, CLICK_TAB, CHAT])).toMatchObject({ status: "passed", reads: { chat: "Log: 42 orders" } });
+  });
+
   it("a request that never ends fails, and the action is in doubt", async () => {
     answers([[500, "one"]], 10_000_000);
     expect(await played([OPEN, CLICK_TAB, CHAT])).toMatchObject({ status: "failed", step: 3, reads: { chat: "Log: one" } });
