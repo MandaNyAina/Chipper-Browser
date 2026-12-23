@@ -41,8 +41,8 @@ class ScriptedModel extends BaseChatModel {
     this.descriptions = tools.map((t) => (t as { description: string }).description).join("\n");
     const cleanup = tools.find((t) => (t as { name: string }).name === "propose_cleanup");
     if (cleanup !== undefined) {
-      const schema = z.toJSONSchema((cleanup as { schema: z.ZodType }).schema) as unknown as { properties: { params: { items: { properties: { field: { enum: unknown } } } } } };
-      this.fields = schema.properties.params.items.properties.field.enum;
+      const schema = z.toJSONSchema((cleanup as { schema: z.ZodType }).schema) as unknown as { properties: { params: { items: { properties: { field: { description?: string } } } } } };
+      this.fields = schema.properties.params.items.properties.field.description;
     }
     return this;
   }
@@ -181,8 +181,8 @@ describe("serveAgent", () => {
     await port.waitFor("done");
     expect([...model.offered].sort()).toEqual(
       [
-        "ask_user", "click", "expect", "go_back", "list_actions", "ls", "open_url", "press_key", "read", "read_file", "read_text",
-        "remember", "run_action", "save_report", "screenshot", "scroll", "select", "snapshot", "type", "wait",
+        "ask_user", "click", "expect", "go_back", "list_actions", "list_requests", "ls", "open_url", "press_key", "read", "read_file", "read_request", "read_text",
+        "remember", "request", "run_action", "save_report", "screenshot", "scroll", "select", "snapshot", "type", "wait",
       ].sort(),
     );
     const results = toolMessages(model);
@@ -226,6 +226,7 @@ describe("serveAgent", () => {
     expect(system).toContain("/browser/SKILL.md");
     expect(system).toContain("/report/SKILL.md");
     expect(system).toContain("/e2e-testing/SKILL.md");
+    expect(system).toContain("/requests/SKILL.md");
     const [report, escape, listing] = toolMessages(model).map((m) => m.text);
     expect(report).toContain("save_report");
     expect(escape).not.toContain("devDependencies");
@@ -421,7 +422,8 @@ describe("cleanup message", () => {
   test("never speaks to the model of the text of a row", async () => {
     const { port, model } = clean([[{ name: "propose_cleanup", args: {} }]]);
     await port.waitFor("cleaned");
-    expect(model.fields).toEqual(["url", "text", "value"]);
+    expect(model.fields).toContain("url, text or value");
+    expect(model.fields).not.toContain("row"); // The main process refuses it too.
   });
 
   test("is an error when the model does not use the tool", async () => {

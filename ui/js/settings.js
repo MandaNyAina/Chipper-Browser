@@ -2,11 +2,20 @@
 // back from the main process: the fields only send what is typed, and are emptied once saved.
 
 import { node, send } from "./bridge.js";
+import { REASONS } from "./reasons.js";
 
 const $ = (id) => document.getElementById(id);
 const FIELDS = ["provider", "model", "region", "baseUrl"];
 const SECRETS = ["apiKey", "accessKeyId", "secretAccessKey"];
-const KINDS = { click: "Click", press_key: "Press a key on", open_url: "Open" };
+const KINDS = { click: "Click", press_key: "Press a key on", open_url: "Open", type: "Type in", select: "Choose in" };
+
+/** A rule, in a few words. A name chosen by a page is between quotes. */
+function titleOf(rule) {
+  if (rule.kind === "remember") return "Save a note";
+  if (rule.request !== null) return `Send ${rule.request.method} ${rule.request.address}`;
+  if (rule.kind === "open_url") return "Open this address";
+  return `${KINDS[rule.kind] ?? rule.kind} “${rule.name || "(no name)"}” ${rule.role}`;
+}
 
 let state = null;
 /** Typed and not saved: a reload must not erase it. */
@@ -43,8 +52,19 @@ function renderRules() {
     ...state.rules.map((rule) => {
       const item = node("li");
       const text = node("div");
-      const what = `${KINDS[rule.kind] ?? rule.kind} “${rule.name || "(no name)"}” ${rule.role}`;
-      text.append(node("p", "", what), node("p", "muted", rule.address));
+      const what = titleOf(rule);
+      text.append(node("p", "", what));
+      text.append(node("p", "muted", `Asked: ${REASONS[rule.reason] ?? rule.reason}`));
+      if (rule.request === null) {
+        if (rule.address) text.append(node("p", "muted", rule.address));
+      } else {
+        const { operation, labels } = rule.request;
+        if (operation !== null) text.append(node("p", "muted", "Runs " + operation));
+        text.append(node("p", "muted", labels.length === 0 ? "Nothing in it may change." : "May change: " + labels.map((label) => `“${label}”`).join(", ")));
+      }
+      if (rule.covers) text.append(node("p", "muted", rule.covers));
+      const day = new Date(rule.createdAt);
+      if (!Number.isNaN(day.getTime())) text.append(node("p", "muted", "Allowed on " + day.toLocaleString("en")));
       if (rule.maxAmount) text.append(node("p", "muted", `Up to ${rule.maxAmount.value.toLocaleString("en")} ${rule.maxAmount.currency}`));
       const revoke = node("button", "btn-quiet", "Revoke");
       revoke.type = "button";

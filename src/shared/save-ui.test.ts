@@ -52,3 +52,14 @@ describe("the save screen", () => {
     expect(css).not.toMatch(/#[\da-f]{3,8}\b(?![^{]*\{)|rgb\(/iu);
   });
 });
+
+describe("a request on the save screen", () => {
+  it("shows every field, those of the address too, and makes only whole values parameters", () => {
+    expect(save).toMatch(/if \(step\.address\) item\.append\(fieldText\(value\)\)/u);
+    expect(save).toMatch(/part\.readOnly = isWhole/u);
+  });
+});
+
+it("a request that asks on every run says so", () => {
+  expect(save).toContain("This request will ask for your approval on every run.");
+});

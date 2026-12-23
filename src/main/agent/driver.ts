@@ -9,14 +9,19 @@
  */
 
 import { randomUUID } from "node:crypto";
-import type { ElementFacts } from "../../shared/agent-types";
+import type { ElementFacts, ElementPlace } from "../../shared/agent-types";
 import { type AxNode, type AxRef, buildSnapshot, isInteractive, MAX_PAGE_TEXT_CHARS, nameOf, propertyOf, roleOf } from "../../shared/ax-snapshot";
 import { fill, type Target } from "../../shared/library";
-import { matches, type RowCell, rowCells, shownText, targetOf } from "../../shared/target";
+import { dialogText, matches, placeFor, type RowCell, rowCells, shownText, targetOf } from "../../shared/target";
 import { clipText, plainWords } from "../../shared/text";
+import { Refusal, UncertainError } from "./errors";
 import { type DebuggerPort, type Frame, FrameTracker, type Handle, PageTimeoutError } from "./frames";
 import type { DomFacts, GuardResult } from "./page-library";
+import { type CookieSeen, type PageNetwork, type PageSecrets, type PageStores, RecordedNetwork } from "./page-network";
+import { RequestRecorder } from "./request-recorder";
+import { RequestSender, type SenderPage } from "./request-sender";
 
+export { Refusal, UncertainError } from "./errors";
 export type { DebuggerPort } from "./frames";
 
 /** An element, for the policy and for the user. */
@@ -24,6 +29,8 @@ export interface Inspected {
   readonly element: ElementFacts;
   /** Where it is in its document, and which of its lookalikes it is: `120,340 (1 of 2)`. */
   readonly position: string;
+  /** What tells it from its lookalikes, those of a later visit included: its row in a list. */
+  readonly place: ElementPlace;
   /**
    * The text of the whole page, frames included, to read a total from. `null` when it could not be
    * read whole, or would hold a secret: a total may be in what is missing, which is not the same as
@@ -43,6 +50,8 @@ export interface Inspected {
 }
 
 export interface BrowserDriver {
+  /** What the pages of the tab sent. */
+  readonly network: PageNetwork;
   currentUrl(): string;
   title(): string;
   /** Fails when the request is blocked: with a {@link Refusal} when the page before is still there for sure. */
@@ -106,6 +115,26 @@ export interface Navigation {
   crash(): Promise<void>;
 }
 
+/** What the driver must be told to give the requests of the tab. */
+export interface Browsing {
+  /** All cookies of the browser. */
+  cookies(): Promise<readonly CookieSeen[]>;
+  /** Whether the agent may see what is at this address. */
+  isAllowed(url: string): boolean;
+  /** What would block a request that a page sends: the user's list, or the ad engine. */
+  blocks(url: string, pageUrl: string): "blocklist" | "ads" | null;
+  /** Makes the next request leave on a new connection (`connections`). */
+  renewConnections(): Promise<void>;
+}
+
+/** Without cookies to hide, no request is given. */
+const NO_BROWSING: Browsing = {
+  cookies: () => Promise.reject(new Error("the requests of this tab cannot be read")),
+  isAllowed: () => false,
+  blocks: () => "blocklist",
+  renewConnections: () => Promise.reject(new Error("the connections of this tab are not known")),
+};
+
 /**
  * What the agent's view needs on top of the usual `webPreferences`. Without it Electron shows each
  * dialog itself, and a page that opens them in a loop freezes the whole browser. A `confirm()`
@@ -135,7 +164,14 @@ const MIN_READ_MS = 5000;
 /** More text fields than this are not checked for secrets: the page is not read at all. */
 const MAX_FIELDS = 2000;
 const MAX_TOKENS = 100;
+/** Values of secret fields that are remembered. */
+const MAX_TYPED = 500;
+/** Read of the meta tags and of each storage, by document and in all. */
+const MAX_STORE_CHARS = 1_000_000;
+const MAX_STORES_CHARS = 4_000_000;
 const OPEN_TIMEOUT_MS = 30_000;
+/** Longest one step of a request may keep the page busy. */
+const SEND_STEP_MS = 5000;
 const STABLE_ATTEMPTS = 3;
 /** A guard stops by itself after this. The input must be sent well before. */
 const GUARD_MS = 10_000;
@@ -239,18 +275,20 @@ function sameLabel(name: string): string {
   return plainWords(name).join(" ") || name.trim();
 }
 
-/** Refused before anything was done, and trying again changes nothing. */
-export class Refusal extends Error {}
-
-/** The input was sent, and what it did is not known. */
-export class UncertainError extends Error {}
-
 /** Whether an action that failed with `error` may have been done all the same: never repeat it. */
 export function mayHaveHappened(error: unknown): boolean {
   return error instanceof UncertainError || error instanceof PageTimeoutError;
 }
 
 export class CdpDriver implements BrowserDriver {
+  readonly network: PageNetwork;
+  private readonly recorder: RequestRecorder;
+  /** What the secret fields held each time they were looked at, for as long as the tab: a request may hold it later. */
+  private readonly typed = new Set<string>();
+  /** The user has the tab. */
+  private isHeld = false;
+  /** How many times the user took it: a look at the fields begun before the last one is too old. */
+  private holds = 0;
   private readonly tracker: FrameTracker;
   /** The frames of the latest snapshot: a ref is only looked up in the documents it was made from. */
   private frames: readonly Frame[] = [];
@@ -268,8 +306,50 @@ export class CdpDriver implements BrowserDriver {
   constructor(
     port: DebuggerPort,
     private readonly navigation: Navigation,
+    browsing: Browsing = NO_BROWSING,
   ) {
     this.tracker = new FrameTracker(port, () => navigation.crash());
+    // Beside the operations: a body must be asked for at once.
+    this.recorder = new RequestRecorder((method, params) => port.send(method, params), () => navigation.url());
+    // Beside the operations too: what is paused must be answered at once.
+    const sender = new RequestSender({
+      protocol: { send: (method, params) => port.send(method, params) },
+      page: this.senderPage(),
+      recorder: this.recorder,
+      isAllowed: (url) => browsing.isAllowed(url),
+      blocks: (url, pageUrl) => browsing.blocks(url, pageUrl),
+      pageUrl: () => navigation.url(),
+      renewConnections: () => browsing.renewConnections(),
+    });
+    port.onEvent((method, params, sessionId) => {
+      this.recorder.onEvent(method, params, sessionId);
+      sender.onEvent(method, params, sessionId);
+    });
+    const deps = {
+      cookies: () => browsing.cookies(),
+      isAllowed: (url: string) => browsing.isAllowed(url),
+      pageUrl: () => navigation.url(),
+      secrets: () => this.pageSecrets(),
+    };
+    this.network = new RecordedNetwork(this.recorder, deps, sender);
+  }
+
+  /**
+   * While the user has the tab, nothing is recorded, nor after until the secret fields were looked
+   * at: the page may send what the user just typed there.
+   */
+  hold(on: boolean): void {
+    if (on === this.isHeld) {
+      return;
+    }
+    this.isHeld = on;
+    if (on) {
+      this.holds += 1;
+      this.recorder.hold(true);
+    } else {
+      // When it fails, the next look at the fields does it.
+      this.looking(() => this.settled(async () => this.scan((await this.tracker.frames()).list))).catch(() => undefined);
+    }
   }
 
   currentUrl(): string {
@@ -571,19 +651,94 @@ export class CdpDriver implements BrowserDriver {
     }
   }
 
+  /** What the page stores, its frames of the same session included, and what its secret fields hold. */
+  private pageSecrets(): Promise<PageSecrets> {
+    return this.looking(() =>
+      this.settled(async () => {
+        const { list } = await this.tracker.frames();
+        await this.scan(list);
+        const root = this.rootOf(list);
+        const stores: PageStores[] = [];
+        let left = MAX_STORES_CHARS;
+        for (const frame of [root, ...list.filter((one) => one.sessionId === "" && one !== root)]) {
+          const store = await this.tracker.call(frame, "stores", Math.min(left, MAX_STORE_CHARS));
+          left = Math.max(0, left - [...store.meta, ...store.local, ...store.session].flat().reduce((sum, { length }) => sum + length, 0));
+          stores.push(store);
+        }
+        return { stores, typed: [...this.typed] };
+      }),
+    );
+  }
+
+  /** What the sender does in the page. Each step is an operation of its own, and a short one but for the first look. */
+  private senderPage(): SenderPage {
+    const call = <T>(work: () => Promise<T>): Promise<T> => this.looking(work, SEND_STEP_MS);
+    return {
+      current: () =>
+        this.looking(() =>
+          this.settled(async () => {
+            const { list, complete } = await this.tracker.frames();
+            const document = this.rootOf(list);
+            const pageText = await this.totalText(list, complete, await this.scan(list));
+            return { document, url: await this.tracker.call(document, "address"), pageText };
+          }),
+        ),
+      isCurrent: (document) =>
+        call(async () => {
+          // Both: a page kept for "Back" still answers, and a new process may number its worlds alike.
+          const now = this.rootOf((await this.tracker.frames()).list);
+          return now.frameId === document.frameId && now.contextId === document.contextId && (await this.isAlive(document));
+        }),
+      reference: (document, ref, name) => call(() => this.tracker.call(document, "reference", ref, name)),
+      begin: (document, id, request) => call(() => this.tracker.call(document, "beginRequest", id, request)),
+      state: (document, id, from) =>
+        call(async () => ((await this.isAlive(document)) ? this.tracker.call(document, "requestState", id, from) : null)),
+      text: (document, id) => call(() => this.tracker.call(document, "requestText", id)),
+      abort: (document, id) => call(() => this.tracker.call(document, "abortRequest", id)),
+      forget: (document, id) => call(() => this.tracker.call(document, "forgetRequest", id)),
+    };
+  }
+
+  /** Whether a document still answers. Fails when that cannot be told. */
+  private async isAlive(document: Frame): Promise<boolean> {
+    try {
+      await this.tracker.call(document, "address");
+      return true;
+    } catch (error) {
+      if (error instanceof PageTimeoutError) {
+        throw error;
+      }
+      return false;
+    }
+  }
+
+  /** The text of the whole page to read a total from. `null` when a part is missing, or would hold a secret. */
+  private async totalText(frames: readonly Frame[], complete: boolean, scan: Scan): Promise<string | null> {
+    const read = await this.textOf(frames, true);
+    const isWhole = complete && read.complete && !scan.hidesText && redactor(scan.fields.values(), HIDDEN)(read.text) === read.text;
+    return isWhole ? read.text : null;
+  }
+
   private async targetAt(at: Located): Promise<Target | null> {
+    return (await this.placedAt(at)).target;
+  }
+
+  /** The description of an element, when it fits it alone, and the text of the dialog it is in. */
+  private async placedAt(at: Located): Promise<{ readonly target: Target | null; readonly dialog?: string | null }> {
     const { nodes, complete } = await this.describable();
     // After the tree: this also tells that the element is still in the same document.
     const dom = await this.domFacts(at);
     const node = nodeOf(nodes, at);
     const target = !complete || dom === null || dom.secret || node === undefined ? null : targetOf(nodes, node);
+    const text = node === undefined ? undefined : dialogText(nodes, node);
+    const dialog = text === undefined ? {} : { dialog: text };
     if (target === null) {
-      return null;
+      return { target, ...dialog };
     }
     // Checked as a replay will read it from the file.
     const step = fill({ do: "read", target, as: "check" }, {});
     const found = step.do === "read" && step.target !== null ? matches(nodes, step.target) : [];
-    return found.length === 1 && found[0] === node ? target : null;
+    return { target: found.length === 1 && found[0] === node ? target : null, ...dialog };
   }
 
   /** An operation that only looks at the page: when it does not answer, nothing was done to it. */
@@ -949,13 +1104,13 @@ export class CdpDriver implements BrowserDriver {
     if (dom === null) {
       return null;
     }
+    const { target, dialog } = await this.placedAt(at);
     const node = trees.nodes.find((one) => one.sessionId === at.frame.sessionId && one.backendDOMNodeId === at.backendNodeId && one.ignored !== true);
     const role = node === undefined ? "" : roleOf(node);
     const name = node === undefined ? "" : nameOf(node);
     const label = sameLabel(name);
     const twins = trees.nodes.filter((one) => one.ignored !== true && roleOf(one) === role && sameLabel(nameOf(one)) === label);
-    const read = await this.textOf(list, true);
-    const isWhole = complete && read.complete && !scan.hidesText && redactor(scan.fields.values(), HIDDEN)(read.text) === read.text;
+    const pageText = await this.totalText(list, complete, scan);
     const place = await this.tracker.call(at.frame, "place", at.handle);
     const index = node === undefined ? 0 : twins.indexOf(node) + 1;
     const frameUrl = await this.tracker.call(at.frame, "address");
@@ -965,15 +1120,12 @@ export class CdpDriver implements BrowserDriver {
     if (this.tokens.size > MAX_TOKENS && oldest !== undefined) {
       this.tokens.delete(oldest);
     }
+    const unique = complete && trees.complete && node !== undefined && twins.length === 1;
     return {
-      element: {
-        role,
-        name: redactor(scan.fields.values(), HIDDEN_NAME)(name),
-        ...dom,
-        unique: complete && trees.complete && node !== undefined && twins.length === 1,
-      },
+      element: { role, name: redactor(scan.fields.values(), HIDDEN_NAME)(name), ...dom, unique },
+      place: placeFor(target, unique, node === undefined ? null : pageText, [index, twins.length], dialog),
       position: `${place} (${String(index)} of ${String(twins.length)})`,
-      pageText: isWhole ? read.text : null,
+      pageText,
       frameUrl,
       token,
     };
@@ -1038,6 +1190,7 @@ export class CdpDriver implements BrowserDriver {
   private async scan(frames: readonly Frame[]): Promise<Scan> {
     const fields = new Map<string, Field>();
     let hidesText = false;
+    const holds = this.isHeld ? null : this.holds;
     for (const root of frames.filter((frame) => frame.isSessionRoot)) {
       const { sessionId } = root;
       const document = await this.tracker.send<{ root: DomNode }>("DOM.getDocument", { depth: -1, pierce: true }, sessionId);
@@ -1067,6 +1220,9 @@ export class CdpDriver implements BrowserDriver {
         }
       }
     }
+    if (!this.isHeld && holds === this.holds) {
+      this.recorder.hold(false); // All that the user typed is known now.
+    }
     return { fields, hidesText };
   }
 
@@ -1091,8 +1247,21 @@ export class CdpDriver implements BrowserDriver {
     }
     if (state.secret) {
       this.secrets.add(key);
+      this.rememberTyped(state.value);
     }
     return { frame, handle, backendNodeId, ...state };
+  }
+
+  private rememberTyped(value: string): void {
+    if (value.length < MIN_REDACTED_CHARS) {
+      return;
+    }
+    this.typed.delete(value); // Last seen, last forgotten.
+    this.typed.add(value);
+    const [oldest] = this.typed;
+    if (this.typed.size > MAX_TYPED && oldest !== undefined) {
+      this.typed.delete(oldest);
+    }
   }
 
   private async findFocused(): Promise<Located | null> {

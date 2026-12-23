@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fill, type LibraryStep, parseEntry, type Target } from "./library";
-import { newTabMemory, type Page, TraceRecorder } from "./trace";
+import { newTabMemory, type Page, requestTexts, TraceRecorder } from "./trace";
 
 const SHOP = "https://shop.example";
 const TAB = {};
@@ -8,6 +8,9 @@ const at = (path: string, tab: object = TAB): Page => ({ tab, url: `${SHOP}${pat
 const target: Target = { role: "button", name: "Next", within: ["Orders"], frame: SHOP };
 const click: LibraryStep = { do: "click", target };
 const open = (path: string): LibraryStep => ({ do: "open", url: `${SHOP}${path}` });
+
+const JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
+const GITHUB = `ghp_${"a1B2".repeat(9)}`;
 
 /** A recorder whose task opened `/`. */
 function opened(): TraceRecorder {
@@ -84,8 +87,6 @@ describe("what is written", () => {
     expect(JSON.stringify(trace)).not.toMatch(/4111|abc|me:pw|jsessionid/u);
   });
 
-  const JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
-  const GITHUB = `ghp_${"a1B2".repeat(9)}`;
   it.each<[string, LibraryStep]>([
     ["typed", { do: "type", target, text: "my key is sk-ant-api03-AbCdEf123456789" }],
     ["chosen", { do: "select", target, value: GITHUB }],
@@ -327,4 +328,81 @@ describe("a popup", () => {
     recorder.add({ do: "back" }, at("/b"), [], at("/"));
     expect(recorder.trace().blocked).toMatch(/^Step 5: /u);
   });
+});
+
+describe("a request", () => {
+  type Step = Extract<LibraryStep, { do: "request" }>;
+  const request = (more: object = {}, extract: Step["extract"] = []): Step => ({
+    do: "request", answer: "json", extract, request: { method: "GET", url: `${SHOP}/api/orders?from=2026-01-01`, headers: {}, body: null, holes: [], ...more },
+  });
+  const uses = (name: string): Step => request({ headers: { "x-id": "" }, holes: [{ at: "/headers/x-id", value: { ref: "answer", name } }] });
+  const id = [{ path: "id", as: "id" }];
+
+  it("is written as it was sent", () => {
+    const recorder = opened();
+    recorder.add(request({}, id), at("/"));
+    expect(recorder.trace()).toMatchObject({ steps: [open("/"), request({}, id)], blocked: null });
+  });
+
+  it("each answer has a name of its own, which the requests after it follow", () => {
+    const recorder = opened();
+    recorder.add(request({}, id), at("/"));
+    recorder.add({ ...uses("id"), extract: id }, at("/"));
+    recorder.add(uses("id"), at("/"));
+    recorder.add({ do: "read", target: null, as: "answer" }, at("/"));
+    const { steps, blocked } = recorder.trace();
+    expect(blocked).toBeNull();
+    expect(steps[2]).toMatchObject({ extract: [{ as: "id (2)" }], request: { holes: [{ value: { name: "id" } }] } });
+    expect(steps[3]).toMatchObject({ request: { holes: [{ value: { name: "id (2)" } }] } });
+    expect(steps[4]).toMatchObject({ as: "answer (2)" }); // The step before reads its whole answer.
+    parseEntry({ version: 2, name: "n", kind: "action", description: "", params: [], needsUser: false, steps });
+  });
+
+  it("one that sends an answer no recorded step gives blocks", () => {
+    const recorder = opened();
+    recorder.add(request({}, id), at("/"));
+    recorder.forgetAnswers(["id"]);
+    recorder.add(uses("id"), at("/"));
+    expect(recorder.trace().blocked).toMatch(/^Step 3: .*answer/u);
+  });
+
+  it.each<[string, LibraryStep]>([
+    ["a key in a header", request({ headers: { "x-note": GITHUB } })],
+    ["a key as the name of a header", request({ headers: { [GITHUB]: "1" } })],
+    ["a key as the name of a field", request({ url: `${SHOP}/a?${GITHUB}=1` })],
+    ["a key in the path", request({ url: `${SHOP}/a/${GITHUB}` })],
+    ["a card number in the address", request({ url: `${SHOP}/a?n=4111%201111%201111%201111` })],
+    ["a token in the address", request({ url: `${SHOP}/a?access_token=abc` })],
+    ["a header named as a credential", request({ headers: { "x-api-key": "abc123" } })],
+    ["a session in the body", request({ method: "POST", body: { type: "json", value: { user: { sessionId: "abc" } } } })],
+    ["a key in a path of the answer", request({}, [{ path: `data.${GITHUB}`, as: "a" }])],
+    ["a key as the name of an answer", request({}, [{ path: "data", as: GITHUB }])],
+    ["a key as the end of a stream", { ...request(), stream: { endMarker: GITHUB, timeoutMs: 1000 } }],
+    ["a key as the name of a reference", request({ headers: { "x-id": "" }, holes: [{ at: "/headers/x-id", value: { ref: "local", name: GITHUB } }] })],
+  ])("%s blocks, and is not in the trace", (_name, step) => {
+    const recorder = opened();
+    recorder.add(step, at("/"));
+    expect(recorder.trace()).toMatchObject({ steps: [open("/")], blocked: expect.stringMatching(/^Step 2: it holds/u) as string });
+    expect(JSON.stringify(recorder.trace())).not.toContain(GITHUB);
+  });
+
+  it("a secret of the page blocks too", () => {
+    const recorder = opened();
+    recorder.heldSecret();
+    expect(recorder.trace().blocked).toMatch(/^Step 2: it holds/u);
+  });
+
+  it("its texts are the names and the values, without the site", () => {
+    const texts = requestTexts({ ...request({ headers: { "x-t": "", "x-a": "b" }, holes: [{ at: "/headers/x-t", value: { ref: "meta", name: "csrf" } }] }, [{ path: "data.id", as: "it" }]), stream: { endMarker: "[DONE]", timeoutMs: 1000 } });
+    for (const text of ["api", "orders", "from", "2026-01-01", "x-t", "csrf", "x-a", "b", "data.id", "it", "[DONE]"]) {
+      expect(texts, text).toContain(text);
+    }
+    expect(texts.join(" ")).not.toContain("shop.example");
+  });
+});
+
+it("a read that waits is kept as such", () => {
+  const recorder = opened();
+  recorder.add({ do: "read", target, as: "chat", settled: true }, at("/"));
+  expect(recorder.trace()).toMatchObject({ steps: [open("/"), { do: "read", as: "chat", settled: true }], blocked: null });
 });

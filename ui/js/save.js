@@ -3,7 +3,7 @@
 // what the browser says it would save. Every text comes from a page or a model: set as text only.
 
 import { icon, node, send } from "./bridge.js";
-import { rowText, stepText } from "./steps.js";
+import { fieldText, rowText, stepText } from "./steps.js";
 
 const $ = (id) => document.getElementById(id);
 const FIELD_NAMES = { url: "address", text: "text", value: "choice", row: "row" };
@@ -128,11 +128,13 @@ export function createSaveView({ close }) {
     return box;
   }
 
-  function editor(value, index) {
+  /** `isWhole`: in a request, a parameter is a whole value. */
+  function editor(value, index, isWhole) {
     const box = node("div", "param-editor");
     const part = node("textarea", "field");
     part.rows = 2;
     part.value = editing.part ?? value.part;
+    part.readOnly = isWhole;
     part.addEventListener("input", () => (editing.part = part.value));
     const name = node("input", "field");
     name.maxLength = 64;
@@ -145,10 +147,10 @@ export function createSaveView({ close }) {
     const cancel = () => {
       editing = null;
       render();
-      $("save-form").querySelector(`[data-key="${key}"]`)?.focus();
+      focusOn([key]);
     };
     const add = async () => {
-      const params = [...choices.params, { step: index, field: value.field, part: part.value, name: name.value.trim() }];
+      const params = [...choices.params, { step: index, field: value.field, part: isWhole ? value.part : part.value, name: name.value.trim() }];
       try {
         if (!(await apply({ ...choices, params }))) return;
       } catch (error) {
@@ -158,7 +160,7 @@ export function createSaveView({ close }) {
       editing = null;
       showProblem("");
       render();
-      ($("save-form").querySelector(`[data-key="${key}"]`) ?? $("save-form").querySelector(`[data-key="drop-${index}"]`))?.focus();
+      focusOn([key, `drop-${index}`]);
     };
     box.addEventListener("keydown", (event) => {
       if (event.isComposing) return;
@@ -173,7 +175,7 @@ export function createSaveView({ close }) {
     const actions = node("div", "actions");
     actions.append(button("btn-quiet", "Cancel", "cancel", cancel), button("btn", "Add", "add", add));
     box.append(
-      ...labelled(`Part of the ${FIELD_NAMES[value.field]} that changes`, part, "param-part"),
+      ...labelled(isWhole ? `Value of ${value.label}` : `Part of the ${FIELD_NAMES[value.field]} that changes`, part, "param-part"),
       ...labelled("Parameter name", name, "param-name"),
       problem,
       actions,
@@ -192,20 +194,21 @@ export function createSaveView({ close }) {
       const row = rowText(step);
       if (row) item.append(row);
       if (step.row) item.append(rowChoice(step, index));
-      if (step.asks) item.append(node("p", "note", "Opening this address may ask for your approval on every run."));
+      if (step.asks) item.append(node("p", "note", step.address ? "This request will ask for your approval on every run." : "Opening this address may ask for your approval on every run."));
       for (const value of step.values) {
+        if (step.address) item.append(fieldText(value));
         if (value.part === null) continue;
         if (editing?.step === index && editing.field === value.field) {
-          item.append(editor(value, index));
+          item.append(editor(value, index, step.address !== undefined));
           continue;
         }
-        const make = button("btn-link", value.field === "row" ? "Make the row a parameter" : "Make a parameter", `param-${index}-${value.field}`, () => {
+        const make = button("btn-link", value.field === "row" ? "Make the row a parameter" : step.address ? `Make ${value.label} a parameter` : "Make a parameter", `param-${index}-${value.field}`, () => {
           editing = { step: index, field: value.field };
           render();
           $("param-name").focus();
         });
         make.setAttribute("aria-label", `${make.textContent}, step ${index + 1}`);
-        actions.append(make);
+        (step.address ? item : actions).append(make);
       }
     }
     const drop = button("btn-link", step.dropped ? "Put back" : "Remove", `drop-${index}`, () => {

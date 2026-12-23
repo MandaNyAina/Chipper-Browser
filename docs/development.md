@@ -13,6 +13,7 @@ npm test              # vitest
 npm run e2e:driver    # the agent's tab driver against hostile local pages, in a real Electron
 npm run e2e:agent-tab # the agent's tabs, process and coordinator together, in a real Electron
 npm run e2e:agent     # the real app from end to end: scripted model, local pages, own profiles
+npm run e2e:requests  # how the DevTools protocol treats requests, on a local site, in a real Electron
 npm run e2e:packaged  # the agent in the packaged app (after `npm run package`), in another home folder
 npm start             # build + run
 npm run package       # build + out/Chipper Browser-darwin-<arch>/*.app (ad-hoc signed)
@@ -29,7 +30,7 @@ Install by copying the `.app` into `/Applications`. Data lives in
 | `src/shared/` | Pure logic, no Electron import, unit tested: address bar, blocklist patterns, popup policy, favicon choice, bridge protocol and sender check, DNS and user agent settings. Ported from `chipper-core`. |
 | `src/main/` | Electron main process: window, tabs, `chipper://` scheme, request filter (blocklist then ad engine), bridge handler, stores (blocklist, bookmarks, history). |
 | `src/agent/` | The Ask agent's process (an Electron utility process): model, tools, skills. It has no access to the tabs: every tool call is a message the main process decides on (`src/main/agent/`, policy in `src/shared/agent-policy.ts`). |
-| `skills/` | What the agent is told about the browser, reports and recording a test. Read from the archive. |
+| `skills/` | What the agent is told about the browser, requests, reports and recording a test. Read from the archive. |
 | `e2e/` | Checks that start a real Electron. Not packaged. |
 | `src/preload/` | Gives `chipper://` pages `window.cefQuery`, only on `chipper:` pages. |
 | `ui/` | The toolbar and internal pages, taken from the Rust build. |
@@ -63,6 +64,106 @@ Install by copying the `.app` into `/Applications`. Data lives in
 - **A tab the agent used keeps `disableDialogs`** (a `webPreferences` field, fixed at creation). When
   the agent lets go of a tab the user used or is looking at, the debugger is detached and the tab is
   throttled and hidden as usual, but its page still cannot show `alert` or `confirm`. Other tabs close.
+
+## Requests: what the protocol does
+
+Seen with Electron 45.8.2 by `npm run e2e:requests`, which fails when one of these stops being true.
+
+| # | Question | Answer |
+|---|---|---|
+| 1 | `fetch` from `Page.createIsolatedWorld` | The site's `Origin`, `Sec-Fetch-Site: same-origin`, the HttpOnly cookie. A `window.fetch` patched by the page is not called. |
+| 2 | The page's CSP | It applies: `connect-src 'none'` gives `TypeError: Failed to fetch`, nothing leaves, and the page gets a `securitypolicyviolation` event with the address. |
+| 3 | `urlFragment` | Holds the nonce in `Network.requestWillBeSent` and `Fetch.requestPaused`, with the same `networkId`. Not in the URLs of the protocol, the site's log, the answer's `url` or the page's resource timings. `webRequest` listeners do see it. |
+| 4 | Redirects under `Fetch.enable` `*` | One pause per hop, before it leaves, with the same `networkId`; `failRequest` keeps the hop from leaving. The fragment is **not** reliable after the first hop: a site replaces it with a `Location` that has its own. A hop that needs a preflight pauses first as an `OPTIONS` with another `networkId` and no `redirectedRequestId`; only `initiator.requestId` of its `Network.requestWillBeSent` names our request. |
+| 5 | The page's own requests meanwhile | Each is paused with a `networkId`, and goes through once continued: fetch, XHR, script, frames of both hosts, navigation, a preflight and its request. `webRequest` comes first: a request it blocks from the start never pauses. A blocked hop pauses now and then (a few times in 100); it never leaves either way. |
+| 6 | CORS preflight | Pauses, before the request, with the nonce and a `networkId` of its own. The request pauses once the `OPTIONS` was answered. Refusing the `OPTIONS` stops both. `cache: "no-store"` adds no header to it. |
+| 7 | Service worker | It never gets a request of the isolated world, without any bypass: not a same-origin one, its redirect, nor a POST to another origin. All of them are paused. `Network.setBypassServiceWorker` would also take the worker from the page's own requests. |
+| 8 | `getResponseBody` at `loadingFinished` | The body, also when the page leaves right after (10 of 10 to its own site, 10 of 10 to another). Over `maxResourceBufferSize`: "Request content was evicted from inspector cache". Asked after the page left: "No resource with given identifier found". |
+| 9 | Request bodies | `Fetch.requestPaused` has the whole body: text (up to 300,000 characters tried), a `Blob`, a form with an in-memory file. `Network.requestWillBeSent` leaves out the last two, and a body over `maxPostDataSize`; `getRequestPostData` gives them whole. |
+| 10 | A stream read with `getReader()` | One chunk at a time in a view that is not shown, also after `Fetch.disable`. `AbortController` closes the connection at the site. (The page reports `visible`: agent tabs have `backgroundThrottling: false`.) |
+| 11 | Cookies | `Network.getCookies` gives HttpOnly values, but only the cookies of the page's address: one with `Path=/api` is missing unless that address is in `urls`. `session.cookies.get({})` gives them all, HttpOnly included. |
+| 12 | Stopping while a request is paused | `Fetch.disable`, and detaching the debugger, **let a paused request leave**. Refusing it with `failRequest`, aborting the page's `fetch`, waiting for it to settle and only then disabling keeps it in, also when the redirect had not come yet. |
+
+`src/main/agent/request-sender.ts` rests on this. A request of the agent is a `fetch` of the isolated
+world; interception is on from before it starts until its headers came, or until it was refused, aborted
+and settled. While a page does not answer, interception stays on and the next request of that tab waits.
+Closing a tab, the window or the app waits for that end, 5 s at most, only when a request is on its way.
+The page can read the address of such a request (its CSP events, its resource timings), so once an
+account was read the page that sends counts as much as the site that gets it.
+
+An answer is read piece by piece in the page and looked at every 250 ms (`src/shared/stream.ts`): it ends when the
+site closes it, at the marker that was given, after 3 s without anything new once it began (a part, told as
+such), or at its time. A page too busy to answer for a second starts that silence again. One over 1 MiB
+is cut, and is a part too. Stop, closing the
+tab or the window, and quitting abort it. A chat that shows no request is followed with `read` and `settled`.
+
+**What may change something** (POST, PUT, PATCH, DELETE, or an address that names a change) is asked about and leaves
+once. A GET or HEAD is never taken for a purchase; a write is one when its address, its GraphQL operation or a name in
+its body says so. Nothing tries one again:
+
+- Chromium does, by itself: when a connection that was used before is lost with no answer, it sends the request again,
+  a POST included, and DevTools shows one pause (probe 24: a page's POST reaches the site 2 or 3 times). So right
+  before such a request goes on, `connections.ts` makes the browser open new connections, on which it does not. The page's
+  own requests are kept back from when the write is paused until its headers leave, and those let go before must have
+  their connection first (2 s at most): a page that polls would open a connection and leave it idle. If any of this
+  fails, nothing is sent. When the headers have not left 5 s after the write was let go, the page's requests to other sites
+  go on; if one to the same site waits, the write is given up first, as uncertain, and then the page goes on.
+- So "leaves once" holds for HTTP/1.1 and HTTP/2 and for the requests of that page. It does **not** cover HTTP/3, which
+  stays enabled (the user's choice) and was not tried, nor another tab or a worker that asks the same site for something in
+  those milliseconds: the browser may then still repeat a write whose connection is lost.
+- None of this is promised by Electron: probe 24 must pass at each upgrade.
+- "Nothing was sent" is only said when it was never let go and the interception held all along. 408, 5xx, no answer,
+  an answer that is cut or silent, a failure after a redirect: it may have been done. Any other 4xx is the refusal of
+  the site. After each of these, an "Always" does not cover the same request again in that run; a later run does not ask.
+- The approval is for one request in one document: a page loaded again or left while the card is shown sends nothing.
+
+### "Always"
+
+Any question can be answered with "Always" (the user's choice): payments, deletions, texts to type and notes included.
+What keeps this safe is that a rule (`src/shared/approval-rule.ts`) covers the very action that was approved:
+
+- What its fields do not tell is in a SHA-256 (`pin`): the text typed, the value chosen, the note, the key, a script in an
+  href, the row of a list. No such value is written to `approvals.json`. An element in a row always has its row in the
+  rule, even alone in its list; so do its heading, its zones and all the text of the dialog it is in: one address may show
+  several. One that no description fits is known by its rank and the whole text of the page.
+  Between two looks at one page, for an answer given once, the text of the page does not count, but that of the dialog does, except a countdown such as `0:09` or `9 s` (`look`), or a
+  clock would make the question come back without end.
+  When not even that can be read, nothing would say what the rule covers: "Always" is not offered.
+- A request is its fingerprint. Only values of the query or of a JSON or form body may change, and only those the user
+  ticked, found again in the main process. A batch, an operation that cannot be told and a text are fixed whole.
+  A value from an earlier answer is fixed too: the model chose what its name stands for. The page's origin counts.
+- A request that takes a value of the page (`meta`, `cookie`, `local`, `session`, `header`) is covered from that very page
+  only, its path and query included. In the body such a value is fixed too, and compared again right before it is sent,
+  unless its name is that of a token (`isToken` in `request-policy.ts`); the card tells which ones are not fixed. A secret
+  that would go to one more place where the page was not seen sending it asks again.
+- A maximum is needed when a total can be read, and compared each time. A rule given without one only holds while
+  no total can be read. It is the total of the page, not of the request: so a ticked field that reads as a number above
+  the maximum is refused, then asked about. What leaves an account is allowed for the accounts read when it was granted.
+- A rule is for one reason: the same action asked for another one asks once more.
+- In one run (`RunControl.doubted`, shared with the entries a task runs) nothing with an unknown or refused result is
+  done again unasked, an address that did not open included (known by its address, wherever the tab is), nor the same request with another value in a field that may change.
+
+### Saved requests
+
+A library entry is version 2 only when it has a request or a read that waits for its text; anything
+else is still written as version 1. A saved request holds references to the secrets of the page
+(`{"ref":"meta","name":"csrf-token"}`), never their values: every name and value is checked when the
+step is recorded, and one doubt keeps the whole task from being saved. A replay
+(`src/main/agent/replay-request.ts`) gives the page 15 s to be seen sending the request and its
+secrets, then goes through the gate; a write asks at once. Only a read that needed no
+approval and names no change is tried a second time. The step says whether the site gave JSON, a page
+or a text: another kind fails, and so does an answer that is cut, hidden, or whose secrets cannot all
+be known. A read that waits compares the text with what it was before the last action, and does not
+count silence while a request of that action, or of the page that was just opened, is under way.
+
+### Checked from end to end
+
+`npm run e2e:agent` ends with scenarios on the site of `e2e/requests/site.cjs`, in a profile of their own: a list read
+and replayed, an order made and replayed (one card and one POST each), an answer in pieces, and a page that asks for its
+token to be sent to another origin. Their provider is a stand-in for Ollama, not `CHIPPER_FAKE_MODEL`: it keeps every
+request it gets, so the last check looks for the site's secrets in all the model was told, and in all of `library/`
+and `agent/`. The page's text is not masked, as anywhere else: the site does not show its secrets.
+A reference the page was not seen sending, to its own site (`unseen-reference`), is covered by unit tests only.
 
 ## Ad engine: timing, cost and failure policy
 

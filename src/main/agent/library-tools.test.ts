@@ -140,3 +140,12 @@ describe("run", () => {
     expect(await at(3)).toMatch(/may already have sent[^.]*\. Check/u);
   });
 });
+
+it("a partial answer is told as such, with what was read, and never as done", async () => {
+  const { status, content, note } = await make([item("a1")], { status: "partial", step: 2, reason: "the site went silent", reads: { answer: "one" } }).tools.run("a1", { note: "x" });
+  expect(status).toBe("failed");
+  expect(content).toContain("partial answer at step 2: the site went silent");
+  expect(content).toContain("steps after it were not done");
+  expect(content).toContain("one");
+  expect(note).toContain("partial");
+});

@@ -7,6 +7,11 @@
  */
 
 import type { ProviderSecrets, ProviderSettings } from "./agent-config";
+import { KEYS, type Key } from "./keys";
+import { DEFAULT_ANSWER_MS, MAX_ANSWER_MS, MAX_EXTRACTS } from "./library";
+import { parseRequest, RequestError, type RequestSpec } from "./request";
+
+export { KEYS } from "./keys";
 
 export const TOOL_NAMES = [
   "open_url",
@@ -27,13 +32,12 @@ export const TOOL_NAMES = [
   "remember",
   "list_actions",
   "run_action",
+  "list_requests",
+  "read_request",
+  "request",
 ] as const;
 
 export type ToolName = (typeof TOOL_NAMES)[number];
-
-export const KEYS = ["Enter", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown"] as const;
-
-export type Key = (typeof KEYS)[number];
 
 export interface RunConfig {
   readonly settings: ProviderSettings;
@@ -67,10 +71,10 @@ export type AgentToMain =
 
 /** A tool call whose arguments have been checked. */
 export type ToolCall =
-  | { readonly name: "snapshot" | "read_text" | "go_back" | "screenshot" | "list_actions" }
+  | { readonly name: "snapshot" | "read_text" | "go_back" | "screenshot" | "list_actions" | "list_requests" }
   | { readonly name: "open_url"; readonly url: string }
-  /** `as` names what is read, in a recorded action. */
-  | { readonly name: "read"; readonly ref: string; readonly as: string }
+  /** `as` names what is read, in a recorded action. `settled`: once its text no longer changes. */
+  | { readonly name: "read"; readonly ref: string; readonly as: string; readonly settled: boolean }
   | { readonly name: "expect"; readonly text: string }
   | { readonly name: "click"; readonly ref: string; readonly sensitive: boolean }
   | { readonly name: "type"; readonly ref: string; readonly text: string; readonly sensitive: boolean }
@@ -81,8 +85,22 @@ export type ToolCall =
   | { readonly name: "ask_user"; readonly question: string }
   | { readonly name: "save_report"; readonly title: string; readonly markdown: string }
   | { readonly name: "remember"; readonly note: string }
+  | RequestCall
+  /** `id` is one that `list_requests` gave. */
+  | { readonly name: "read_request"; readonly id: string }
   /** `id` is that of a library entry, and `values` those of its parameters. */
   | { readonly name: "run_action"; readonly id: string; readonly values: Readonly<Record<string, string>> };
+
+/** A request to send from the page. Its holes only take references. */
+export interface RequestCall {
+  readonly name: "request";
+  readonly request: RequestSpec;
+  /** Values of the answer to keep, for the `answer` references of later requests. */
+  readonly extract: readonly { readonly path: string; readonly as: string }[];
+  /** What the site writes at the end of an answer it does not close. */
+  readonly endMarker: string | null;
+  readonly timeoutMs: number;
+}
 
 /** Longest message, as JSON in bytes. */
 export const MAX_MESSAGE_BYTES = 64 * 1024;
@@ -97,6 +115,7 @@ const MAX_TITLE_BYTES = 200;
 const MAX_LABEL_BYTES = 100;
 const MAX_EXPECTED_BYTES = 1000;
 const MAX_WAIT_SECONDS = 10;
+const MAX_PATH_BYTES = 200;
 /** As many as a library entry may have. */
 const MAX_VALUES = 50;
 const MAX_VALUE_BYTES = 8192;
@@ -242,11 +261,11 @@ function required(args: Fields, key: string, max: number, multiline = false): st
   return value;
 }
 
-/** The model may mark an action as sensitive. Absent means it did not. */
-function sensitive(args: Fields): boolean {
-  const value = args.sensitive === undefined ? false : args.sensitive;
+/** Absent means `false`. */
+function flag(args: Fields, key: "sensitive" | "settled"): boolean {
+  const value = args[key] === undefined ? false : args[key];
   if (typeof value !== "boolean") {
-    throw new ProtocolError("field `sensitive` must be a boolean");
+    throw new ProtocolError(`field \`${key}\` must be a boolean`);
   }
   return value;
 }
@@ -259,6 +278,55 @@ function entryValues(raw: unknown): Readonly<Record<string, string>> {
   return Object.fromEntries(Object.keys(raw).map((name) => [name, argument(raw, name, MAX_VALUE_BYTES, true)]));
 }
 
+/** What a value that is read is called. */
+function label(args: Fields): string {
+  const as = required(args, "as", MAX_LABEL_BYTES);
+  if (as === "__proto__") {
+    throw new ProtocolError("field `as` is not a name"); // It would not stay a key in the record of reads.
+  }
+  return as;
+}
+
+function extracts(raw: unknown): RequestCall["extract"] {
+  if (!Array.isArray(raw) || raw.length > MAX_EXTRACTS) {
+    throw new ProtocolError("field `extract` is not valid");
+  }
+  const list = (raw as readonly unknown[]).map((item) => {
+    if (!isObject(item)) {
+      throw new ProtocolError("field `extract` is not valid");
+    }
+    onlyKeys(item, ["path", "as"]);
+    return { path: required(item, "path", MAX_PATH_BYTES), as: label(item) };
+  });
+  if (new Set(list.map(({ as }) => as)).size < list.length) {
+    throw new ProtocolError("two values of `extract` have the same name");
+  }
+  return list;
+}
+
+function requestCall({ extract = [], end_marker: endMarker, timeout_seconds: seconds = DEFAULT_ANSWER_MS / 1000, ...request }: Fields): RequestCall {
+  if (typeof seconds !== "number" || !(seconds > 0)) {
+    throw new ProtocolError("field `timeout_seconds` must be a positive number");
+  }
+  let spec: RequestSpec;
+  try {
+    spec = parseRequest(request);
+  } catch (error) {
+    // Its messages never quote the request.
+    throw error instanceof RequestError ? new ProtocolError(error.message) : error;
+  }
+  if (spec.holes.some((hole) => "param" in hole)) {
+    throw new ProtocolError("a hole only takes a reference here: write the other values out");
+  }
+  return {
+    name: "request",
+    request: spec,
+    extract: extracts(extract),
+    endMarker: endMarker === undefined ? null : required({ endMarker }, "endMarker", MAX_LABEL_BYTES, true),
+    timeoutMs: Math.min(seconds * 1000, MAX_ANSWER_MS),
+  };
+}
+
 /** Validates the arguments the model gave to a tool. Throws {@link ProtocolError}. */
 export function parseToolArgs(name: ToolName, args: Record<string, unknown>): ToolCall {
   switch (name) {
@@ -267,32 +335,29 @@ export function parseToolArgs(name: ToolName, args: Record<string, unknown>): To
     case "go_back":
     case "screenshot":
     case "list_actions":
+    case "list_requests":
       onlyKeys(args, []);
       return { name };
     case "open_url":
       onlyKeys(args, ["url"]);
       return { name, url: required(args, "url", MAX_URL_BYTES) };
     case "read": {
-      onlyKeys(args, ["ref", "as"]);
-      const as = required(args, "as", MAX_LABEL_BYTES);
-      if (as === "__proto__") {
-        throw new ProtocolError("field `as` is not a name"); // It would not stay a key in the record of reads.
-      }
-      return { name, ref: required(args, "ref", MAX_REF_BYTES), as };
+      onlyKeys(args, ["ref", "as", "settled"]);
+      return { name, ref: required(args, "ref", MAX_REF_BYTES), as: label(args), settled: flag(args, "settled") };
     }
     case "expect":
       onlyKeys(args, ["text"]);
       return { name, text: required(args, "text", MAX_EXPECTED_BYTES) };
     case "click":
       onlyKeys(args, ["ref", "sensitive"]);
-      return { name, ref: required(args, "ref", MAX_REF_BYTES), sensitive: sensitive(args) };
+      return { name, ref: required(args, "ref", MAX_REF_BYTES), sensitive: flag(args, "sensitive") };
     case "type":
       onlyKeys(args, ["ref", "text", "sensitive"]);
       return {
         name,
         ref: required(args, "ref", MAX_REF_BYTES),
         text: argument(args, "text", MAX_MESSAGE_BYTES, true),
-        sensitive: sensitive(args),
+        sensitive: flag(args, "sensitive"),
       };
     case "select":
       onlyKeys(args, ["ref", "value", "sensitive"]);
@@ -300,7 +365,7 @@ export function parseToolArgs(name: ToolName, args: Record<string, unknown>): To
         name,
         ref: required(args, "ref", MAX_REF_BYTES),
         value: argument(args, "value", MAX_MESSAGE_BYTES),
-        sensitive: sensitive(args),
+        sensitive: flag(args, "sensitive"),
       };
     case "press_key":
       onlyKeys(args, ["key"]);
@@ -329,6 +394,11 @@ export function parseToolArgs(name: ToolName, args: Record<string, unknown>): To
     case "remember":
       onlyKeys(args, ["note"]);
       return { name, note: required(args, "note", MAX_MESSAGE_BYTES, true) };
+    case "read_request":
+      onlyKeys(args, ["id"]);
+      return { name, id: required(args, "id", MAX_REF_BYTES) };
+    case "request":
+      return requestCall(args);
     case "run_action":
       onlyKeys(args, ["id", "values"]);
       return { name, id: required(args, "id", MAX_ID_CHARS), values: args.values === undefined ? {} : entryValues(args.values) };

@@ -40,6 +40,7 @@ export class Run implements RunControl {
   work: Promise<void> = Promise.resolve();
   approval: PendingApproval | null = null;
   asked: PendingQuestion | null = null;
+  readonly doubted: ActionFacts[] = [];
   private stored: Conversation | null = null;
   private readonly end = new AbortController();
   private paused = false;

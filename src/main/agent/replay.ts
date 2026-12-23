@@ -4,19 +4,23 @@
  * The file may come from another machine and have been changed by hand, and it runs in the accounts
  * the user is signed in to. So each action goes through the same {@link Gate} as the agent's, on an
  * element that must be found alone, and at the least doubt about the page the replay fails. Nothing
- * is ever tried twice.
+ * is ever tried twice, but for a request that only reads.
  */
 
-import { type Entry, fill, type LibraryStep, isFixed, putsValueInPath, type RunResult, type Target } from "../../shared/library";
+import { MAX_PAGE_TEXT_CHARS } from "../../shared/ax-snapshot";
+import { type Entry, fill, type LibraryStep, isFixed, putsValueInPath, readNames, type RunResult, type Target } from "../../shared/library";
 import { shownText } from "../../shared/target";
 import { type BrowserDriver, type Inspected, mayHaveHappened, Refusal, UncertainError } from "./driver";
 import { type AgentTab, Gate, type GateDeps, loadFailure, messageOf, RefusedError, type RunControl, StoppedError, TabClosedError } from "./gate";
 import type { Action, Look } from "./look";
+import { RequestReplay } from "./replay-request";
+import { Clock, PartialError, SignInError, UsedError } from "./replay-wait";
+import { readUntilStill, SETTLE_MS } from "./settled";
 
 export interface ReplayDeps extends GateDeps {
   /** Its conversation says which sites were visited, and which accounts were read. */
   readonly run: RunControl;
-  /** Actions of earlier replays with an unknown result: no remembered approval lets them through. */
+  /** Actions of earlier replays with an unknown result: the user is told when asked again. */
   readonly uncertain?: Set<string>;
   /** Opens the tab that `tab` gives from then on. */
   openTab(): AgentTab;
@@ -33,8 +37,6 @@ interface Found {
   readonly ref: string;
 }
 
-/** Longest wait for what a step needs, the time the user takes left out. */
-const WAIT_MS = 15_000;
 /** What an action sends, it sends within this time after it. Later requests are the page's own. */
 const FOLLOW_MS = 3000;
 /** The page is taken for settled when nothing moved or was under way for this long: a click may lead somewhere late. */
@@ -56,6 +58,9 @@ const OTHER_FOCUS = "an element has the focus, and none had it when this was rec
 const USED = "you used the tab, and this may not be the page that was recorded";
 const UNCERTAIN = "it may have been done, but the result is unknown: check the site before you run it again";
 const STOPPED = "the replay was stopped. An action already under way may still have gone through: check the site";
+const STILL_CHANGING = `the text was still changing, or the site still answering, after ${String(SETTLE_MS / 1000)} seconds`;
+const UNCHANGED = "the text did not change after what was done before it: it may not be the answer";
+const TOO_LONG = "the text is too long to tell whether it stopped changing";
 const SIGN_IN = "the site asks to sign in";
 
 const DENIED = {
@@ -63,24 +68,12 @@ const DENIED = {
   "secret-field": "a password or card field is never filled by a replay",
 } as const;
 
-class SignInError extends Error {}
+const ACTIONS: ReadonlySet<LibraryStep["do"]> = new Set(["click", "type", "select", "press"]);
 
-/** The time a step may wait. */
-class Clock {
-  private spent = 0;
-
-  get left(): number {
-    return WAIT_MS - this.spent;
-  }
-
-  async count<T>(work: () => Promise<T>): Promise<T> {
-    const since = Date.now();
-    try {
-      return await work();
-    } finally {
-      this.spent += Date.now() - since;
-    }
-  }
+/** The last action before a step on the same page, whose effect a read there waits for. */
+function actionBefore(steps: readonly LibraryStep[], at: number): number | null {
+  const last = steps.slice(0, at).findLastIndex((step) => ACTIONS.has(step.do) || step.do === "open" || step.do === "back");
+  return last !== -1 && ACTIONS.has(steps[last]?.do ?? "open") ? last : null;
 }
 
 /** Settles once the entry ended, one way or another. Never rejects. The tab is left to the caller. */
@@ -106,6 +99,9 @@ class Replay {
   private takeovers = 0;
   /** How many of them were seen to leave the same page. */
   private checked = 0;
+  private readonly requests: RequestReplay;
+  /** What each read that waits would have given before the action it comes after. */
+  private readonly before = new Map<LibraryStep, string | null | undefined>();
 
   constructor(
     private readonly entry: Entry,
@@ -113,6 +109,15 @@ class Replay {
   ) {
     this.run = deps.run;
     this.gate = new Gate(deps, deps.run, deps.uncertain);
+    this.requests = new RequestReplay({
+      gate: this.gate,
+      run: this.run,
+      checkPage: async () => {
+        await this.checkTakeover();
+        this.throwIfUsed();
+      },
+      read: (name, text) => this.reads.set(name, text),
+    });
   }
 
   async play(values: Readonly<Record<string, string>>): Promise<RunResult> {
@@ -132,10 +137,13 @@ class Replay {
         }
         ready.push({ step: fill(template, all), template });
       }
+      const readsAs = readNames(this.entry.steps);
       for (const [at, { step, template }] of ready.entries()) {
         index = at;
+        const isAction = ACTIONS.has(step.do);
+        const waiting = ready.flatMap(({ step: one }, next) => (isAction && one.do === "read" && one.settled === true && actionBefore(this.entry.steps, next) === at ? [one] : []));
         this.deps.onStep?.(at + 1);
-        await this.take(step, template);
+        await this.take(step, template, readsAs[at]?.[0] ?? "", waiting);
       }
       // The tab closes next, which would take back what the last step has just sent.
       this.clock = new Clock();
@@ -158,21 +166,25 @@ class Replay {
     );
   }
 
-  private async take(step: LibraryStep, template: LibraryStep): Promise<void> {
+  /** `name`: what the step reads under, when it is one thing. `waiting`: the reads that wait for what it does. */
+  private async take(step: LibraryStep, template: LibraryStep, name: string, waiting: readonly StepOf<"read">[]): Promise<void> {
     this.run.throwIfOver();
     this.clock = new Clock();
     const aimsAt = "target" in step ? step.target : null;
     // Typing rarely leads to another page, and a form has many fields.
-    if ((this.last !== "type" || aimsAt === null) && !(await this.settle())) {
+    if ((this.last !== "type" || aimsAt === null) && !(await this.settle(this.clock, null, step.do === "read" && step.settled === true))) {
       throw new Error(LOADING);
     }
+    for (const read of waiting) {
+      this.before.set(read, await this.glance(read.target));
+    }
     this.last = step.do;
-    await this.perform(step, template);
+    await this.perform(step, template, name);
     this.run.throwIfOver();
     this.gate.noteVisit();
   }
 
-  private async perform(step: LibraryStep, template: LibraryStep): Promise<void> {
+  private async perform(step: LibraryStep, template: LibraryStep, name: string): Promise<void> {
     switch (step.do) {
       case "open":
         return this.open(step.url, template.do === "open" ? template.url : step.url);
@@ -191,16 +203,21 @@ class Replay {
       case "press":
         return step.target === null ? this.pressOnPage(step.key) : this.pressOn(step.target, step.key);
       case "read":
-        this.reads.set(step.as, step.target === null ? await this.readPage() : await this.readPart(step.target));
+        if (step.settled === true) {
+          return this.readStill(step);
+        }
+        this.reads.set(step.as, await this.readOnce(step.target));
         return;
       case "expect":
         return this.expect(step.text);
+      case "request":
+        return this.requests.send(step, name);
     }
   }
 
   private async open(url: string, template: string): Promise<void> {
     const call: Action = { name: "open_url", url };
-    await this.gate.pass(call, unseen, () => {
+    const passed = await this.gate.pass(call, unseen, () => {
       const look = this.gate.lookAtAddress(url);
       const { origin } = new URL(url);
       const isNew = !look.facts.visitedOrigins.includes(origin);
@@ -214,7 +231,7 @@ class Replay {
     const { length: takeovers } = this.run.takeovers;
     const { driver } = this.deps.tab() ?? this.deps.openTab();
     try {
-      await this.move(() => driver.open(url));
+      await this.gate.opening(passed, () => this.move(() => driver.open(url)));
     } catch (error) {
       throw loadFailure(error);
     }
@@ -288,6 +305,56 @@ class Replay {
       return this.gate.lookAt("press_key", driver, await focused(), { key });
     });
     await this.moving(look, () => this.gate.send(look, () => driver.pressKey(key, look.inspected?.token ?? null)));
+  }
+
+  private readOnce(target: Target | null): Promise<string> {
+    return target === null ? this.readPage() : this.readPart(target);
+  }
+
+  /** Reads once the text stopped changing. What came is kept even when it did not. */
+  private async readStill(step: StepOf<"read">): Promise<void> {
+    const { target, as } = step;
+    const { last, end } = await readUntilStill(
+      async () => {
+        this.clock = new Clock(); // Of one read: the text has a time of its own.
+        return { text: await this.readOnce(target) };
+      },
+      (ms) => this.run.sleep(ms),
+      { isBusy: () => this.isAnswering(), change: this.before.has(step) ? { before: this.before.get(step) } : null },
+    );
+    this.reads.set(as, last.text);
+    if (end === "changing") {
+      if (this.sent !== null && this.isSending()) {
+        this.gate.doubt(this.sent);
+      }
+      throw new Error(STILL_CHANGING);
+    }
+    if (last.text.length >= MAX_PAGE_TEXT_CHARS) {
+      throw new Error(TOO_LONG);
+    }
+    if (end === "unchanged") {
+      throw new PartialError(UNCHANGED);
+    }
+  }
+
+  /** What a read would give now, without waiting. `null`: its element is not there. `undefined`: it cannot be told. */
+  private async glance(target: Target | null): Promise<string | null | undefined> {
+    try {
+      return await this.gate.undisturbed(() =>
+        this.gate.checkedRead(async (driver) => {
+          if (target === null) {
+            return driver.readText();
+          }
+          const found = await driver.find(target, 0);
+          return typeof found === "object" ? driver.readRegion(found.ref) : found === "none" ? null : undefined;
+        }),
+      );
+    } catch (error) {
+      if (error instanceof StoppedError || error instanceof TabClosedError) {
+        throw error;
+      }
+      return undefined;
+    }
   }
 
   private async readPart(target: Target): Promise<string> {
@@ -410,9 +477,9 @@ class Replay {
    * Waits until the tab has shown the same page for a while, and what was done has no request under
    * way: it may open a popup or another page late, or still be on its way to the site. `false`: the
    * time is over. `until`, for the end: not before then, even when the page was seen settled, as a
-   * request may still start.
+   * request may still start. `isAnswering`: a request under way is what the step waits for.
    */
-  private async settle(clock = this.clock, until: number | null = null): Promise<boolean> {
+  private async settle(clock = this.clock, until: number | null = null, isAnswering = false): Promise<boolean> {
     if (!this.mayMove && until === null) {
       return true;
     }
@@ -423,7 +490,7 @@ class Replay {
       await this.run.resumed();
       await this.pause(clock);
       const now = this.gate.driver();
-      if (now !== before || now.currentUrl() !== url || this.isLoading() || this.isSending()) {
+      if (now !== before || now.currentUrl() !== url || this.isLoading() || (!isAnswering && this.isSending())) {
         if (clock.left <= 0) {
           if (this.sent !== null) {
             this.gate.doubt(this.sent);
@@ -476,6 +543,14 @@ class Replay {
     return this.deps.tab()?.pendingBetween?.(this.actedAt, this.lastActedAt, this.endedAt + FOLLOW_MS) === true;
   }
 
+  /**
+   * Whether the text of the page may still be on its way. Unlike for {@link isSending}, what a page that
+   * just came asked for counts until its end: that is what fills it.
+   */
+  private isAnswering(): boolean {
+    return this.deps.tab()?.pendingBetween?.(this.actedAt, Infinity, this.endedAt + FOLLOW_MS) === true;
+  }
+
   /** Refs and tokens only mean something in their own tab, and the user watches the one in front. */
   private ensureInFront(driver: BrowserDriver): void {
     if (this.gate.driver() !== driver) {
@@ -504,6 +579,9 @@ class Replay {
     if (error instanceof SignInError) {
       return { status: "sign-in", reason: SIGN_IN };
     }
+    if (error instanceof PartialError) {
+      return { status: "partial", reason: error.message };
+    }
     if (error instanceof RefusedError) {
       return error.denied === null ? { status: "refused", reason: "you refused this action" } : { status: "failed", reason: DENIED[error.denied] };
     }
@@ -516,8 +594,6 @@ class Replay {
   }
 }
 
-/** The user used the tab, and the step cannot tell which page this is. */
-class UsedError extends Error {}
 
 const unseen = (): void => undefined;
 

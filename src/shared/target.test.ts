@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AxNode } from "./ax-snapshot";
 import { fill, type Target } from "./library";
-import { matches, rowCells, targetOf } from "./target";
+import { dialogText, matches, placeFor, rowCells, showsCard, targetOf } from "./target";
 
 const SITE = "https://shop.example";
 
@@ -376,5 +376,81 @@ describe("targetOf and matches", () => {
     expect(last === undefined ? null : targetOf(deep, last)).toBeNull();
     expect(matches(deep, { role: "button", name: "Delete", within: [], frame: SITE, row: "x" })).toEqual([]);
     expect(Date.now() - start).toBeLessThan(5000);
+  });
+});
+
+describe("showsCard", () => {
+  it.each(["4111111111111111", '{"n":"4111 1111 1111 1111"}', "4111-1111-1111-1111", "3782 822463 10005"])("sees %s", (text) => {
+    expect(showsCard(text)).toBe(true);
+  });
+  // Ordinary in the answer of an API: hiding it for them would hide most answers.
+  it.each(["1766488800000", "0.4111111111111111", "2026-01-01 2026-02-02", "41111111111111112222222", "4111111111111112"])("not %s", (text) => {
+    expect(showsCard(text)).toBe(false);
+  });
+});
+
+describe("what an approval that lasts knows of an element", () => {
+  const target = { role: "button", name: "Delete", within: [], frame: "https://a.example" };
+  /** The place of the button "Delete" of a page. */
+  const placeOf = (children: readonly Tree[]): unknown => {
+    const nodes = page(children);
+    const node = named(nodes, "Delete");
+    return placeFor(targetOf(nodes, node), true, "text", [1, 1], dialogText(nodes, node));
+  };
+
+  it("a name that is alone, in no row, under no heading and in no zone, is enough", () => {
+    expect(placeFor(target, true, "text", [1, 1])).toBe("alone");
+    expect(placeOf([remove])).toBe("alone");
+  });
+
+  it("a name that others spell in another way is told as such", () => {
+    expect(placeFor(target, false, "text", [1, 2])).toMatchObject({ text: "with this exact name" });
+  });
+
+  it("two headings at one address are two places", () => {
+    const under = (heading: string): unknown => placeOf([el("heading", heading, [text(heading)]), remove]);
+    expect(under("Draft")).toEqual(under("Draft"));
+    expect(under("Draft")).not.toEqual(under("Main site"));
+    expect(under("Draft")).toMatchObject({ text: 'within "Draft"' });
+  });
+
+  it.each(["dialog", "alertdialog"])("two of the same %s are told apart by their text, with a name or without", (role) => {
+    for (const name of ["", "Are you sure?"]) {
+      const inside = (what: string): unknown => placeOf([el(role, name, [el("paragraph", "", [text(what)]), remove])]);
+      expect(inside("Delete the draft")).toEqual(inside("Delete the draft"));
+      expect(inside("Delete the draft")).not.toEqual(inside("Delete the account"));
+      expect(inside("Delete the draft")).not.toBe("alone");
+      expect(inside("Delete the draft")).toMatchObject({ text: expect.stringContaining("dialog shows this same text") as string });
+    }
+  });
+
+  it("the text of a dialog is that of the outermost one, without what its fields hold", () => {
+    const inside = (outer: string, typed: string): unknown =>
+      placeOf([el("dialog", "", [text(outer), el("textbox", "Why", [text(typed)]), el("dialog", "", [text("Sure?"), remove])])]);
+    expect(inside("Order 1", "a")).toEqual(inside("Order 1", "b"));
+    expect(inside("Order 1", "a")).not.toEqual(inside("Order 2", "a"));
+  });
+
+  it("in a dialog that hides a secret, only the whole page can tell", () => {
+    const nodes = page([el("dialog", "", [el("StaticText", "x", [], { redacted: true }), remove])]);
+    const node = named(nodes, "Delete");
+    expect(dialogText(nodes, node)).toBeNull();
+    expect(placeFor(targetOf(nodes, node), true, null, [1, 1], null)).toBe("unknown");
+    expect(placeFor(targetOf(nodes, node), true, "text", [1, 1], null)).toMatchObject({ text: expect.stringContaining("at this place") as string });
+  });
+
+  it("its row counts, also when it is alone in its list", () => {
+    const place = (row: string, isUnique: boolean): unknown => placeFor({ ...target, row }, isUnique, "text", [1, 2]);
+    expect(place('Al"ice', true)).toEqual(place('Al"ice', false));
+    expect(place('Al"ice', true)).toMatchObject({ text: 'in the row "Al\\"ice"' });
+    expect(place("Bob", true)).not.toEqual(place("Alice", true));
+  });
+
+  it("one that no description fits is known by its rank in a page that shows the same text", () => {
+    const place = (text: string | null, rank = 1): unknown => placeFor(null, false, text, [rank, 2]);
+    expect(place("a")).toEqual(place("a"));
+    expect(place("a")).not.toEqual(place("b"));
+    expect(place("a")).not.toEqual(place("a", 2));
+    expect(place(null)).toBe("unknown");
   });
 });

@@ -100,7 +100,8 @@ Mes choix pour le reste :
 - **Références** structurées (`{"ref":"meta","name":"csrf-token"}`) et non `{{…}}`, déjà pris par
   l'échappement. `header` vient de la dernière requête correspondante de la page ; absente, échec clair.
 - **Redirections et service worker** : chaque saut est contrôlé par l'interception `Fetch` du protocole de
-  débogage, le service worker est contourné. Une écriture qui échoue après envoi est incertaine.
+  débogage. Le service worker ne reçoit pas les requêtes du monde isolé : rien à contourner. Une
+  écriture qui échoue après envoi est incertaine.
 - **Observation** : un enregistreur borné, en mémoire, dans le processus principal (les tampons réseau sont
   aujourd'hui à 0). Les workers ne sont pas couverts. La liste comme le détail marquent les comptes.
 - **Flux** : suivis hors de la limite de 20 s par opération, arrêtables par Stop. Seuls un flux fermé ou un
@@ -114,6 +115,19 @@ Mes choix pour le reste :
 - **Rejeu** : 401 ou redirection vers une connexion donnent « connexion requise » ; 403 ou un type de contenu
   inattendu donnent « échoué ».
 - **Ordre** : un essai technique sur le site local, puis la lecture, puis l'écriture.
+
+Décisions du 2026-12-23 (elles priment) :
+- **Lectures** : un `GET` ou `HEAD` dont l'adresse évoque un achat n'est pas traité comme un achat.
+- **« Always » sur les écritures** : une fois accordé, `POST`, `PUT`, `PATCH` et `DELETE` partent sans
+  nouvelle demande, pour la même requête (champs variables déclarés mis à part). Après un résultat
+  incertain ou un refus du site, elle redemande.
+
+Décision du 2026-12-23, la plus récente (elle prime sur tout ce qui précède à propos d'« Always ») :
+- **« Always » n'a aucune exclusion.** Il est proposé pour toute action à valider, paiement, suppression et
+  lot GraphQL compris, et une fois accordé l'action part sans demander. L'utilisateur a accepté en
+  connaissance de cause, « même pour un drop database ». Une règle couvre la même action (les mêmes
+  champs fixes), pas les autres. Aucun envoi n'est répété automatiquement dans une même exécution.
+- **HTTP/3** reste activé.
 
 ## Skills
 - `skills/browser` : agir dans la page (existant).

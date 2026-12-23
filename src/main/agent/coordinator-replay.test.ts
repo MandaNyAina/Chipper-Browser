@@ -43,7 +43,7 @@ function tabOf(id: number): AgentTab {
   let url = "about:blank";
   const inspected: Inspected = {
     element: { role: "button", name: "Send", tag: "button", inputType: "button", href: null, inForm: false, searchField: false, secret: false, expandable: false, unique: true },
-    position: "1,1 (1 of 1)", pageText: "", frameUrl: `${SHOP}/`, token: "t",
+    position: "1,1 (1 of 1)", place: "alone", pageText: "", frameUrl: `${SHOP}/`, token: "t",
   };
   const driver: Partial<BrowserDriver> = {
     currentUrl: () => url,
@@ -78,6 +78,7 @@ function tabOf(id: number): AgentTab {
     driver: driver as BrowserDriver,
     owns: (other) => other === id,
     closed: () => isTabClosed,
+    hold: () => undefined,
     release: () => {
       released += 1;
     },
@@ -213,7 +214,7 @@ it("an unknown result of a replay is known to the agent, and the other way round
   isLost = true;
   const first = agent.run(id, {});
   await until(() => agent.state().approval !== null);
-  await agent.answer(agent.state().approval?.id ?? "", "always", null);
+  await agent.answer(agent.state().approval?.id ?? "", "once", null);
   expect((await first).reason).toContain("may have been done");
   const doubted = "Click again: it may already have been done, check first";
 
@@ -241,7 +242,7 @@ it("an entry that is gone, broken or changed by hand into something else is not 
   const id = await add(OPEN);
   const file = join(dir, "library", `${id}.json`);
   const text = await readFile(file, "utf8");
-  for (const [from, to] of [[`${SHOP}/`, "file:///etc/passwd"], ['"open"', '"eval"'], ['"version": 1', '"version": 2']] as const) {
+  for (const [from, to] of [[`${SHOP}/`, "file:///etc/passwd"], ['"open"', '"eval"'], ['"version": 1', '"version": 3']] as const) {
     await writeFile(file, text.replace(from, to));
     await expect(agent.run(id, {})).rejects.toThrow("entry");
     expect(agent.state().running).toBe(false);

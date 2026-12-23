@@ -31,9 +31,42 @@ export type GuardResult = "hit" | "stray" | "mixed" | "none";
 
 export type Preparation = { readonly insert: string } | { readonly done: true } | { readonly error: string };
 
+/** How far a request sent from the page is. */
+export interface RequestState {
+  /** `null` until the headers of the answer are there. */
+  readonly status: number | null;
+  /** Where the answer came from. */
+  readonly url: string;
+  readonly contentType: string;
+  /** The answer went on after what is kept. */
+  readonly isCut: boolean;
+  /** Nothing more will come. */
+  readonly isSettled: boolean;
+  /** It ended without its whole answer. */
+  readonly isFailed: boolean;
+  /** Characters of its text so far. */
+  readonly length: number;
+  /** Its text from the place asked for. */
+  readonly tail: string;
+}
+
 /* eslint-disable @typescript-eslint/explicit-module-boundary-types --
    the return type is the list of operations itself; the driver derives its types from it */
 export function pageLibrary(shadowEvent: string) {
+  /** A request of ours, by its id: what came of it so far. */
+  interface Sent {
+    readonly abort: AbortController;
+    status: number | null;
+    url: string;
+    contentType: string;
+    text: string;
+    isCut: boolean;
+    isSettled: boolean;
+    isFailed: boolean;
+  }
+  const MAX_ANSWER_CHARS = 1024 * 1024;
+  const requests = new Map<string, Sent>();
+
   type Getter = (target: unknown) => unknown;
   const getter = (prototype: object, name: string): Getter => {
     // eslint-disable-next-line @typescript-eslint/unbound-method -- called with an explicit `this`
@@ -60,9 +93,11 @@ export function pageLibrary(shadowEvent: string) {
   const rootElement = getter(Document.prototype, "documentElement") as (root: Document) => Element | null;
   const bodyOf = getter(Document.prototype, "body") as (root: Document) => Element | null;
   const scrollingElementOf = getter(Document.prototype, "scrollingElement") as (root: Document) => Element | null;
+  const cookiesOf = getter(Document.prototype, "cookie") as (root: Document) => string;
   const formAction = getter(HTMLFormElement.prototype, "action") as (form: HTMLFormElement) => string;
   const formMethod = getter(HTMLFormElement.prototype, "method") as (form: HTMLFormElement) => string;
   const editable = getter(HTMLElement.prototype, "isContentEditable") as (element: HTMLElement) => boolean;
+  const lengthOf = getter(Storage.prototype, "length") as (store: Storage) => number;
   const attribute = (element: Element, name: string): string | null => Element.prototype.getAttribute.call(element, name);
   const matches = (element: Element, selector: string): boolean => Element.prototype.matches.call(element, selector);
 
@@ -585,6 +620,134 @@ export function pageLibrary(shadowEvent: string) {
       }
       const base = baseOf(document);
       return new URL(base).origin === self.origin ? base : `${self.origin}/`;
+    },
+
+    /**
+     * The named meta tags and what the document stores, at most `limit` characters of each kind.
+     * An entry that does not fit is left out, and `isComplete` is then false.
+     */
+    stores(limit: number): { readonly meta: [string, string][]; readonly local: [string, string][]; readonly session: [string, string][]; readonly isComplete: boolean } {
+      const MAX_ENTRIES = 2000;
+      let isComplete = true;
+      const kept = (entries: Iterable<readonly [string | null, string | null]>): [string, string][] => {
+        const found: [string, string][] = [];
+        let left = limit;
+        for (const [name, value] of entries) {
+          if (name !== null && value !== null && name.length + value.length <= left) {
+            left -= name.length + value.length;
+            found.push([name, value]);
+          } else if (value !== null) {
+            isComplete = false;
+          }
+        }
+        return found;
+      };
+      // Through the prototype: an entry named `getItem` would hide the method.
+      function* entriesOf(open: () => Storage): Generator<[string | null, string | null]> {
+        let store: Storage;
+        try {
+          store = open();
+        } catch {
+          return; // A document without storage, as in a sandbox.
+        }
+        isComplete &&= lengthOf(store) <= MAX_ENTRIES;
+        for (let index = 0; index < Math.min(lengthOf(store), MAX_ENTRIES); index++) {
+          const name = Storage.prototype.key.call(store, index);
+          yield [name, name === null ? null : Storage.prototype.getItem.call(store, name)];
+        }
+      }
+      const tags = Array.from(Document.prototype.querySelectorAll.call(document, "meta[name][content]")).slice(0, MAX_ENTRIES);
+      const meta = kept(tags.map((tag) => [attribute(tag, "name"), attribute(tag, "content")] as const));
+      const local = kept(entriesOf(() => localStorage));
+      const session = kept(entriesOf(() => sessionStorage));
+      return { meta, local, session, isComplete };
+    },
+
+    /** A value the document keeps, for a reference of a request. `null`: it has none, or an empty one. */
+    reference(kind: string, name: string): string | null {
+      const valueOf = (): string | null | undefined => {
+        switch (kind) {
+          case "meta": {
+            const tags = Array.from(Document.prototype.querySelectorAll.call(document, "meta[name][content]"));
+            const tag = tags.find((one) => attribute(one, "name") === name);
+            return tag === undefined ? null : attribute(tag, "content");
+          }
+          case "cookie":
+            return cookiesOf(document).split("; ").find((pair) => pair.startsWith(`${name}=`))?.slice(name.length + 1);
+          case "local":
+            return Storage.prototype.getItem.call(localStorage, name);
+          case "session":
+            return Storage.prototype.getItem.call(sessionStorage, name);
+          default:
+            return null;
+        }
+      };
+      try {
+        const value = valueOf() ?? "";
+        return value === "" ? null : value;
+      } catch {
+        return null; // A document without storage or cookies, as in a sandbox.
+      }
+    },
+
+    /**
+     * Sends a request, given as JSON, from this world: the page's own `fetch` is not called. It is
+     * then known by `id`.
+     */
+    beginRequest(id: string, request: string): void {
+      const { url, ...options } = JSON.parse(request) as { url: string } & RequestInit;
+      const abort = new AbortController();
+      const sent: Sent = { abort, status: null, url: "", contentType: "", text: "", isCut: false, isSettled: false, isFailed: false };
+      requests.set(id, sent);
+      const read = async (): Promise<void> => {
+        const answer = await fetch(url, { ...options, cache: "no-store", redirect: "follow", signal: abort.signal });
+        sent.url = answer.url;
+        sent.contentType = answer.headers.get("content-type") ?? "";
+        sent.status = answer.status;
+        const reader = answer.body?.getReader();
+        const decoder = new TextDecoder();
+        for (let part = await reader?.read(); part?.done === false; part = await reader?.read()) {
+          sent.text += decoder.decode(part.value, { stream: true });
+          if (sent.text.length > MAX_ANSWER_CHARS) {
+            sent.text = sent.text.slice(0, MAX_ANSWER_CHARS);
+            sent.isCut = true;
+            abort.abort();
+            return;
+          }
+        }
+        sent.text += decoder.decode();
+      };
+      void read()
+        .catch(() => {
+          sent.isFailed = true;
+        })
+        .finally(() => {
+          sent.isSettled = true;
+        });
+    },
+
+    /** How far a request is, with its text after the first `from` characters, or without for `null`. `null`: there is none of this id. */
+    requestState(id: string, from: number | null): RequestState | null {
+      const sent = requests.get(id);
+      if (sent === undefined) {
+        return null;
+      }
+      const { status, url, contentType, isCut, isSettled, isFailed, text } = sent;
+      return { status, url, contentType, isCut, isSettled, isFailed, length: text.length, tail: from === null ? "" : text.slice(from) };
+    },
+
+    requestText(id: string): string {
+      return requests.get(id)?.text ?? "";
+    },
+
+    abortRequest(id: string): void {
+      requests.get(id)?.abort.abort();
+    },
+
+    /** Lets go of a request, and of its answer. */
+    forgetRequest(id: string): void {
+      requests.get(id)?.abort.abort();
+      requests.delete(id);
     },
 
     viewport() {

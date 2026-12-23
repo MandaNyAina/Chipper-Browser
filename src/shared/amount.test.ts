@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ruleAllows, ruleFor } from "./agent-policy";
+import { ruleAllows, ruleFor } from "./approval-rule";
 import type { ActionFacts } from "./agent-types";
 import { extractTotal, readTotal } from "./amount";
 
@@ -105,11 +105,12 @@ describe("readTotal", () => {
     expect(readTotal("Total: $20\nAmount due: $20")).toEqual({ total: { value: 20, currency: "USD" }, totalUnknown: false });
   });
 
-  it("two different totals on a page allow no rule without a maximum", () => {
+  it("a rule made on a page without a total does not cover one whose total cannot be told", () => {
     const step = (text: string | null): ActionFacts => ({
       kind: "click",
       pageUrl: "https://shop.example.com/step2",
       targetUrl: null,
+      request: null,
       element: {
         role: "button", name: "Continue", tag: "button", inputType: "submit", href: null,
         inForm: true, searchField: false, secret: false, expandable: false, unique: true,
@@ -119,6 +120,8 @@ describe("readTotal", () => {
       taintedOrigins: [],
       accounts: [],
       modelFlaggedSensitive: false,
+      input: null,
+      place: "alone",
       allowLoopback: false,
       ...readTotal(text),
     });
@@ -127,7 +130,6 @@ describe("readTotal", () => {
       throw new Error("expected a rule");
     }
     for (const text of ["Total: 10,00 EUR\nTotal: 900,00 EUR", null]) {
-      expect(ruleFor(step(text), "form-submit", null)).toBeNull();
       expect(ruleAllows(rule, step(text), "form-submit")).toBe(false);
     }
   });

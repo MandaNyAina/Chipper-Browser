@@ -7,15 +7,27 @@
  */
 
 import { join } from "node:path";
-import { isMaxAmount, isSameAction, MAX_RULE_CHARS, REMEMBERABLE_REASONS } from "../../shared/agent-policy";
-import type { ActionKind, Amount, ApprovalRule, AskReason } from "../../shared/agent-types";
+import type { ActionKind, Amount, ApprovalRule, AskReason, RequestRule } from "../../shared/agent-types";
+import { isMaxAmount, isSameAction, MAX_RULE_CHARS, MAX_VARIABLE } from "../../shared/approval-rule";
+import { isMethod, MAX_HOLES } from "../../shared/request";
 import { readCapped, writeAtomic } from "../fs-util";
 
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_RULES = 500;
-/** No `remember`, `select` or `type`: these always ask. */
-const KINDS: ReadonlySet<unknown> = new Set<ActionKind>(["open_url", "click", "press_key"]);
-const REASONS: ReadonlySet<unknown> = REMEMBERABLE_REASONS;
+const MAX_ACCOUNTS = 500;
+const ON_PAGE: readonly AskReason[] = ["leaves-account", "purchase", "write", "form-submit", "unknown-control"];
+/** What each action may be asked about. */
+const REASONS: ReadonlyMap<unknown, readonly unknown[]> = new Map<ActionKind, readonly AskReason[]>([
+  ["open_url", ["leaves-account", "composed-url", "purchase", "write"]],
+  ["click", ON_PAGE],
+  ["press_key", ON_PAGE],
+  ["type", ON_PAGE],
+  ["select", ON_PAGE],
+  ["remember", ["memory"]],
+  ["request", ["leaves-account", "purchase", "write", "unseen-request", "unseen-reference"]],
+]);
+/** What they put in the page or the notes is only in the hash. */
+const PINNED: ReadonlySet<unknown> = new Set<ActionKind>(["type", "select", "remember"]);
 
 const LOCKED_MESSAGE = "The saved approvals could not be read, so they are left untouched.";
 const SAVE_MESSAGE = "The approvals could not be saved, so nothing was changed.";
@@ -49,18 +61,47 @@ function parseMaxAmount(raw: unknown): Amount | null {
   return isMaxAmount({ value, currency }) ? { value, currency } : null;
 }
 
-/** A checked copy of one stored rule. Throws on any doubt. */
-function parseRule(raw: unknown): ApprovalRule {
-  const { id, kind, reason, origin, path, role, name, maxAmount, createdAt } = (raw ?? {}) as Record<string, unknown>;
-  const max = parseMaxAmount(maxAmount);
-  const amountFits = reason === "purchase" ? max !== null : maxAmount === null;
+function isHash(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
+}
+
+function isTexts(value: unknown, max: number): value is readonly string[] {
+  return Array.isArray(value) && value.length <= max && value.every(isText);
+}
+
+/** `null`: it is not understood. */
+function parseRequestRule(raw: unknown): RequestRule | null {
+  const { method, address, operation, variable, labels, unseen = [], fingerprint } = (raw ?? {}) as Record<string, unknown>;
   if (
-    !isText(id) || id === "" || !KINDS.has(kind) || !REASONS.has(reason) || !isText(origin) || !isWebOrigin(origin) ||
-    !isText(path) || !path.startsWith("/") || !isText(role) || !isText(name) || !isText(createdAt) || !amountFits
+    !isMethod(method) || !isText(address) || !(operation === null || isText(operation)) || !isTexts(variable, MAX_VARIABLE) ||
+    !variable.every((at) => /^\/(?:query\/|body(?:\/|$))/u.test(at)) || !isTexts(labels, MAX_VARIABLE) || labels.length !== variable.length ||
+    !isTexts(unseen, MAX_HOLES) || !unseen.every(isHash) || !isHash(fingerprint)
+  ) {
+    return null;
+  }
+  return { method, address, operation, variable: [...variable], labels: [...labels], unseen: [...unseen], fingerprint };
+}
+
+/** A checked copy of one stored rule. Throws on any doubt. What older files do not have is read as nothing. */
+function parseRule(raw: unknown): ApprovalRule {
+  const fields = (raw ?? {}) as Record<string, unknown>;
+  const { id, kind, reason, origin, path, role, name, maxAmount, accounts = [], pin = null, covers = "", createdAt } = fields;
+  const max = parseMaxAmount(maxAmount);
+  const request = parseRequestRule(fields.request);
+  const isRequest = kind === "request";
+  const placeFits = kind === "remember" ? origin === "" && path === "" : isText(origin) && isWebOrigin(origin) && isText(path) && ((isRequest && path === "") || path.startsWith("/"));
+  const partFits = isRequest ? request !== null : (fields.request ?? null) === null;
+  if (
+    !isText(id) || id === "" || REASONS.get(kind)?.includes(reason) !== true || !placeFits || !isText(role) || !isText(name) || !isText(createdAt) ||
+    !(maxAmount === null || max !== null) || !isTexts(accounts, MAX_ACCOUNTS) || !accounts.every(isWebOrigin) || (accounts.length > 0) !== (reason === "leaves-account") ||
+    !(isHash(pin) || (pin === null && !PINNED.has(kind))) || !isText(covers) || !partFits
   ) {
     throw new ApprovalError(LOCKED_MESSAGE);
   }
-  return { id, kind: kind as ActionKind, reason: reason as AskReason, origin, path, role, name, maxAmount: max, createdAt };
+  return {
+    id, kind: kind as ActionKind, reason: reason as AskReason, origin: origin as string, path: path as string, role, name,
+    maxAmount: max, accounts: [...accounts], pin, covers, request: isRequest ? request : null, createdAt,
+  };
 }
 
 function parseRules(text: string): readonly ApprovalRule[] {

@@ -1,0 +1,9 @@
+{
+  "toolCalls": [
+    [{"id": "1", "name": "open_url", "args": {"url": "{SITE}/app.html"}}],
+    [{"id": "2", "name": "list_requests", "args": {}}],
+    [{"id": "3", "name": "read_request", "args": {"id": "r1"}}],
+    [{"id": "4", "name": "request", "args": {"method": "GET", "url": "{SITE}/api/orders?from=2026-01-01", "headers": {"x-csrf-token": ""}, "holes": [{"at": "/headers/x-csrf-token", "value": {"ref": "meta", "name": "csrf-token"}}], "extract": [{"path": "orders", "as": "orders"}]}}]
+  ],
+  "text": "The orders are read."
+}

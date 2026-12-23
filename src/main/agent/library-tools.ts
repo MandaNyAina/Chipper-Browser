@@ -44,6 +44,7 @@ const ADVICE = {
   failed: "The steps before it may have been done. Do not run it again before you know what it did.",
   refused: "The user refused this action: do not try to reach the same effect another way.",
   "sign-in": "Open the site with open_url, use ask_user so that the user signs in there, then run it again.",
+  partial: "What was read may be incomplete, and the steps after it were not done. Tell the user that it is only a part.",
 } as const;
 
 const ALREADY = "The steps before it may already have sent something. Check that on the site, and ask the user before you run it again.";
@@ -107,7 +108,8 @@ function endOf({ status, step, reason }: RunResult): string {
     return "done";
   }
   const where = step === undefined ? "" : ` at step ${String(step)}`;
-  return `${status === "refused" ? "was refused" : "failed"}${where}${reason === undefined ? "" : `: ${reason}`}`;
+  const what = status === "refused" ? "was refused" : status === "partial" ? "stopped with a partial answer" : "failed";
+  return `${what}${where}${reason === undefined ? "" : `: ${reason}`}`;
 }
 
 function adviceOf({ step }: RunResult, status: keyof typeof ADVICE): string {

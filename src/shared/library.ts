@@ -6,9 +6,10 @@
  * repeat the data they refuse.
  */
 
-import { KEYS, type Key } from "./agent-protocol";
+import { KEYS, type Key } from "./keys";
+import { fillRequest, parseRequest, RequestError, type RequestSpec } from "./request";
 
-export type StepDo = "open" | "back" | "scroll" | "click" | "type" | "select" | "press" | "read" | "expect";
+export type StepDo = "open" | "back" | "scroll" | "click" | "type" | "select" | "press" | "read" | "expect" | "request";
 
 /** An element described so that it can be found again. `frame` is the origin of its frame. */
 export interface Target {
@@ -30,11 +31,26 @@ export type LibraryStep =
   | { readonly do: "type"; readonly target: Target; readonly text: string; readonly sensitive?: true }
   | { readonly do: "select"; readonly target: Target; readonly value: string; readonly sensitive?: true }
   | { readonly do: "press"; readonly target: Target | null; readonly key: Key }
-  | { readonly do: "read"; readonly target: Target | null; readonly as: string }
-  | { readonly do: "expect"; readonly text: string };
+  /** `settled`: once its text stopped changing. */
+  | { readonly do: "read"; readonly target: Target | null; readonly as: string; readonly settled?: true }
+  | { readonly do: "expect"; readonly text: string }
+  | RequestStep;
+
+/** A request sent from the page. Its secrets are references: what a file holds is only where to find them. */
+export interface RequestStep {
+  readonly do: "request";
+  readonly request: RequestSpec;
+  /** What the site gave when it was recorded: another kind of answer is not what is to be read. */
+  readonly answer: "json" | "html" | "text";
+  /** The values read in the answer. Without any, the whole answer is read: see {@link readNames}. */
+  readonly extract: readonly { readonly path: string; readonly as: string }[];
+  /** Absent: {@link DEFAULT_ANSWER_MS}, and no marker. */
+  readonly stream?: { readonly endMarker: string | null; readonly timeoutMs: number };
+}
 
 export interface Entry {
-  readonly version: 1;
+  /** 2 only when a step needs it: see {@link entryVersion}. */
+  readonly version: 1 | 2;
   readonly name: string;
   readonly kind: "action" | "test";
   readonly description: string;
@@ -44,7 +60,8 @@ export interface Entry {
 }
 
 export interface RunResult {
-  readonly status: "passed" | "failed" | "refused" | "sign-in";
+  /** `partial`: the last answer stopped before the site said that it was over. */
+  readonly status: "passed" | "failed" | "refused" | "sign-in" | "partial";
   readonly step?: number;
   readonly reason?: string;
   readonly reads: Readonly<Record<string, string>>;
@@ -65,6 +82,15 @@ export const MAX_PARAMS = 50;
 export const MAX_WITHIN = 20;
 /** Entry names and the names reads are stored under. */
 export const MAX_NAME_CHARS = 200;
+/** The values read in one answer, and the length of a path to one or of the marker that ends it. */
+export const MAX_EXTRACTS = 20;
+const MAX_EXTRACT_CHARS = 200;
+/** How long a request may take. */
+export const DEFAULT_ANSWER_MS = 60_000;
+export const MIN_ANSWER_MS = 1000;
+export const MAX_ANSWER_MS = 300_000;
+/** What a whole answer is read under. */
+const WHOLE_ANSWER = "answer";
 
 /** `{{` and `}}` are literal braces, `{name}` is a placeholder; any other brace is plain text. */
 const TEMPLATE = /\{\{|\}\}|\{([\p{L}\p{N}_-]{1,64})\}/gu;
@@ -178,6 +204,12 @@ export function isParamName(name: string): boolean {
   return PARAM_NAME.test(name) && name !== "__proto__";
 }
 
+/** The parameters a step takes. */
+function paramsIn(step: LibraryStep): string[] {
+  const inRequest = step.do === "request" ? step.request.holes.flatMap((hole) => ("param" in hole ? [hole.param] : [])) : [];
+  return [...templates(step).flatMap(placeholders), ...inRequest];
+}
+
 /** The fields of a step that `fill` renders. */
 function templates(step: LibraryStep): string[] {
   const row = "target" in step && step.target?.row !== undefined ? [step.target.row] : [];
@@ -263,8 +295,9 @@ const STEP_FIELDS: Readonly<Record<StepDo, readonly string[]>> = {
   type: ["target", "text", "sensitive"],
   select: ["target", "value", "sensitive"],
   press: ["target", "key"],
-  read: ["target", "as"],
+  read: ["target", "as", "settled"],
   expect: ["text"],
+  request: ["request", "answer", "extract", "stream"],
 };
 
 function step(raw: unknown): LibraryStep {
@@ -289,9 +322,97 @@ function step(raw: unknown): LibraryStep {
     case "press":
       return { do: kind, target: optionalTarget(data.target), key: oneOf(data.key, KEYS) };
     case "read":
-      return { do: kind, target: optionalTarget(data.target), as: label(data.as) };
+      if (data.settled !== undefined && data.settled !== true) {
+        throw invalid();
+      }
+      return { do: kind, target: optionalTarget(data.target), as: label(data.as), ...(data.settled === true ? { settled: true } : {}) };
     case "expect":
       return { do: kind, text: filled(data.text) };
+    case "request":
+      return requestStep(data);
+  }
+}
+
+function short(raw: unknown): string {
+  const value = text(raw);
+  if (value === "" || value.length > MAX_EXTRACT_CHARS) {
+    throw invalid();
+  }
+  return value;
+}
+
+function requestStep(data: Fields): RequestStep {
+  const answer = oneOf(data.answer, ["json", "html", "text"]);
+  const extract = list(data.extract, MAX_EXTRACTS, (raw) => {
+    const { path, as } = fields(raw, ["path", "as"]);
+    return { path: short(path), as: label(as) };
+  });
+  if (answer !== "json" && extract.length > 0) {
+    throw invalid();
+  }
+  return { do: "request", request: requestOf(data.request), answer, extract, ...(data.stream === undefined ? {} : { stream: streamOf(data.stream) }) };
+}
+
+function requestOf(raw: unknown): RequestSpec {
+  try {
+    return parseRequest(raw);
+  } catch (error) {
+    throw error instanceof RequestError ? invalid() : error;
+  }
+}
+
+function streamOf(raw: unknown): NonNullable<RequestStep["stream"]> {
+  const { endMarker, timeoutMs } = fields(raw, ["endMarker", "timeoutMs"]);
+  if (typeof timeoutMs !== "number" || !Number.isInteger(timeoutMs) || timeoutMs < MIN_ANSWER_MS || timeoutMs > MAX_ANSWER_MS) {
+    throw invalid();
+  }
+  return { endMarker: endMarker === null ? null : short(endMarker), timeoutMs };
+}
+
+/** The oldest version that can hold these steps, so that an older Chipper still reads what it can. */
+export function entryVersion(steps: readonly LibraryStep[]): Entry["version"] {
+  return steps.some((one) => one.do === "request" || (one.do === "read" && one.settled === true)) ? 2 : 1;
+}
+
+/** `name`, or the first of `name (2)`, `name (3)`... that is not used. */
+export function unusedName(name: string, used: ReadonlySet<string>): string {
+  let result = name;
+  for (let count = 2; used.has(result); count++) {
+    result = `${name} (${String(count)})`;
+  }
+  return result;
+}
+
+/** What each step reads under. A whole answer has no name in the file: it gets one that no other read has. */
+export function readNames(steps: readonly LibraryStep[]): string[][] {
+  const written = steps.map((one) => (one.do === "read" ? [one.as] : one.do === "request" ? one.extract.map(({ as }) => as) : []));
+  const used = new Set(written.flat());
+  return steps.map((one, index) => {
+    if (one.do !== "request" || one.extract.length > 0) {
+      return written[index] ?? [];
+    }
+    const name = unusedName(WHOLE_ANSWER, used);
+    used.add(name);
+    return [name];
+  });
+}
+
+/** What only version 2 has: names that are each used once, and answers used after they are read. */
+function checkAnswers(steps: readonly LibraryStep[], kind: Entry["kind"]): void {
+  const names = readNames(steps).flat();
+  if (new Set(names).size < names.length || (kind === "test" && steps.some((one) => one.do === "request"))) {
+    throw invalid();
+  }
+  const extracted = new Set<string>();
+  for (const one of steps) {
+    if (one.do !== "request") {
+      continue;
+    }
+    const isKnown = one.request.holes.every((hole) => !("value" in hole) || hole.value.ref !== "answer" || extracted.has(hole.value.name));
+    if (!isKnown) {
+      throw invalid();
+    }
+    one.extract.forEach(({ as }) => extracted.add(as));
   }
 }
 
@@ -307,23 +428,29 @@ function param(raw: unknown): Entry["params"][number] {
 /** A checked copy of a library entry. Throws {@link LibraryError}. */
 export function parseEntry(json: unknown): Entry {
   // The version first: a later format is reported as such, not as a broken file.
-  if (typeof json === "object" && json !== null && "version" in json && json.version !== 1) {
+  if (typeof json === "object" && json !== null && "version" in json && json.version !== 1 && json.version !== 2) {
     throw new LibraryError("This entry was made by another version of Chipper.");
   }
   const data = fields(json, ["version", "name", "kind", "description", "params", "needsUser", "steps"]);
   const params = list(data.params, MAX_PARAMS, param);
-  if (data.version !== 1 || typeof data.needsUser !== "boolean" || new Set(params.map((p) => p.name)).size !== params.length) {
+  const { version } = data;
+  if ((version !== 1 && version !== 2) || typeof data.needsUser !== "boolean" || new Set(params.map((p) => p.name)).size !== params.length) {
     throw invalid();
   }
   const steps = list(data.steps, MAX_STEPS, step);
   const declared = new Set(params.map((p) => p.name));
-  if (!steps.flatMap(templates).flatMap(placeholders).every((name) => declared.has(name))) {
+  if (!steps.flatMap(paramsIn).every((name) => declared.has(name)) || version < entryVersion(steps)) {
     throw invalid();
   }
+  const kind = oneOf(data.kind, ["action", "test"]);
+  // Version 1 has files with two reads under one name: a replay refuses them, and they can still be seen.
+  if (version === 2) {
+    checkAnswers(steps, kind);
+  }
   return {
-    version: 1,
+    version,
     name: label(data.name),
-    kind: oneOf(data.kind, ["action", "test"]),
+    kind,
     description: text(data.description),
     params,
     needsUser: data.needsUser,
@@ -341,7 +468,7 @@ export function parseRunResult(json: unknown): RunResult {
     throw invalid();
   }
   return {
-    status: oneOf(data.status, ["passed", "failed", "refused", "sign-in"]),
+    status: oneOf(data.status, ["passed", "failed", "refused", "sign-in", "partial"]),
     ...(data.step === undefined ? {} : { step: data.step as number }),
     ...(data.reason === undefined ? {} : { reason: text(data.reason) }),
     reads: Object.fromEntries(Object.entries(data.reads).map(([as, read]) => [label(as), text(read)])),
@@ -350,8 +477,8 @@ export function parseRunResult(json: unknown): RunResult {
 }
 
 /**
- * The step with its templates rendered: `url` (values encoded), `text`, `value` and the target's
- * `row`. A value is not expanded again. Throws {@link LibraryError} when a value is missing, when it
+ * The step with its templates rendered: `url` (values encoded), `text`, `value`, the target's `row`
+ * and the parameters of a request. A value is not expanded again. Throws {@link LibraryError} when a value is missing, when it
  * would leave an expected text or a row blank, or when it would change an address's path.
  */
 export function fill(step: LibraryStep, values: Readonly<Record<string, string>>): LibraryStep {
@@ -389,6 +516,18 @@ export function fill(step: LibraryStep, values: Readonly<Record<string, string>>
       return { ...step, target: step.target === null ? null : inRow(step.target) };
     case "expect":
       return { ...step, text: putFilled(step.text) };
+    case "request":
+      return { ...step, request: filledRequest(step, valueOf) };
+  }
+}
+
+function filledRequest(step: RequestStep, valueOf: (name: string) => string): RequestSpec {
+  const values = Object.fromEntries(paramsIn(step).map((name) => [name, valueOf(name)]));
+  try {
+    return fillRequest(step.request, values);
+  } catch (error) {
+    // Its message quotes nothing.
+    throw error instanceof RequestError ? new LibraryError(error.message) : error;
   }
 }
 

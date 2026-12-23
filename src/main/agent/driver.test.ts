@@ -44,7 +44,12 @@ class FakePort implements DebuggerPort {
   silent = new Set<string>();
   /** Runs before a command is answered. */
   before: (sent: Sent) => void = () => undefined;
-  private listener: (method: string, params: unknown, sessionId: string) => void = () => undefined;
+  private readonly listeners: ((method: string, params: unknown, sessionId: string) => void)[] = [];
+  private listener(method: string, params: unknown, sessionId: string): void {
+    for (const listener of this.listeners) {
+      listener(method, params, sessionId);
+    }
+  }
 
   constructor() {
     this.sessions.set("", { frameId: "main", text: "", elements: new Map(), hit: null });
@@ -68,7 +73,7 @@ class FakePort implements DebuggerPort {
   }
 
   onEvent(listener: (method: string, params: unknown, sessionId: string) => void): void {
-    this.listener = listener;
+    this.listeners.push(listener);
   }
 
   emit(method: string, params: object, sessionId = ""): void {
@@ -170,6 +175,8 @@ class FakePort implements DebuggerPort {
         return { result: { value: frame === this.main ? this.guard : "none" } };
       case "prepare":
         return { result: { value: this.prepared } };
+      case "stores":
+        return { result: { value: { meta: [], local: [["token", "stored-value"]], session: [], isComplete: true } } };
       case "mask":
         return { result: { value: "color: red" } };
       case "address":
@@ -229,7 +236,92 @@ describe("CdpDriver", () => {
         crashes++;
         return crashed;
       },
-    });
+    }, { cookies: () => Promise.resolve([]), isAllowed: () => true, blocks: () => null, renewConnections: () => Promise.resolve() });
+  });
+
+  function request(id: string, postData: string): void {
+    port.emit("Network.requestWillBeSent", { requestId: id, documentURL: "https://main.example/", type: "XHR", request: { url: "https://main.example/api", method: "POST", headers: {}, postData } });
+  }
+
+  it("gives the requests of the page without what it stores", async () => {
+    request("1", "a stored-value b");
+    expect(await driver.network.list()).toMatchObject([{ id: "r1", method: "POST", url: "https://main.example/api" }]);
+    expect((await driver.network.detail("r1"))?.requestBody).toBe("a [secret: local token] b");
+  });
+
+  it("a body with what a secret field held is not shown, even once the field is gone", async () => {
+    addSecret(5, "Password", "pass1");
+    await driver.snapshot();
+    port.main.elements.clear();
+    request("1", '{"p":"pass1"}');
+    expect(await driver.network.detail("r1")).toMatchObject({ requestBody: null, note: expect.stringContaining("secret field") as string });
+  });
+
+  it("records nothing during a hold", async () => {
+    driver.hold(true);
+    request("1", "x");
+    driver.hold(false);
+    expect(await driver.network.list()).toEqual([]);
+    request("2", "x");
+    expect(await driver.network.list()).toHaveLength(1);
+  });
+
+  it("looks at the secret fields when a hold ends, before it records again", async () => {
+    driver.hold(true);
+    addSecret(5, "Password", "pass1");
+    driver.hold(false);
+    driver.hold(false); // Told again at each change of the run.
+    request("1", '{"p":"pass1"}');
+    await driver.readText();
+    port.main.elements.clear();
+    request("2", '{"p":"pass1"}');
+    const [only, ...others] = await driver.network.list();
+    expect(others).toEqual([]);
+    expect((await driver.network.detail(only?.id ?? ""))?.requestBody).toBeNull();
+  });
+
+  it("does not record after a hold until the fields could be looked at", async () => {
+    port.failing.add(":DOM.getDocument");
+    driver.hold(true);
+    driver.hold(false);
+    await expect(driver.readText()).rejects.toThrow();
+    request("1", "x");
+    port.failing.clear();
+    expect(await driver.network.list()).toEqual([]);
+    request("2", "x");
+    expect(await driver.network.list()).toHaveLength(1);
+  });
+
+  it("a hold that begins again while the fields are looked at stays", async () => {
+    driver.hold(true);
+    driver.hold(false);
+    driver.hold(true);
+    await driver.readText();
+    request("1", "x");
+    expect(await driver.network.list()).toEqual([]);
+  });
+
+  it("a look at the fields begun before the last hold does not start the recording", async () => {
+    let looks = 0;
+    port.before = ({ method }) => {
+      if (method !== "DOM.getDocument") {
+        return;
+      }
+      looks += 1;
+      if (looks === 1) {
+        driver.hold(true); // The user types after this look, and gives the tab back before its end.
+        driver.hold(false);
+      } else {
+        port.failing.add(":DOM.getDocument");
+      }
+    };
+    driver.hold(true);
+    driver.hold(false);
+    await expect(driver.readText()).rejects.toThrow();
+    request("1", "x");
+    port.before = () => undefined;
+    port.failing.clear();
+    expect(await driver.network.list()).toEqual([]);
   });
 
   it("tells the address of every document a read came from, frames included", async () => {
@@ -450,7 +542,7 @@ describe("CdpDriver", () => {
     expect(inspected?.element.name).not.toContain("Buy");
     const facts = {
       kind: "click", pageUrl: "https://main.example/", targetUrl: null, element: inspected?.element ?? null, key: null, visitedOrigins: [],
-      taintedOrigins: [], accounts: [], modelFlaggedSensitive: false, total: null, totalUnknown: true, allowLoopback: false,
+      taintedOrigins: [], accounts: [], modelFlaggedSensitive: false, total: null, totalUnknown: true, request: null, input: null, place: "alone", allowLoopback: false,
     } as const;
     expect(decide(facts).verdict).toBe("ask");
   });
@@ -547,6 +639,21 @@ describe("CdpDriver", () => {
     frame.elements.clear();
     port.failing.add("s1:Page.getFrameTree");
     expect(await driver.inspect("e1")).toMatchObject({ element: { unique: false }, pageText: null });
+  });
+
+  it("tells an element from its lookalikes, or that nothing does", async () => {
+    add(5, "Publish");
+    await driver.snapshot();
+    expect((await driver.inspect("e1"))?.place).toBe("alone");
+    port.main.text = "One";
+    add(8, "Publish");
+    const first = (await driver.inspect("e1"))?.place;
+    expect(first).toMatchObject({ text: expect.stringContaining("1 of 2") as string });
+    port.main.text = "Two";
+    expect((await driver.inspect("e1"))?.place).not.toEqual(first);
+    port.addChild("s1", { frameId: "ad", text: "", elements: new Map(), hit: null });
+    port.failing.add("s1:Page.getFrameTree");
+    expect((await driver.inspect("e1"))?.place).toBe("unknown");
   });
 
   it("types text without any key press", async () => {

@@ -19,7 +19,8 @@ export function summaryOf({ entry, result }, { running, paused, approval }) {
 function tagOf(replay, number, running) {
   const { step, result } = replay;
   if (result !== null && result.status !== "passed" && result.step === number) {
-    return result.status === "refused" ? ["refused", "Refused"] : ["failed", result.status === "sign-in" ? "Sign-in needed" : "Failed"];
+    const text = { refused: "Refused", "sign-in": "Sign-in needed", partial: "Partial" }[result.status] ?? "Failed";
+    return [result.status === "refused" || result.status === "partial" ? "refused" : "failed", text];
   }
   return result === null && running && step === number ? ["current", "Now"] : null;
 }

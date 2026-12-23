@@ -15,6 +15,8 @@ Use `read_text` to read an article or a table, `scroll` when what you need is fu
 ## Finding things
 Use a search engine when you do not know the address: open its page (Google, for example, is one choice), type the query and open the most relevant results. Do not invent addresses.
 
+For lists, structured data or many pages of results, read the `requests` skill: the site's own requests may be more reliable than clicking.
+
 ## Sensitive actions
 Set `sensitive: true` on any action that writes something: sending, posting, buying, deleting, saving a form, changing a setting. The user is asked to approve it.
 

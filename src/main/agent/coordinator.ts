@@ -9,9 +9,9 @@
  */
 
 import { isAccountHost } from "../../shared/agent-config";
-import { ruleFor } from "../../shared/agent-policy";
 import type { AgentToMain, MainToAgent } from "../../shared/agent-protocol";
 import type { Amount, Conversation } from "../../shared/agent-types";
+import { isMaxAmount, isOverMaximum, ruleFor } from "../../shared/approval-rule";
 import type { SaveChoices } from "../../shared/cleanup";
 import { LibraryError, type RunResult } from "../../shared/library";
 import { clipText } from "../../shared/text";
@@ -280,9 +280,10 @@ export class AgentCoordinator {
 
   /**
    * The user's answer. An unknown id, such as that of a request thrown away, does nothing. Throws
-   * when an "Always" cannot be granted: the request then still waits.
+   * when an "Always" cannot be granted: the request then still waits. `variable`: the fields of a request that it
+   * leaves free, checked here again.
    */
-  async answer(requestId: string, choice: "once" | "always" | "no", maxAmount: Amount | null): Promise<void> {
+  async answer(requestId: string, choice: "once" | "always" | "no", maxAmount: Amount | null, variable: readonly string[] = []): Promise<void> {
     const { current: run } = this;
     const pending = run?.approval ?? null;
     if (run === null || pending?.request.id !== requestId) {
@@ -296,9 +297,18 @@ export class AgentCoordinator {
       return;
     }
     const { facts, reason, request } = pending;
-    const rule = request.canRemember ? ruleFor(facts, reason, maxAmount) : null;
+    if (!request.canRemember) {
+      throw new CoordinatorError("This action must be approved each time.");
+    }
+    if (request.needsMaximum && (maxAmount === null || !isMaxAmount(maxAmount))) {
+      throw new CoordinatorError("Enter a maximum amount and its currency.");
+    }
+    if (request.needsMaximum && maxAmount !== null && isOverMaximum(facts, variable, maxAmount)) {
+      throw new CoordinatorError("A field that may change is over this maximum.");
+    }
+    const rule = ruleFor(facts, reason, maxAmount, variable);
     if (rule === null) {
-      throw new CoordinatorError(request.canRemember ? "Enter a maximum amount and its currency." : "This action must be approved each time.");
+      throw new CoordinatorError("One of these fields cannot change.");
     }
     const { total } = request;
     if (total !== null && rule.maxAmount !== null && (total.currency !== rule.maxAmount.currency || total.value > rule.maxAmount.value)) {
@@ -436,6 +446,7 @@ export class AgentCoordinator {
     this.tab = null;
     this.memory = newTabMemory();
     if (tab !== null) {
+      tab.hold(true); // The user's from now on, though it is let go of a little later.
       void this.previous.then(() => {
         tab.release();
       });
@@ -692,7 +703,24 @@ export class AgentCoordinator {
     this.notify();
   }
 
+  /**
+   * While the user has the tab, to answer or because they took it, nothing it sends is recorded: it
+   * may be a password. Once a run ended the tab stays as it was, until the next one: the user may
+   * still be signing in.
+   */
+  private holdTabs(): void {
+    const { current: run } = this;
+    if (run !== null) {
+      const isHeld = run.isPaused() || run.asked !== null;
+      run.tab?.hold(isHeld);
+      if (!run.isReplay) {
+        this.tab?.hold(isHeld);
+      }
+    }
+  }
+
   private notify(): void {
+    this.holdTabs(); // Whatever changed is told here.
     this.deps.changed(this.state());
   }
 }

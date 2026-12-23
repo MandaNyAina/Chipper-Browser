@@ -306,6 +306,32 @@ h2 {
   unicode-bidi: isolate;
 }
 
+/* All that a request sends. It scrolls with the card, up to the buttons: never by itself, nor cut. */
+.request {
+  margin: 0 0 var(--s-2);
+}
+
+.request dt {
+  color: var(--p-muted);
+  font-size: 12px;
+}
+
+.request dd {
+  margin: 0 0 var(--s-1);
+}
+
+.request .ref {
+  font-weight: var(--w-semibold);
+}
+
+.request .tick {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  color: var(--p-muted);
+  font-size: 12px;
+}
+
 .card .warning {
   padding: var(--s-2);
   border-radius: var(--r-sm);
@@ -338,11 +364,6 @@ h2 {
 .amount input.value {
   width: 96px;
   text-align: right;
-}
-
-.amount input.currency {
-  width: 64px;
-  text-transform: uppercase;
 }
 
 .actions {

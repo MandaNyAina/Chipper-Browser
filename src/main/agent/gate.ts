@@ -6,15 +6,17 @@
  */
 
 import { isAccountHost } from "../../shared/agent-config";
-import { decide, ruleAllows } from "../../shared/agent-policy";
+import { decide } from "../../shared/agent-policy";
 import type { ActionFacts, ActionKind, AskReason, Conversation } from "../../shared/agent-types";
 import { readTotal } from "../../shared/amount";
+import { coversRequest, ruleAllows } from "../../shared/approval-rule";
 import { clipText } from "../../shared/text";
 import { AgentFilesError } from "../stores/agent-files";
 import type { AgentSettingsStore } from "../stores/agent-settings-store";
 import type { ApprovalStore } from "../stores/approval-store";
-import { type BrowserDriver, type Inspected, mayHaveHappened, UncertainError } from "./driver";
+import { type BrowserDriver, type Inspected, mayHaveHappened, Refusal, UncertainError } from "./driver";
 import { type Action, isStillApproved, type Look, originOf } from "./look";
+import type { Prepared } from "./page-network";
 
 /** A tab made for the agent. When a popup it opened comes to the front of it, both change. */
 export interface AgentTab {
@@ -30,6 +32,8 @@ export interface AgentTab {
    * the start of the latest action. Absent: it cannot be told.
    */
   pendingBetween?(from: number, lastFrom: number, to: number): boolean;
+  /** While the user has them, nothing that its tabs send or get is recorded. */
+  hold(on: boolean): void;
   /**
    * The agent is done with its tabs. They close, unless the user used or is looking at one: then
    * they stay, as ordinary tabs. Nothing may be done with them after.
@@ -70,6 +74,8 @@ export interface RunControl {
   readonly signal: AbortSignal;
   /** Each time the user was seen using the tab. */
   readonly takeovers: readonly Takeover[];
+  /** What was done in this run, by the task or an entry it ran, with an unknown result or a refusal of the site. */
+  readonly doubted: ActionFacts[];
   isPaused(): boolean;
   /** Settles once the user is not using the tab. */
   resumed(): Promise<void>;
@@ -100,7 +106,7 @@ export class Gate {
   constructor(
     private readonly deps: GateDeps,
     private readonly run: RunControl,
-    /** Actions with an unknown result: a remembered approval must not do them twice. */
+    /** Actions with an unknown result, of earlier runs too: the user is told when asked again. */
     private readonly uncertain = new Set<string>(),
   ) {}
 
@@ -108,7 +114,21 @@ export class Gate {
    * Lets an action through, or throws. Gives back the look it was allowed on: its token is the one
    * to act with, so that what is done is what was decided on, or what the user approved.
    */
-  async pass(call: Action, saw: (look: Look) => void, look: () => Promise<Look>): Promise<Look> {
+  async pass(call: Action, saw: (look: Look) => void, lookAtPage: () => Promise<Look>): Promise<Look> {
+    // Put here, so that no caller can leave out what a rule must know.
+    const look = async (): Promise<Look> => {
+      const from = this.shownUrl();
+      let seen: Look;
+      try {
+        seen = await lookAtPage();
+      } catch (error) {
+        if (call.name === "request") {
+          this.mark([from, this.shownUrl(), call.request.url]); // What the page lacks, such as a token, tells something of the account.
+        }
+        throw error;
+      }
+      return { ...seen, facts: { ...seen.facts, input: inputOf(call) } };
+    };
     let now = await this.undisturbed(look);
     for (;;) {
       saw(now);
@@ -125,6 +145,10 @@ export class Gate {
       const approved = now;
       // The page had all the time of the answer to change.
       now = await this.undisturbed(look);
+      if (call.name === "request" && (now.driver !== approved.driver || now.facts.pageUrl !== approved.facts.pageUrl)) {
+        // The same one from another page is not what was approved. A page that came at the same address fails when it is sent.
+        throw new Refusal("the page changed: nothing was sent");
+      }
       if (isStillApproved(approved, now, decision.reason)) {
         return approved;
       }
@@ -136,9 +160,14 @@ export class Gate {
     if (driver === null) {
       throw new Error(NO_PAGE);
     }
+    const { request, pageUrl, targetUrl } = look.facts;
     try {
       await action(driver);
     } catch (error) {
+      if (request !== null) {
+        // However it failed: a status, a sign-in page or a value that changed tells something of the account.
+        this.mark([pageUrl, targetUrl]);
+      }
       if (!mayHaveHappened(error)) {
         throw error;
       }
@@ -147,8 +176,24 @@ export class Gate {
     }
   }
 
-  /** What was done may not have ended: from now on the user is asked before it is done again. */
+  /**
+   * Opens an address that was let through. One the user was asked about, now or by an "Always", may have reached the
+   * site even though no page came: only a {@link Refusal} says that it did not.
+   */
+  async opening(look: Look, open: () => Promise<void>): Promise<void> {
+    try {
+      await open();
+    } catch (error) {
+      if (!(error instanceof Refusal) && decide(look.facts).verdict === "ask") {
+        this.doubt(look);
+      }
+      throw error;
+    }
+  }
+
+  /** What was done may not have ended: in this run, the user is asked before it is done again. */
   doubt(look: Pick<Look, "facts">): void {
+    this.run.doubted.push(look.facts);
     this.uncertain.add(identityOf(look));
   }
 
@@ -183,6 +228,12 @@ export class Gate {
     if (this.isForbidden(url) || sources.some((source) => /^https?:/iu.test(source) && this.isForbidden(source))) {
       throw new Error(NO_PAGE);
     }
+    this.mark(sources);
+    return content;
+  }
+
+  /** From now on, what leaves to a site other than these accounts is asked about. */
+  private mark(sources: readonly (string | null)[]): void {
     const { taintedOrigins } = this.run.conversation;
     const accounts = this.deps.accounts();
     for (const source of sources) {
@@ -191,7 +242,6 @@ export class Gate {
         taintedOrigins.push(origin);
       }
     }
-    return content;
   }
 
   lookAtAddress(url: string, more: Partial<ActionFacts> = {}): Look {
@@ -210,9 +260,17 @@ export class Gate {
       pageUrl: inspected?.frameUrl ?? driver.currentUrl(),
       targetUrl: inspected?.element.href ?? null,
       element: inspected?.element ?? null,
+      place: inspected?.place ?? "unknown",
       ...readTotal(inspected?.pageText ?? null),
     });
     return { facts, inspected, driver };
+  }
+
+  /** `driver`: the tab whose page the request was prepared in. */
+  lookAtRequest(driver: BrowserDriver, prepared: Prepared): Look {
+    const { facts: request, documentUrl, pageText } = prepared;
+    const facts = this.facts("request", { pageUrl: documentUrl, targetUrl: request.spec.url, request, ...readTotal(pageText) });
+    return { facts, inspected: null, driver, token: prepared.token };
   }
 
   facts(kind: ActionKind, more: Partial<ActionFacts>): ActionFacts {
@@ -223,12 +281,15 @@ export class Gate {
       targetUrl: null,
       element: null,
       key: null,
+      input: null,
+      place: "unknown",
       visitedOrigins,
       taintedOrigins,
       accounts: this.deps.accounts(),
       modelFlaggedSensitive: false,
       // Nothing was read: not the same as a page that shows no total.
       ...readTotal(null),
+      request: null,
       allowLoopback: this.deps.allowLoopback,
       ...more,
     };
@@ -247,8 +308,13 @@ export class Gate {
   }
 
   site(): string | null {
+    return originOf(this.shownUrl());
+  }
+
+  /** `null`: there is no tab, or not any more. */
+  private shownUrl(): string | null {
     const tab = this.deps.tab();
-    return tab === null || tab.closed() ? null : originOf(tab.driver.currentUrl());
+    return tab === null || tab.closed() ? null : tab.driver.currentUrl();
   }
 
   noteVisit(): void {
@@ -260,7 +326,12 @@ export class Gate {
   }
 
   private isRemembered(look: Look, reason: AskReason): boolean {
-    return !this.uncertain.has(identityOf(look)) && this.deps.approvals.list().some((rule) => ruleAllows(rule, look.facts, reason));
+    const { doubted } = this.run;
+    // Never sent again by itself in one run, whatever was granted. Another value of a field that may change is the same request.
+    return (
+      !doubted.some((facts) => identityOf({ facts }) === identityOf(look)) &&
+      this.deps.approvals.list().some((rule) => ruleAllows(rule, look.facts, reason) && !doubted.some((facts) => coversRequest(rule, facts)))
+    );
   }
 
   private isForbidden(url: string): boolean {
@@ -291,7 +362,28 @@ export function messageOf(error: unknown): string {
   return clipText(error.message, MAX_ERROR_CHARS);
 }
 
+/** What the call puts in the page or in the notes. */
+function inputOf(call: Action): string | null {
+  switch (call.name) {
+    case "type":
+      return call.text;
+    case "select":
+      return call.value;
+    case "remember":
+      return call.note;
+    default:
+      return null;
+  }
+}
+
 /** What makes two actions the same one to the user. */
 function identityOf({ facts }: Pick<Look, "facts">): string {
+  if (facts.request !== null) {
+    return JSON.stringify([facts.kind, facts.request.fingerprint]); // From whatever page it is sent.
+  }
+  if (facts.kind === "open_url") {
+    // Wherever the tab is. The part after `#` is not sent to the site.
+    return JSON.stringify([facts.kind, facts.targetUrl?.replace(/#.*$/su, "") ?? null]);
+  }
   return JSON.stringify([facts.kind, facts.key, originOf(facts.pageUrl), facts.element?.role, facts.element?.name]);
 }

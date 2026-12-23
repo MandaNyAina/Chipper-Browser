@@ -6,20 +6,13 @@ import { arm } from "./arm.js";
 import { icon, node, send } from "./bridge.js";
 import { analysisOf } from "./library-format.js";
 import { renderMarkdown } from "./markdown.js";
+import { REASONS } from "./reasons.js";
 import { createReplayView } from "./replay.js";
+import { requestParts } from "./request-card.js";
 import { createSaveView } from "./save.js";
 
 const $ = (id) => document.getElementById(id);
 const REPORT_NAME = /\((\d{4}-\d{2}-\d{2}-[a-z0-9-]{1,65}\.md)\)$/;
-const REASONS = {
-  purchase: "This looks like a purchase",
-  write: "This changes something on the site",
-  "leaves-account": "This may take data out of an account",
-  "composed-url": "This address was put together by the agent",
-  "form-submit": "This submits a form",
-  "unknown-control": "It is not clear what this control does",
-  memory: "The agent wants to remember this",
-};
 /** No agent chose anything during a replay. */
 const REPLAY_REASONS = { ...REASONS, "composed-url": "This address may send a value of this run to the site" };
 
@@ -278,30 +271,22 @@ function approvalCard(approval, isReplay) {
   card.append(title, node("p", "quoted", approval.action));
   if (approval.label) card.append(node("p", "quoted", approval.label));
   if (approval.site) card.append(node("p", "muted", approval.site));
+  const ticks = [];
+  if (approval.request !== null) card.append(...requestParts(approval.request, approval.canRemember ? ticks : null));
   card.append(...approval.context.map((line) => node("p", "quoted", line)));
   const { total } = approval;
   if (total !== null) card.append(node("p", "title", "Total on the page: " + money(total)));
 
   let value = null;
-  let currency = null;
-  if (approval.reason === "purchase" && approval.canRemember) {
+  if (approval.needsMaximum && approval.canRemember) {
     const row = node("div", "amount");
     const label = node("label", "", "Maximum for “Always”");
     value = node("input", "field value");
     value.id = "max-value";
     value.inputMode = "decimal";
-    value.value = total === null ? "" : String(total.value);
+    value.value = String(total.value);
     label.htmlFor = value.id;
-    row.append(label, value);
-    if (total === null) {
-      currency = node("input", "field currency");
-      currency.maxLength = 3;
-      currency.placeholder = "EUR";
-      currency.setAttribute("aria-label", "Currency");
-      row.append(currency);
-    } else {
-      row.append(node("span", "", total.currency));
-    }
+    row.append(label, value, node("span", "", total.currency));
     card.append(row);
   }
 
@@ -319,17 +304,22 @@ function approvalCard(approval, isReplay) {
     let maxAmount = null;
     if (choice === "always" && value !== null) {
       const amount = Number(value.value.trim().replace(",", "."));
-      const code = currency === null ? total.currency : currency.value.trim().toUpperCase();
-      if (!(amount > 0) || !/^[A-Z]{3}$/.test(code)) {
-        problem.textContent = "Enter a maximum amount and its currency.";
+      if (!(amount > 0)) {
+        problem.textContent = "Enter a maximum amount.";
         problem.hidden = false;
         return;
       }
-      maxAmount = { value: amount, currency: code };
+      maxAmount = { value: amount, currency: total.currency };
+    }
+    const variable = choice === "always" ? ticks.filter(({ box }) => box.checked).map(({ at }) => at) : [];
+    if (variable.length > 50) {
+      problem.textContent = "At most 50 fields may change.";
+      problem.hidden = false;
+      return;
     }
     for (const one of buttons) one.disabled = true;
     try {
-      await send({ op: "agent.answer", requestId: approval.id, choice, maxAmount });
+      await send({ op: "agent.answer", requestId: approval.id, choice, maxAmount, variable });
     } catch (error) {
       problem.textContent = error.message;
       problem.hidden = false;
@@ -342,7 +332,8 @@ function approvalCard(approval, isReplay) {
   arm(buttons);
 
   card.append(actions, problem);
-  if (always) card.append(node("p", "hint", "“Always” covers later uses of this same button on this same page, whatever it sends."));
+  // Told by the main process, which makes the rule. Some of it comes from the page: one line each, text only.
+  if (always) card.append(...approval.covers.map((line) => node("p", "hint quoted", line)));
   return card;
 }
 
@@ -383,6 +374,8 @@ function renderCards(state) {
   const card = state.approval ? approvalCard(state.approval, state.replay !== null) : state.question ? questionCard(state.question) : null;
   $("cards").replaceChildren(...(card ? [card] : []));
   if (!card) return;
+  // From its first line: a long one before it may have left the end in view, where the buttons are.
+  $("dock").scrollTop = 0;
   // It waits for the user: where it shows comes to the front.
   show(state.replay !== null ? "replay" : "chat");
   $("status").textContent = state.approval ? `${state.replay ? "The saved action" : "The agent"} needs your approval.` : "The agent has a question.";

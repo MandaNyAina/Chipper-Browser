@@ -70,8 +70,8 @@ export interface TabManagerDeps {
   readonly blocklist: BlocklistStore;
   readonly bookmarks: BookmarkStore;
   readonly history: HistoryStore;
-  /** The ad engine, asked about the target of every popup. */
-  readonly ads: Pick<AdEngine, "shouldBlockPopup">;
+  /** The ad engine, asked about the target of every popup, and about what the agent sends. */
+  readonly ads: Pick<AdEngine, "shouldBlockPopup" | "shouldBlock">;
   /** Shows a short message in the toolbar. */
   readonly notify: (text: string) => void;
   /** Receives the whole tab list after every change (coalesced). */
@@ -85,6 +85,10 @@ interface AgentGroup {
   readonly tabs: Tab[];
   /** The user clicked, typed or navigated in one: they are not to be closed. */
   used: boolean;
+  /** The user has them: nothing is recorded, in a popup that comes meanwhile either. */
+  held: boolean;
+  /** Tests only: pages of this computer may be seen. */
+  readonly allowLoopback: boolean;
 }
 
 /** What makes a tab one of the agent's. */
@@ -134,6 +138,8 @@ export class TabManager {
   private readonly icons = new LruCache<string, string>(ICON_CACHE_SIZE);
   private fullscreen = INITIAL_FULLSCREEN;
   private order: number[] = [];
+  /** The requests of the agent being stopped, those of closed tabs included. */
+  private readonly stopping = new Set<Promise<void>>();
   private active: number | null = null;
   private nextId = 1;
   private changeQueued = false;
@@ -183,9 +189,9 @@ export class TabManager {
    * Opens a tab for the agent, behind the one the user looks at. A popup the agent opens from it
    * becomes the current one, until it closes.
    */
-  createAgentTab(): AgentTab {
+  createAgentTab(allowLoopback = false): AgentTab {
     const first = this.addTab({}, true);
-    const group: AgentGroup = { tabs: [], used: false };
+    const group: AgentGroup = { tabs: [], used: false, held: false, allowLoopback };
     this.holdForAgent(first, group);
     this.scheduleChanged();
     const current = (): Tab => group.tabs.findLast((tab) => this.tabs.has(tab.id)) ?? first;
@@ -212,6 +218,12 @@ export class TabManager {
       },
       // A click in a popup may send from the page behind it, and the other way round.
       pendingBetween: (from, lastFrom, to) => group.tabs.some((tab) => this.tabs.has(tab.id) && tab.agent?.control.requests.pendingBetween(from, lastFrom, to) === true),
+      hold: (on) => {
+        group.held = on;
+        for (const tab of group.tabs) {
+          tab.agent?.control.hold(on);
+        }
+      },
       release: () => {
         this.releaseGroup(group);
       },
@@ -233,7 +245,10 @@ export class TabManager {
 
   /** `disableDialogs` cannot be undone: the page still cannot show a dialog of its own. */
   private giveBack(tab: Tab): void {
-    tab.agent?.control.release();
+    if (tab.agent !== null) {
+      void this.stopRequest(tab.agent.control);
+      tab.agent.control.release();
+    }
     tab.agent = null;
     tab.view.webContents.setBackgroundThrottling(true);
     if (tab.id !== this.active) {
@@ -284,7 +299,11 @@ export class TabManager {
   private holdForAgent(tab: Tab, group: AgentGroup): void {
     const control = controlTab(
       tab.view.webContents,
-      (url) => this.isListed(url),
+      {
+        isListed: (url) => this.isListed(url),
+        // As the request filter will ask when the page fetches it.
+        isAd: (url, pageUrl) => this.deps.ads.shouldBlock({ id: 0, url, method: "GET", resourceType: "xhr", referrer: pageUrl, timestamp: Date.now(), uploadData: [] }),
+      },
       () => {
         if (tab.agent !== null) {
           tab.agent.presses += 1;
@@ -292,7 +311,9 @@ export class TabManager {
         }
         tab.lastInputAt = Date.now();
       },
+      group.allowLoopback,
     );
+    control.hold(group.held);
     group.tabs.push(tab);
     tab.agent = { control, group, presses: 0, pressedLast: false };
     this.watchUser(tab, tab.agent);
@@ -370,7 +391,7 @@ export class TabManager {
     this.order = this.order.filter((other) => other !== id);
     this.runFullscreen({ kind: "tab-closed", tab: id });
     this.deps.host.window.contentView.removeChildView(tab.view);
-    tab.view.webContents.close();
+    this.closeContents(tab);
     if (this.order.length === 0) {
       this.active = null;
       this.create();
@@ -389,6 +410,40 @@ export class TabManager {
       }
     }
     this.scheduleChanged();
+  }
+
+  /** Stops the requests that the agent sends from any tab, closed ones included, before the app quits. Ends after a while in any case. */
+  async stopSending(): Promise<void> {
+    for (const { agent } of this.tabs.values()) {
+      if (agent !== null) {
+        void this.stopRequest(agent.control);
+      }
+    }
+    await Promise.all(this.stopping);
+  }
+
+  private stopRequest(control: AgentControl): Promise<void> | null {
+    const stopping = control.stopSending();
+    if (stopping !== null) {
+      this.stopping.add(stopping);
+      void stopping.finally(() => this.stopping.delete(stopping));
+    }
+    return stopping;
+  }
+
+  /** At once, unless the agent is sending a request: closing would let go of one that is held back. */
+  private closeContents({ agent, view }: Tab): void {
+    const stopping = agent === null ? null : this.stopRequest(agent.control);
+    if (stopping === null) {
+      view.webContents.close();
+      return;
+    }
+    const { webContents } = view;
+    void stopping.finally(() => {
+      if (!webContents.isDestroyed()) {
+        webContents.close();
+      }
+    });
   }
 
   /** The user typed `input` in the address bar of tab `id`. */
@@ -415,6 +470,10 @@ export class TabManager {
     for (const tab of this.tabs.values()) {
       if (tab.view.webContents.getURL() === url) {
         this.activate(tab.id);
+        // Its lists are read again when it gets the focus. One that is in front and has it already would not be told.
+        tab.view.webContents.executeJavaScript('window.dispatchEvent(new Event("focus"))').catch(() => {
+          // The page is gone, or loads again: then it reads them anyway.
+        });
         return;
       }
     }

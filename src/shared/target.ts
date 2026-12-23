@@ -6,8 +6,10 @@
  * whole, is not described. Nothing here guesses: the caller refuses zero or several matches.
  */
 
+import type { ElementPlace } from "./agent-types";
 import { type AxNode, nameOf, roleOf } from "./ax-snapshot";
 import { escapeTemplate, MAX_WITHIN, type Target } from "./library";
+import { digest } from "./request";
 
 /** Longest name, zone or row that is described. Never cut: two cut texts could be equal. */
 const MAX_PART_CHARS = 1000;
@@ -16,7 +18,8 @@ const MAX_ROW_NODES = 1000;
 /** How many rows around an element are looked at. */
 const MAX_ROW_LEVELS = 5;
 
-const ZONES: ReadonlySet<string> = new Set(["dialog", "alertdialog", "form", "region"]);
+const DIALOGS: ReadonlySet<string> = new Set(["dialog", "alertdialog"]);
+const ZONES: ReadonlySet<string> = new Set([...DIALOGS, "form", "region"]);
 /** Chromium takes a table without headers for layout: its rows are rows all the same. */
 const ROWS: ReadonlySet<string> = new Set(["row", "listitem", "article", "LayoutTableRow"]);
 const TABLES: ReadonlySet<string> = new Set(["table", "grid", "treegrid", "LayoutTable"]);
@@ -30,6 +33,9 @@ const CONTROLS: ReadonlySet<string> = new Set([
   "DisclosureTriangle", "DisclosureTriangleGrouped",
 ]);
 
+/** What a countdown shows: `1:05`, `9 s`, `2 minutes`. Never any other number, nor an amount: they say what is agreed to. */
+const TIMER =
+  /(?<![\p{L}\p{Nd}:.,]|\p{Sc}\s*)(?:\d{1,2}(?::\d{2}){1,2}(?![\p{L}\p{Nd}:]|[.,]\d)|\d+\s*(?:s|secs?|seconds?|secondes?|mins?|minutes?)(?![\p{L}\p{Nd}]))/giu;
 const WORDS = /[\p{L}\p{N}]/u;
 
 /** A named zone and those around it. Shared between nodes, so a deep tree costs nothing more. */
@@ -364,6 +370,15 @@ function passesCheck(digits: readonly number[]): boolean {
   return sum % 10 === 0;
 }
 
+/**
+ * Whether a text shows a whole number that is one of a card, in one piece or in the groups cards
+ * have. Stricter than `holdsCard`, which one long id in ten passes.
+ */
+export function showsCard(text: string): boolean {
+  const numbers = text.matchAll(/(?<![\d-]|\d\.)(?:\d{13,19}|\d{4}([ +-])(?:\d{4}\1\d{4}\1\d{1,7}|\d{6}\1\d{4,5}))(?![\d-])/gu);
+  return Array.from(numbers).some(([number]) => isCard(number.replaceAll("+", " ")));
+}
+
 /** Whether a text is a card number and nothing else: 13 to 19 digits as issuers give them. */
 export function isCard(text: string): boolean {
   const digits = text.replace(/[ -]/gu, "");
@@ -414,6 +429,87 @@ export function targetOf(nodes: readonly AxNode[], node: AxNode): Target | null 
     return null;
   }
   return { ...target, ...(row === undefined ? {} : { row: escapeTemplate(row) }), ...(column === undefined ? {} : { column }) };
+}
+
+/** `text` between quotes it cannot close. */
+function quoted(text: string): string {
+  return `"${text.replace(/["\\]/gu, "\\$&")}"`;
+}
+
+/**
+ * The text of the outermost dialog around `node`, whether it has a name or not: "Delete" in one that asks about a
+ * draft is not "Delete" in one that asks about the account. `undefined`: it is in none. `null`: it hides a secret.
+ * What its fields hold is left out.
+ */
+export function dialogText(nodes: readonly AxNode[], node: AxNode): string | null | undefined {
+  const byId = new Map(nodes.map((one) => [one.nodeId, one]));
+  let dialog: AxNode | undefined;
+  const above = new Set<AxNode>(); // The page may give a cycle.
+  for (let one: AxNode | undefined = node; one !== undefined && !above.has(one); one = one.parentId === undefined ? undefined : byId.get(one.parentId)) {
+    above.add(one);
+    if (one.ignored !== true && DIALOGS.has(roleOf(one))) {
+      dialog = one;
+    }
+  }
+  if (dialog === undefined) {
+    return undefined;
+  }
+  const texts: string[] = [];
+  const seen = new Set<AxNode>();
+  const stack = [dialog];
+  for (let one = stack.pop(); one !== undefined; one = stack.pop()) {
+    if (seen.has(one) || one.secret === true || FIELDS.has(roleOf(one))) {
+      continue;
+    }
+    seen.add(one);
+    if (TEXTS.has(roleOf(one)) && one.ignored !== true) {
+      if (one.redacted === true) {
+        return null;
+      }
+      texts.push(labelOf(one));
+    }
+    // One by one: a node may have more children than a call can have arguments.
+    for (const child of childrenOf(byId, one).reverse()) {
+      stack.push(child);
+    }
+  }
+  return texts.join("\n");
+}
+
+/** What two looks at a dialog compare: its text, but for a countdown. */
+function lookOf(dialog: string): string {
+  return dialog.replace(TIMER, "0:00");
+}
+
+/**
+ * What an approval that lasts must know of an element besides its name. `target`: its description, when it fits it
+ * alone; `dialog`: see {@link dialogText}. Its row, its headings and its zones count even when nothing else has its
+ * name: tomorrow the same address may show another one there. Without a description, all that is left is its
+ * rank (`among`: which one of how many) in a page that shows the same text.
+ */
+export function placeFor(
+  target: Target | null,
+  isUnique: boolean,
+  pageText: string | null,
+  among: readonly [index: number, count: number],
+  dialog?: string | null,
+): ElementPlace {
+  if (target !== null && dialog !== null) {
+    const { within, frame, row, column } = target;
+    if (isUnique && row === undefined && within.length === 0 && dialog === undefined) {
+      return "alone";
+    }
+    const zone = within.length === 0 ? "with this exact name" : `within ${within.map(quoted).join(", ")}`;
+    const text = `${row === undefined ? zone : `in the row ${quoted(row)}`}${dialog === undefined ? "" : ", while its dialog shows this same text"}`;
+    const keyWith = (shown: string | null): string => digest({ within, frame, row: row ?? null, column: column ?? null, dialog: shown });
+    return { kind: "described", key: keyWith(dialog ?? null), look: keyWith(typeof dialog === "string" ? lookOf(dialog) : null), text };
+  }
+  // The whole page may change all the time, but not what the dialog asks.
+  const look = typeof dialog === "string" ? digest(lookOf(dialog)) : "";
+  if (pageText === null) {
+    return look === "" ? "unknown" : { kind: "unknown", look };
+  }
+  return { kind: "page", key: digest([...among, pageText]), look, text: `at this place (${String(among[0])} of ${String(among[1])}), while the page shows this same text` };
 }
 
 /** Every element that `target`, with its templates filled, may describe. Only one alone may be acted on. */

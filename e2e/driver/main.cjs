@@ -327,6 +327,16 @@ async function run() {
   check("the new token is for the new label", (await refusal(driver.click(ref("View"), view2.token))) === null && (await log()).includes("Delete account"));
   check("a token serves once", /inspect/.test(await refusal(driver.click(ref("View"), view2.token))));
 
+  await visit("/asks");
+  const asks = [await inspect("Erase"), await inspect("Erase")];
+  const yes = [await inspect("Yes", 0)];
+  await js("what.textContent='Erase the account?';0");
+  asks.push(await driver.inspect(ref("Erase")));
+  yes.push(await inspect("Yes", 0));
+  check("so does one given once, on a button with a twin", yes[0].place.kind === "page" && yes[0].place.look !== yes[1].place.look, yes.map(({ place }) => place));
+  const [draft, sameDraft, account] = asks.map(({ place }) => place);
+  check("an approval that lasts knows what a dialog without a name asks", draft.key !== undefined && draft.key === sameDraft.key && draft.key !== account.key, asks.map(({ place }) => place));
+
   // --- Elements described and found again
   await visit("/library");
   const recorded = {};
@@ -338,6 +348,8 @@ async function run() {
   check("two forms are told apart", recorded.shipping?.within[0] === "Shipping" && recorded.shipping.row === undefined, recorded.shipping);
   check("a frame of another site is described", recorded.framed?.frame.startsWith("http://b.test"), recorded.framed);
   check("only a row header stands for its row", recorded.client?.row === "Ann Smith" && recorded.client.column === "0" && recorded.member?.row === "Dan Lee 9 days ago", [recorded.client, recorded.member]);
+  const places = [await inspect("Delete", 0), await inspect("Delete", 1), await inspect("Publish"), await inspect("Remove", 0)].map(({ place }) => place);
+  check("an approval that lasts knows the row", places[0].text === 'in the row "Order 1 {{vip}}"' && places[0].key !== places[1].key && places[2].text === 'within "Rest"' && places[3].text.includes("Ann Smith"), places);
   found = await driver.rowCells(named("Delete", 1));
   check("the cells of a row have the names of their columns", JSON.stringify(found) === JSON.stringify([{ column: "Order", text: "Order 12", isUnique: true }]), found);
   found = await driver.readRegion(ref("\"Clients\""));

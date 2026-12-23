@@ -5,10 +5,13 @@
  * whole, with what cannot be seen made visible.
  */
 
-import { decide, ruleFor } from "../../shared/agent-policy";
+import { decide } from "../../shared/agent-policy";
 import type { ToolCall } from "../../shared/agent-protocol";
 import type { ActionFacts, ActionKind, Amount, AskReason, Step } from "../../shared/agent-types";
+import { coverLines, needsMaximum, ruleFor } from "../../shared/approval-rule";
 import type { Entry } from "../../shared/library";
+import { bodyType, fieldsOf, labelOf as fieldName, type RequestField, type RequestRef, variableFields } from "../../shared/request";
+import { operationText } from "../../shared/request-policy";
 import { clipText } from "../../shared/text";
 import { holdsSecret } from "../../shared/trace";
 import type { BrowserDriver, Inspected } from "./driver";
@@ -21,6 +24,8 @@ export interface Look {
   readonly inspected: Inspected | null;
   /** The tab looked at. A popup may have become the agent's tab since. */
   readonly driver: BrowserDriver | null;
+  /** Sends the request that was looked at. */
+  readonly token?: string;
 }
 
 /** What the panel shows to ask the user. */
@@ -30,10 +35,34 @@ export interface ApprovalRequest {
   readonly action: string;
   readonly site: string;
   readonly label: string;
+  /** "Always" can be answered. */
   readonly canRemember: boolean;
+  /** It then needs the most that may be paid. */
+  readonly needsMaximum: boolean;
+  /** What it would cover. */
+  readonly covers: readonly string[];
   readonly total: Amount | null;
-  /** What the action is part of, a line each. Empty but for an entry that a task runs. */
+  /** What the user should know of a request, and what the action is part of when a task runs an entry. A line each. */
   readonly context: readonly string[];
+  /** All that a request holds. `null` for any other action. */
+  readonly request: RequestCard | null;
+}
+
+export interface RequestCard {
+  readonly method: string;
+  readonly address: string;
+  /** The GraphQL operation it runs. */
+  readonly operation: string | null;
+  /** Its headers and its body. A text is between quotes, so that it cannot pass for a reference. */
+  readonly fields: readonly {
+    readonly at: string;
+    readonly label: string;
+    readonly value: string;
+    readonly isRef: boolean;
+    /** "Always" may leave its value free. Those of the address are only listed for that. */
+    readonly canVary: boolean;
+    readonly isInAddress: boolean;
+  }[];
 }
 
 /** An entry that a task runs, as far as it is. The user only sees the action they are asked about. */
@@ -66,11 +95,13 @@ export function originOf(url: string | null): string | null {
   }
 }
 
-/** Whether two looks saw the same thing. The place on the page may differ, and the token does. */
+/** Whether two looks saw the same thing. The position on the page may differ, and the token does. */
 export function isSameLook(a: Look, b: Look): boolean {
   const seen = ({ facts }: Look): string => {
-    const { kind, pageUrl, targetUrl, element, key, total, totalUnknown } = facts;
-    return JSON.stringify([kind, pageUrl, targetUrl, element, key, total, totalUnknown]);
+    const { kind, pageUrl, targetUrl, element, place, key, total, totalUnknown, request } = facts;
+    // Not the key of a place: the text of a page or a dialog may change all the time.
+    const spot = typeof place === "string" ? place : [place.kind, place.look];
+    return JSON.stringify([kind, pageUrl, targetUrl, element, spot, key, total, totalUnknown, request?.fingerprint, request?.unseen, request?.pageValues]);
   };
   return a.driver === b.driver && seen(a) === seen(b);
 }
@@ -124,7 +155,7 @@ export function actionOf(call: ToolCall): string {
     case "read_text":
       return "Read the page";
     case "read":
-      return `Read a part of the page as ${quoted(call.as)}`;
+      return `Read a part of the page as ${quoted(call.as)}${call.settled ? ", once it stops changing" : ""}`;
     case "expect":
       return `Check that the page shows ${quoted(call.text)}`;
     case "screenshot":
@@ -141,6 +172,12 @@ export function actionOf(call: ToolCall): string {
       return `Save the report ${quoted(call.title)}`;
     case "list_actions":
       return "Look at the saved actions and tests";
+    case "list_requests":
+      return "List the requests of the page";
+    case "read_request":
+      return `Read the request ${quoted(call.id)}`;
+    case "request":
+      return `Send ${call.request.method} ${visible(call.request.url)}`;
     case "run_action": {
       const values = Object.entries(call.values).map(([name, value]) => `${visible(name)}: ${shown(value)}`);
       return `Run a saved action or test${values.length === 0 ? "" : ` with ${values.join(", ")}`}`;
@@ -148,9 +185,9 @@ export function actionOf(call: ToolCall): string {
   }
 }
 
-/** The site an action happens on; for an address to open, the site it is on. */
+/** The site an action happens on; for an address to open or to send to, the site it is on. */
 function siteOf({ facts }: Look): string | null {
-  return originOf(facts.kind === "open_url" ? facts.targetUrl : facts.pageUrl);
+  return originOf(facts.kind === "open_url" || facts.kind === "request" ? facts.targetUrl : facts.pageUrl);
 }
 
 function labelOf(call: Action, { inspected }: Look): string {
@@ -168,9 +205,63 @@ function labelOf(call: Action, { inspected }: Look): string {
   return `${name} ${visible(element.role)}${twin}${link}`.trim();
 }
 
-/** Whether "Always" may be offered. For a purchase the user still has to give a maximum. */
+function isRef(value: unknown): value is RequestRef {
+  return typeof value === "object" && value !== null && "ref" in value;
+}
+
+/** The name of a field on one line: it must not write others on the card, nor in the settings. */
+export function shownName(text: string): string {
+  const name = visible(text).replace(/[\n\t]/gu, "\ufffd");
+  return name.trim() === "" ? "(no name)" : name;
+}
+
+function fieldText(value: RequestField["value"]): string {
+  if (isRef(value)) {
+    return visible(`${value.ref === "answer" ? "from an earlier answer:" : `from the page: ${value.ref}`} ${value.name}`);
+  }
+  return typeof value === "string" ? quoted(value) : JSON.stringify(value);
+}
+
+function requestCard({ request }: ActionFacts): RequestCard | null {
+  if (request === null) {
+    return null;
+  }
+  const { spec } = request;
+  const variable = new Set(variableFields(spec).map(({ at }) => at));
+  const isInAddress = ({ at }: RequestField): boolean => /^\/(?:path|query)\//u.test(at);
+  // The address is told whole already.
+  const all = fieldsOf(spec).filter((field) => !isInAddress(field) || variable.has(field.at));
+  // Sent too, though nobody wrote it.
+  const type: RequestField[] = spec.body === null || "content-type" in spec.headers ? [] : [{ at: "/headers/content-type", label: "content-type", value: bodyType(spec.body) }];
+  const isHeader = ({ at }: RequestField): boolean => at.startsWith("/headers/");
+  const fields = [...all.filter(isHeader), ...type, ...all.filter((field) => !isHeader(field))];
+  return {
+    method: spec.method,
+    address: visible(spec.url),
+    operation: operationText(spec),
+    fields: fields.map((field) => ({ at: field.at, label: shownName(fieldName(field, spec)), value: fieldText(field.value), isRef: isRef(field.value), canVary: variable.has(field.at), isInAddress: isInAddress(field) })),
+  };
+}
+
+/** From where a request is sent, when that matters, and which secrets go where the page does not send them. */
+function requestLines({ request, pageUrl }: ActionFacts): string[] {
+  if (request === null) {
+    return [];
+  }
+  const { spec, unseen } = request;
+  const site = originOf(spec.url) ?? "";
+  const page = originOf(pageUrl) ?? "";
+  const named = ({ ref, name }: RequestRef): string => `${ref} ${quoted(name)}`;
+  const fields = fieldsOf(spec);
+  return [
+    ...(page === site ? [] : [`Sent from a page of ${page}, which can read the address`]),
+    ...unseen.map(({ at, value }) => `The page was not seen sending ${named(value)} to ${site} as ${visible(fields.find((field) => field.at === at)?.label ?? at)}`),
+  ];
+}
+
+/** Whether "Always" may be offered: for any action, unless nothing tells its element from others. */
 function canRemember(facts: ActionFacts, reason: AskReason): boolean {
-  return ruleFor(facts, reason, reason === "purchase" ? ANY_AMOUNT : null) !== null;
+  return ruleFor(facts, reason, ANY_AMOUNT) !== null;
 }
 
 /** What a request depends on besides the page. */
@@ -192,8 +283,11 @@ export function requestFor(id: string, call: Action, look: Look, reason: AskReas
     site: siteOf(look) ?? "",
     label: labelOf(call, look),
     canRemember: rulesWork && canRemember(look.facts, reason),
+    needsMaximum: needsMaximum(look.facts, reason),
+    covers: coverLines(look.facts, reason).map(visible),
     total: look.facts.total,
-    context: within === null ? [] : contextOf(within),
+    context: [...requestLines(look.facts), ...(within === null ? [] : contextOf(within))],
+    request: requestCard(look.facts),
   };
 }
 

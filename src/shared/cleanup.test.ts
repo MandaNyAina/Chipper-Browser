@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyCleanup, opensThatAsk, type ParamChoice, parseChoices, parseCleanup } from "./cleanup";
+import { applyCleanup, stepsThatAsk, type ParamChoice, parseChoices, parseCleanup } from "./cleanup";
 import { fill, LibraryError, type LibraryStep, type Target } from "./library";
 
 const SHOP = "https://shop.example";
@@ -102,6 +102,59 @@ describe("applyCleanup", () => {
   });
 });
 
+describe("a request", () => {
+  const request = (more: object = {}, extract: { path: string; as: string }[] = []): LibraryStep => ({
+    do: "request", answer: "json", extract,
+    request: { method: "GET", url: `${SHOP}/api/orders/42?from=2026-01-01`, headers: { "x-t": "" }, body: null, holes: [{ at: "/headers/x-t", value: { ref: "meta", name: "csrf-token" } }], ...more },
+  });
+  const all: LibraryStep[] = [{ do: "open", url: `${SHOP}/` }, request()];
+  const apply = (steps: LibraryStep[], ...params: ParamChoice[]) => applyCleanup(steps, { drop: [], params });
+
+  it("a whole value becomes a parameter", () => {
+    const { steps, params } = apply(all, param(1, "/query/0", "2026-01-01", "from"));
+    expect(params).toEqual([{ name: "from", default: "2026-01-01" }]);
+    expect(steps[1]).toMatchObject({ request: { url: `${SHOP}/api/orders/42?from=`, holes: [{ at: "/headers/x-t" }, { at: "/query/0", param: "from", type: "string" }] } });
+  });
+
+  it("a part of a value cannot be a parameter", () => {
+    expect(() => apply(all, param(1, "/query/0", "2026", "from"))).toThrow("whole");
+  });
+
+  it("nor can a reference, or what is not a value", () => {
+    for (const field of ["/headers/x-t", "/query/7", "url", "method", "/holes/0"]) {
+      expect(() => apply(all, param(1, field, "csrf-token")), field).toThrow(LibraryError);
+    }
+  });
+
+  it("a step whose answer a later one sends cannot be removed alone", () => {
+    const uses = request({ holes: [{ at: "/headers/x-t", value: { ref: "answer", name: "id" } }] });
+    const steps = [all[0], request({}, [{ path: "id", as: "id" }]), uses] as LibraryStep[];
+    expect(() => applyCleanup(steps, { drop: [1], params: [] })).toThrow("answer");
+    expect(applyCleanup(steps, { drop: [1, 2], params: [] }).steps).toHaveLength(1);
+  });
+});
+
+describe("stepsThatAsk, for a request", () => {
+  const send = (url: string, method: "GET" | "POST" = "GET", holes: object[] = []): LibraryStep => ({ do: "request", answer: "json", extract: [], request: { method, url, headers: {}, body: null, holes } as never });
+  const open: LibraryStep = { do: "open", url: `${SHOP}/` };
+
+  it("one that names or makes a change, or that takes what was read to another site", () => {
+    const steps = [open, send(`${SHOP}/api/list`), send(`${SHOP}/notes/7/delete`), send(`${SHOP}/checkout`), send(`${SHOP}/notes`, "POST"), send("https://b.example/list")];
+    // To read a checkout is no purchase.
+    expect(stepsThatAsk(steps, [], [])).toEqual([2, 4]);
+    expect(stepsThatAsk(steps, [], ["shop.example"])).toEqual([2, 4, 5]);
+  });
+
+  it("after an answer of an account, an address elsewhere asks", () => {
+    expect(stepsThatAsk([open, send("https://b.example/list"), { do: "open", url: "https://c.example/" }], [], ["b.example"])).toEqual([2]);
+  });
+
+  it("with a value that does not fit, by the rest of it", () => {
+    const hole = [{ at: "/query/0", param: "n", type: "number" }];
+    expect(stepsThatAsk([open, send(`${SHOP}/api/list?n=`, "GET", hole), send(`${SHOP}/notes/delete?n=`, "GET", hole)], [{ name: "n" }], [])).toEqual([2]);
+  });
+});
+
 describe("parseCleanup", () => {
   const good = { drop: [1], params: [param(4, "text", "Saved")], name: "Save an order", description: "Saves it." };
 
@@ -131,19 +184,19 @@ describe("parseChoices", () => {
   });
 });
 
-describe("opensThatAsk", () => {
+describe("stepsThatAsk", () => {
   const open = (url: string): LibraryStep => ({ do: "open", url });
 
   it("a value put in an address of a site not opened before, never a fixed address", () => {
     const steps = [open(`${SHOP}/`), open(`${SHOP}/a?x={v}`), open(`${SHOP}/{v}`), open("https://b.example/?q=1"), open("https://c.example/?x={v}"), open("https://d.example/a")];
-    expect(opensThatAsk(steps, [{ name: "v" }], [])).toEqual([4]);
+    expect(stepsThatAsk(steps, [{ name: "v" }], [])).toEqual([4]);
   });
 
   it("an address outside an account that was opened", () => {
-    expect(opensThatAsk([open(`${SHOP}/`), open("https://b.example/")], [], ["shop.example"])).toEqual([1]);
+    expect(stepsThatAsk([open(`${SHOP}/`), open("https://b.example/")], [], ["shop.example"])).toEqual([1]);
   });
 
   it("a value without default, or one that cannot be put in an address, still asks", () => {
-    expect(opensThatAsk([open(`${SHOP}/{v}`)], [{ name: "v", default: ".." }], [])).toEqual([0]);
+    expect(stepsThatAsk([open(`${SHOP}/{v}`)], [{ name: "v", default: ".." }], [])).toEqual([0]);
   });
 });

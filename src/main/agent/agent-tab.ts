@@ -1,8 +1,11 @@
 /** The agent's hold on a tab made for it: its driver, and which input in the tab is its own. */
 
 import type { WebContents } from "electron";
+import { isAllowedTarget } from "../../shared/agent-policy";
+import { renewConnections } from "./connections";
 import { type BrowserDriver, CdpDriver, Refusal } from "./driver";
 import { OwnInputs } from "./own-inputs";
+import { MAX_BODY_BYTES } from "./request-recorder";
 import { PendingRequests } from "./requests";
 
 export interface AgentControl {
@@ -11,15 +14,34 @@ export interface AgentControl {
   readonly requests: PendingRequests;
   /** Loads an address in the tab. Fails when it is blocked, or does not load. */
   load(url: string): Promise<void>;
+  /** While the user has the tab, nothing that it sends or gets is recorded. */
+  hold(on: boolean): void;
+  /**
+   * Stops the request that the agent sends, if any, and lets it send no other. To be waited for before
+   * the tab closes: what DevTools holds back would leave with it. `null`: nothing is on its way.
+   */
+  stopSending(): Promise<void> | null;
   /** Gives the tab up: the page is no longer driven, nor told that it has the focus. */
   release(): void;
 }
 
+/** What keeps the browser from fetching an address. */
+export interface Filters {
+  /** Whether the user's blocklist has it. */
+  readonly isListed: (url: string) => boolean;
+  /** Whether the ad engine blocks it when a page fetches it. */
+  readonly isAd: (url: string, pageUrl: string) => boolean;
+}
+
+/** Kept by the browser until the recorder asks, right after an answer ended. More than it keeps itself. */
+const BUFFERS = { maxTotalBufferSize: 16 * 1024 * 1024, maxResourceBufferSize: 2 * 1024 * 1024, maxPostDataSize: MAX_BODY_BYTES };
+
 /**
  * Takes control of `contents`, which must be a tab made for the agent, never one of the user's.
- * `isListed` is the user's blocklist, `pressed` is called for each press the agent sends.
+ * `pressed` is called for each press the agent sends.
+ * `allowLoopback`: tests only, the agent may see what is on this computer.
  */
-export function controlTab(contents: WebContents, isListed: (url: string) => boolean, pressed: () => void): AgentControl {
+export function controlTab(contents: WebContents, { isListed, isAd }: Filters, pressed: () => void, allowLoopback: boolean): AgentControl {
   const cdp = contents.debugger;
   const inputs = new OwnInputs(pressed);
   const requests = new PendingRequests();
@@ -31,8 +53,8 @@ export function controlTab(contents: WebContents, isListed: (url: string) => boo
     cdp.attach("1.3");
     // A page that knows it is in the background may not react to what the agent does.
     await cdp.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
-    // Only which requests are under way: no answer is kept.
-    await cdp.sendCommand("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 });
+    // Which requests are under way, and what the page sends and gets (`request-recorder`).
+    await cdp.sendCommand("Network.enable", BUFFERS);
   });
   ready.catch(() => undefined); // Told by the first command, which waits for it.
 
@@ -53,6 +75,10 @@ export function controlTab(contents: WebContents, isListed: (url: string) => boo
         cdp.on("message", (_event, method: string, params: unknown, sessionId: string | undefined) => {
           listener(method, params, sessionId ?? "");
         });
+        // As DevTools names it: Electron does not tell it as a message.
+        cdp.on("detach", (_event, reason) => {
+          listener("Inspector.detached", { reason }, "");
+        });
       },
     },
     {
@@ -61,10 +87,17 @@ export function controlTab(contents: WebContents, isListed: (url: string) => boo
       title: () => (contents.isDestroyed() ? "" : contents.getTitle()),
       crash: () => crash(contents),
     },
+    {
+      cookies: () => contents.session.cookies.get({}),
+      isAllowed: (url) => URL.canParse(url) && isAllowedTarget(new URL(url), allowLoopback),
+      blocks: (url, pageUrl) => (isListed(url) ? "blocklist" : isAd(url, pageUrl) ? "ads" : null),
+      renewConnections: () => renewConnections(contents.session),
+    },
   );
   const release = (): void => {
     // After the start: a tab let go of before that would be attached to for good.
     void ready
+      .then(() => driver.network.stop())
       .catch(() => undefined)
       .then(() => {
         if (!contents.isDestroyed() && cdp.isAttached()) {
@@ -72,7 +105,10 @@ export function controlTab(contents: WebContents, isListed: (url: string) => boo
         }
       });
   };
-  return { driver, inputs, requests, load, release };
+  const hold = (on: boolean): void => {
+    driver.hold(on);
+  };
+  return { driver, inputs, requests, load, hold, stopSending: () => driver.network.stop(), release };
 }
 
 /** Settles once the page's process is gone, at once when it already is. */
