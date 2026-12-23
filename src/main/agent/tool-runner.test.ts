@@ -28,6 +28,7 @@ let sent: { token: string; options: SendOptions }[];
 let failure: Error | null;
 let isSecret: () => Promise<boolean>;
 let written: string[];
+let cut: { text?: boolean; value?: boolean };
 let approvals: { action: string; context: readonly string[] }[];
 let isAgreed: boolean;
 /** What the element says at each read. The last one stays. */
@@ -42,7 +43,7 @@ beforeEach(() => {
   trace = new TraceRecorder();
   answer = { status: 200, url: `${ACCOUNT}/api/list`, contentType: "application/json", text: '{"list":[{"id":7,"name":"One"}],"next":null}', end: "closed", isCut: false };
   [wasSeen, isAgreed, failure, prepared, sent, approvals] = [true, true, null, [], [], []];
-  [isSecret, written] = [() => Promise.resolve(false), []];
+  [isSecret, written, cut] = [() => Promise.resolve(false), [], {}];
   run = new Run(null, () => true, () => undefined);
   run.conversation = { id: "x", title: "", createdAt: "", visitedOrigins: [], taintedOrigins: [], messages: [], steps: [], tokens: { input: 0, output: 0 } };
   const network: PageNetwork = {
@@ -58,7 +59,7 @@ beforeEach(() => {
       sent.push({ token, options });
       return failure === null ? Promise.resolve(answer) : Promise.reject(failure);
     },
-    shown: ({ url, contentType, text }, values) => Promise.resolve({ url, contentType, text: `masked ${text}`, values: values.map((value) => `masked ${value}`), note: null }),
+    shown: ({ url, contentType, text }, values) => Promise.resolve({ url, contentType, text: `masked ${text}`, isCut: cut.text === true, values: values.map((value) => ({ text: `masked ${value}`, isCut: cut.value === true })), note: null, isMaskComplete: true }),
     holdsSecret: (texts) => {
       written = [...texts];
       return isSecret();
@@ -264,6 +265,35 @@ describe("request", () => {
     answer = { ...answer, status: 200, isCut: false, end: "closed" };
     await tools.execute("request", { ...LIST, headers: { "x-id": "" }, holes: [{ at: "/headers/x-id", value: { ref: "answer", name: "id" } }] });
     expect(trace.trace().blocked).toContain("answer");
+  });
+
+  it("nor is one that is too long to be read by a replay, or that holds the errors of GraphQL", async () => {
+    cut = { text: true };
+    await tools.execute("request", LIST);
+    expect(recorded()).toEqual([]);
+    await tools.execute("request", { ...LIST, extract: [{ path: "list.0.id", as: "id" }] });
+    expect(recorded()).toHaveLength(1); // Only the value is read.
+    cut = { value: true };
+    await tools.execute("request", { ...LIST, extract: [{ path: "list.0.id", as: "id" }] });
+    cut = {};
+    answer = { ...answer, text: '{"data":null,"errors":[{"message":"no"}]}' };
+    await tools.execute("request", { ...LIST, url: `${ACCOUNT}/graphql?query=%7Ba%7D` });
+    expect(recorded()).toHaveLength(1);
+    expect(trace.trace().blocked).toBeNull();
+  });
+
+  it("a page is told from a text", async () => {
+    answer = { ...answer, text: "<p>Hi</p>", contentType: "text/html" };
+    await tools.execute("request", LIST);
+    expect(recorded()).toMatchObject([{ answer: "html" }]);
+  });
+
+  it("an error of a read blocks only when its address names a change", async () => {
+    failure = new Error("the site did not answer in time");
+    await tools.execute("request", LIST);
+    expect(trace.trace().blocked).toBeNull();
+    await tools.execute("request", { ...LIST, url: `${ACCOUNT}/orders/7/delete` });
+    expect(trace.trace().blocked).toContain("may have been done");
   });
 
   it("an address that names a change and has no sure answer blocks", async () => {

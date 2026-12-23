@@ -34,15 +34,22 @@ export interface SeenDetail extends SeenRequest {
   readonly note: string | null;
 }
 
-/** An answer as the model may see it: masked, and cut. */
-export interface ShownAnswer {
+export interface ShownText {
+  /** `null`: it holds what may not be shown. */
+  readonly text: string | null;
+  /** Its end was left out here: it is too long. */
+  readonly isCut: boolean;
+}
+
+/** An answer as the model may see it: masked, and cut. When `text` is `null`, `note` says why. */
+export interface ShownAnswer extends ShownText {
   readonly url: string;
   readonly contentType: string;
-  /** `null`: it cannot be shown, and `note` says why. */
-  readonly text: string | null;
   /** The values asked for, in the same order. */
-  readonly values: readonly string[];
+  readonly values: readonly ShownText[];
   readonly note: string | null;
+  /** False when the page stores too much to know all its secrets: one may be left in the texts. */
+  readonly isMaskComplete: boolean;
 }
 
 /** The requests that the pages of a tab sent, and ours. What is seen is masked, but for `sources`. */
@@ -147,7 +154,7 @@ export class RecordedNetwork implements PageNetwork {
       return null;
     }
     const notes = [...one.notes];
-    const body = (text: string | null, what: string): string | null => (text === null ? null : this.body(text, what, notes));
+    const body = (text: string | null, what: string): string | null => (text === null ? null : this.body(text, what, notes).text);
     const headers = (all: Readonly<Record<string, string>>, what: string): Record<string, string> => {
       const shown = this.headers(all);
       if (Object.keys(shown).length < Object.keys(all).length) {
@@ -201,9 +208,10 @@ export class RecordedNetwork implements PageNetwork {
     const shown = {
       url: this.address(url),
       contentType: this.text(contentType, MAX_NAME_CHARS),
-      text: isText ? this.body(text, "answer", notes, isPart) : null,
-      values: values.map((value) => this.body(value, "answer", notes) ?? SECRET),
+      ...(isText ? this.body(text, "answer", notes, isPart) : { text: null, isCut: false }),
+      values: values.map((value) => this.body(value, "answer", notes)),
       note: notes.length === 0 ? null : [...new Set(notes)].join("; "),
+      isMaskComplete: this.knowsStores,
     };
     // Only now: what is forgotten would have shown.
     this.forgetIfFull();
@@ -219,18 +227,18 @@ export class RecordedNetwork implements PageNetwork {
     return this.sender.stop();
   }
 
-  /** The body of a request or of an answer. `null`: it cannot be shown, and `notes` says why. */
-  private body(text: string, what: string, notes: string[], isPart = false): string | null {
+  /** The body of a request or of an answer. What is missing, and why, is added to `notes`. */
+  private body(text: string, what: string, notes: string[], isPart = false): ShownText {
     if (this.holdsTyped(text) || showsCard(text)) {
       notes.push(`the ${what} body holds a card number, or what was typed in a secret field: it is not shown`);
-      return null;
+      return { text: null, isCut: false };
     }
     const masked = isPart ? this.masker.maskPart(text, this.typed) : this.masker.mask(text);
     const cut = clipText(masked, MAX_PAGE_TEXT_CHARS);
     if (cut !== masked) {
       notes.push(`the ${what} body is cut`);
     }
-    return cut;
+    return { text: cut, isCut: cut !== masked };
   }
 
   private forgetIfFull(): void {

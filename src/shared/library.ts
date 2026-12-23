@@ -40,7 +40,8 @@ export type LibraryStep =
 export interface RequestStep {
   readonly do: "request";
   readonly request: RequestSpec;
-  readonly answer: "json" | "text";
+  /** What the site gave when it was recorded: another kind of answer is not what is to be read. */
+  readonly answer: "json" | "html" | "text";
   /** The values read in the answer. Without any, the whole answer is read: see {@link readNames}. */
   readonly extract: readonly { readonly path: string; readonly as: string }[];
   /** Absent: {@link DEFAULT_ANSWER_MS}, and no marker. */
@@ -341,12 +342,12 @@ function short(raw: unknown): string {
 }
 
 function requestStep(data: Fields): RequestStep {
-  const answer = oneOf(data.answer, ["json", "text"]);
+  const answer = oneOf(data.answer, ["json", "html", "text"]);
   const extract = list(data.extract, MAX_EXTRACTS, (raw) => {
     const { path, as } = fields(raw, ["path", "as"]);
     return { path: short(path), as: label(as) };
   });
-  if (answer === "text" && extract.length > 0) {
+  if (answer !== "json" && extract.length > 0) {
     throw invalid();
   }
   return { do: "request", request: requestOf(data.request), answer, extract, ...(data.stream === undefined ? {} : { stream: streamOf(data.stream) }) };

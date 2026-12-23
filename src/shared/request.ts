@@ -1097,6 +1097,26 @@ export function extract(json: Json, path: string): Json | undefined {
   return under(json, path.split("."));
 }
 
+/** What an answer is, by what it says and what it holds: a site may call its JSON a page, or a page nothing. */
+export function answerTypeOf(contentType: string, text: string): "json" | "html" | "text" {
+  const json = parsedJson(text);
+  if (json !== undefined && ((typeof json === "object" && json !== null) || /json/iu.test(contentType))) {
+    return "json";
+  }
+  return /html/iu.test(contentType) || /^\s*<(?:!doctype\s+html|html)[\s>]/iu.test(text) ? "html" : "text";
+}
+
+/** Whether a page has a field for a password. */
+export function asksPassword(html: string): boolean {
+  return /<input\b[^>]*\btype\s*=\s*["']?password/iu.test(html);
+}
+
+/** Whether a GraphQL server says that it did not do all it was asked: its status does not. */
+export function hasGraphqlErrors(spec: RequestSpec, json: Json | undefined): boolean {
+  const answers: readonly unknown[] = Array.isArray(json) ? (json as readonly Json[]) : [json];
+  return answers.some((one) => isRecord(one) && Array.isArray(one.errors) && one.errors.length > 0) && operationOf(spec) !== null;
+}
+
 const SIGN_IN_WORDS = new Set(["login", "logon", "signin", "auth", "authenticate", "oauth", "oauth2", "sso", "saml", "saml2", "adfs", "connexion"]);
 const SIGN_IN_ENDS = new Set(["login", "logon", "signin"]);
 

@@ -214,6 +214,7 @@ describe("version 2", () => {
     ["a parameter that is not declared", v2({ ...request, request: { ...spec, holes: [{ at: "/query/0", param: "other", type: "string" }] } })],
     ["settled set to false", v2({ do: "read", target: null, as: "a", settled: false })],
     ["an extract of a text", v2({ ...plain, answer: "text" })],
+    ["an extract of a page", v2({ ...plain, answer: "html" })],
     ["an unknown type of answer", v2({ ...plain, answer: "xml" })],
     ["an extract into __proto__", v2({ ...plain, extract: [{ path: "a", as: "__proto__" }] })],
     ["too many extracts", v2({ ...plain, extract: Array.from({ length: 21 }, (_, index) => ({ path: "a", as: String(index) })) })],
@@ -254,4 +255,9 @@ describe("version 2", () => {
     const result = { status: "partial", step: 2, reads: { a: "b" }, at: "2026-12-23T10:00:00.000Z" };
     expect(parseRunResult(result)).toEqual(result);
   });
+});
+
+it("an answer can be a page", () => {
+  const request = { do: "request", request: { method: "GET", url: "https://a.example/part", headers: {}, body: null, holes: [] }, answer: "html", extract: [] };
+  expect(parseEntry({ ...entry, kind: "action", version: 2, params: [], steps: [request] }).steps).toEqual([request]);
 });

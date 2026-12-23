@@ -41,9 +41,16 @@ class FakeSite implements PageNetwork {
   readonly prepared: { readonly spec: RequestSpec; readonly answers: Answers }[] = [];
   readonly sent: { readonly url: string; readonly options: SendOptions }[] = [];
   note: string | null = null;
+  /** Which text is cut: that of the answer, or every value. */
+  cut: "text" | "values" | null = null;
+  areValuesHidden = false;
+  isMaskComplete = true;
+  /** Runs at the start of `prepare`. */
+  during: () => void = () => undefined;
   private readonly tokens = new Map<string, RequestSpec>();
 
   prepare(spec: RequestSpec, answers: Answers): Promise<Prepared> {
+    this.during();
     this.prepared.push({ spec, answers: new Map(answers) });
     if (this.missing !== null) return Promise.reject(new Refusal(this.missing));
     const token = `t${String(this.prepared.length)}`;
@@ -60,7 +67,7 @@ class FakeSite implements PageNetwork {
     return answer instanceof Error || answer === undefined ? Promise.reject(answer ?? new Error("no answer")) : Promise.resolve(answer);
   }
   shown({ url, contentType, text }: Answer, values: readonly string[]): Promise<ShownAnswer> {
-    return Promise.resolve({ url, contentType, text: this.note === null ? `masked ${text}` : null, values: values.map((value) => `masked ${value}`), note: this.note });
+    return Promise.resolve({ url, contentType, text: this.note === null ? `masked ${text}` : null, isCut: this.cut === "text", values: values.map((value) => ({ text: this.areValuesHidden ? null : `masked ${value}`, isCut: this.cut === "values" })), note: this.note, isMaskComplete: this.isMaskComplete });
   }
   holdsSecret(): Promise<boolean> {
     return Promise.reject(new Error("a replay writes no entry"));
@@ -1111,17 +1118,88 @@ describe("a request", () => {
     expect(site.sent).toHaveLength(1);
   });
 
-  it("an HTML sign-in page is not the text that was to be read", async () => {
-    site.answers = [{ ...ANSWER, contentType: "text/html; charset=utf-8", text: '<form><input name="p" type="password"></form>' }];
-    expect(await last({ answer: "text", extract: [] })).toMatchObject({ status: "failed", reads: {} });
-    site.answers = [{ ...ANSWER, contentType: "text/html", text: "<p>Hi</p>" }];
+  it("a page is not the text or the JSON that was to be read", async () => {
+    const page = (text: string): Answer => ({ ...ANSWER, contentType: "text/html; charset=utf-8", text });
+    for (const answer of ["text", "json"] as const) {
+      site.answers = [page("<p>Hi</p>")];
+      run = newRun();
+      expect(await last({ answer, extract: [] })).toMatchObject({ status: "failed", reads: {}, reason: expect.stringContaining("expected") as string });
+      site.answers = [page('<form><input name="p" type="password"></form>')];
+      run = newRun();
+      expect(await last({ answer, extract: [] })).toMatchObject({ status: "sign-in", reads: {} });
+    }
+    // Also when the site stops half way.
+    site.answers = [{ ...page("<p>Hi</p>"), end: "silent" }];
     run = newRun();
-    expect(await last({ answer: "text", extract: [] })).toMatchObject({ status: "passed", reads: { answer: "masked <p>Hi</p>" } });
+    expect(await last({ answer: "text", extract: [] })).toMatchObject({ status: "failed", reads: {} });
   });
 
-  it("an answer that cannot be shown fails, with why", async () => {
+  it("a page that was to be read is one, and does not ask to sign in", async () => {
+    const got = async (answer: Partial<Answer>): Promise<RunResult> => {
+      site.answers = [{ ...ANSWER, ...answer }];
+      run = newRun();
+      return last({ answer: "html", extract: [] });
+    };
+    expect(await got({ contentType: "text/html", text: "<p>Hi</p>" })).toMatchObject({ status: "passed", reads: { answer: "masked <p>Hi</p>" } });
+    expect(await got({ contentType: "text/html", text: "<input type=password>" })).toMatchObject({ status: "sign-in", reads: {} });
+    expect(await got({})).toMatchObject({ status: "failed", reads: {} });
+  });
+
+  it("what is shown cut is kept, and fails", async () => {
+    site.cut = "text";
+    expect(await played([OPEN, WHOLE, READ])).toMatchObject({ status: "failed", step: 2, reason: expect.stringContaining("too long") as string, reads: { answer: `masked ${ANSWER.text}` } });
+    run = newRun();
+    expect((await last()).status).toBe("passed"); // Only the value is read.
+    site.cut = "values";
+    run = newRun();
+    expect(await last()).toMatchObject({ status: "failed", reason: expect.stringContaining("too long") as string, reads: { id: "masked 7" } });
+  });
+
+  it("a value that is hidden fails, and the others are kept", async () => {
+    site.areValuesHidden = true;
+    expect(await last()).toMatchObject({ status: "failed", reason: expect.stringContaining("cannot be shown") as string, reads: {} });
+  });
+
+  it("nothing is kept when secrets may be missed", async () => {
+    site.isMaskComplete = false;
+    for (const end of ["closed", "silent", "timeout"] as const) {
+      site.answers = [{ ...ANSWER, end }];
+      run = newRun();
+      expect(await last(), end).toMatchObject({ status: "failed", reason: expect.stringContaining("secrets") as string, reads: {} });
+    }
+  });
+
+  it("the errors of GraphQL fail, those of another answer do not", async () => {
+    site.answers = [{ ...ANSWER, text: '{"data":{"a":1},"errors":[{"message":"no"}]}' }];
+    const query: Step = { ...WHOLE, request: { ...REQUEST.request, url: `${SHOP}/graphql?query=%7Ba%7D` } };
+    expect(await played([OPEN, query])).toMatchObject({ status: "failed", reason: expect.stringContaining("GraphQL") as string, reads: {} });
+    run = newRun();
+    expect((await played([OPEN, WHOLE])).status).toBe("passed");
+  });
+
+  it("does not wait when it will ask in any case, or cannot work", async () => {
+    site.wasSeen = false;
+    const since = Date.now();
+    const result = begin([OPEN, { ...REQUEST, request: { ...REQUEST.request, url: `${SHOP}/checkout` } }]);
+    (await asked()).settle(true);
+    await ended(result);
+    expect(Date.now() - since).toBeLessThan(10_000);
+    const uses: Step = { ...WHOLE, request: { ...REQUEST.request, holes: [{ at: "/headers/x-t", value: { ref: "answer", name: "id" } }] } };
+    site.wasSeen = true;
+    site.answers = [{ ...ANSWER, url: `${ACCOUNT}/api` }]; // It may only go back there.
+    run = newRun();
+    site.sent.length = 0;
+    const start = Date.now();
+    site.during = () => {
+      if (site.sent.length > 0) site.missing = "the answer kept as id may only go back to the site that gave it";
+    };
+    expect((await played([OPEN, REQUEST, uses])).status).toBe("failed");
+    expect(Date.now() - start).toBeLessThan(12_000);
+  });
+
+  it("an answer that is not shown fails, with why", async () => {
     site.note = "the answer is not text: it is not shown";
-    expect(await played([OPEN, WHOLE])).toMatchObject({ status: "failed", reason: site.note, reads: {} });
+    expect(await played([OPEN, WHOLE])).toMatchObject({ status: "failed", reason: expect.stringContaining(site.note) as string, reads: {} });
   });
 
   it("a silent stream is partial: the run ends there and keeps its reads", async () => {
@@ -1150,20 +1228,21 @@ describe("a request", () => {
     },
   );
 
-  it("the user is asked once for both tries, and there is no second one when the page changed", async () => {
+  it("what the user had to allow is not tried again", async () => {
     site.wasSeen = false;
     site.answers = [{ ...ANSWER, status: 503 }, ANSWER];
     const result = begin([OPEN, REQUEST]);
     (await asked()).settle(true);
-    expect((await ended(result)).status).toBe("passed");
-    site.sent.length = 0;
-    site.answers = [{ ...ANSWER, status: 503 }];
-    run = newRun();
-    const other = begin([OPEN, REQUEST]);
-    (await asked()).settle(true);
+    expect(await ended(result)).toMatchObject({ status: "failed", reason: expect.stringContaining("503") as string });
+    expect(site.sent).toHaveLength(1);
+  });
+
+  it("nor is there a second try when the page changed", async () => {
+    site.answers = [{ ...ANSWER, status: 503 }, ANSWER];
+    const result = begin([OPEN, REQUEST]);
     await until(() => site.sent.length === 1);
     driver.url = `${SHOP}/elsewhere`;
-    expect(await ended(other)).toMatchObject({ status: "failed", reason: expect.stringContaining("503") as string });
+    expect(await ended(result)).toMatchObject({ status: "failed", reason: expect.stringContaining("503") as string });
     expect(site.sent).toHaveLength(1);
   });
 
@@ -1227,5 +1306,67 @@ describe("a read that waits", () => {
     driver.text = "x".repeat(MAX_PAGE_TEXT_CHARS);
     run = newRun();
     expect(await played([OPEN, CHAT])).toMatchObject({ status: "failed", reason: expect.stringContaining("too long") as string });
+  });
+});
+
+describe("a read that waits, after an action", () => {
+  const LOG = { ...TAB, name: "Log" };
+  const CHAT: LibraryStep = { do: "read", target: targetOf(LOG), as: "chat", settled: true };
+  /** What the page writes, in ms after the click, and when its request ends. `null`: it has none that is seen. */
+  const answers = (texts: readonly (readonly [number, string])[], requestMs: number | null): void => {
+    driver.during = (operation) => {
+      if (operation !== "act") return;
+      const requestId = "chat";
+      if (requestMs !== null) {
+        driver.requests.onEvent("Network.requestWillBeSent", { requestId, type: "Fetch", frameId: "main", loaderId: "page", wallTime: Date.now() / 1000 }, "");
+        setTimeout(() => { driver.requests.onEvent("Network.loadingFinished", { requestId }, ""); }, requestMs);
+      }
+      for (const [ms, text] of texts) setTimeout(() => { driver.text = text; }, ms);
+    };
+  };
+  beforeEach(() => {
+    driver.elements = [TAB, SEND, NOTE, LOG];
+  });
+
+  it("a stream of 30 s is read whole, whatever its silences", async () => {
+    answers([[500, "one"], [12_000, "one two"], [29_000, "one two three"]], 30_000);
+    expect(await played([OPEN, CLICK_TAB, CHAT])).toMatchObject({ status: "passed", reads: { chat: "Log: one two three" } });
+  });
+
+  it.each([["a request that is seen", 8000], ["none that is seen", null]])("a first word at 6 s is waited for, with %s", async (_name, requestMs) => {
+    answers([[6000, "one"], [7500, "one two"]], requestMs);
+    expect(await played([OPEN, CLICK_TAB, CHAT])).toMatchObject({ status: "passed", reads: { chat: "Log: one two" } });
+    expect((await played([OPEN, CLICK_TAB, { ...CHAT, target: null }])).status).toBe("passed");
+  });
+
+  it("an answer that was there before the first look is one", async () => {
+    answers([[100, "one"]], 200);
+    const since = Date.now();
+    expect(await played([OPEN, CLICK_TAB, CHAT])).toMatchObject({ status: "passed", reads: { chat: "Log: one" } });
+    expect(Date.now() - since).toBeLessThan(15_000);
+  });
+
+  it("a text that never changed is no plain pass, and nothing is done after it", async () => {
+    expect(await played([OPEN, CLICK_TAB, CHAT, CLICK_SEND])).toMatchObject({ status: "partial", step: 3, reason: expect.stringContaining("did not change") as string, reads: { chat: "Log: Hello" } });
+    expect(driver.done.filter((one) => one === "click")).toHaveLength(1);
+  });
+
+  it("nor is an element that came empty", async () => {
+    driver.elements = [TAB, SEND, NOTE];
+    driver.text = "";
+    driver.during = (operation) => {
+      if (operation === "act") driver.elements = [{ ...TAB }, SEND, NOTE, { ...LOG }];
+    };
+    expect((await played([OPEN, CLICK_TAB, { ...CHAT, target: null }])).status).toBe("partial");
+  });
+
+  it("without an action before it on this page, the same text is a pass", async () => {
+    expect((await played([OPEN, CLICK_TAB, OPEN, CHAT])).status).toBe("passed");
+  });
+
+  it("a request that never ends fails, and the action is in doubt", async () => {
+    answers([[500, "one"]], 10_000_000);
+    expect(await played([OPEN, CLICK_TAB, CHAT])).toMatchObject({ status: "failed", step: 3, reads: { chat: "Log: one" } });
+    expect(uncertain.size).toBe(1);
   });
 });

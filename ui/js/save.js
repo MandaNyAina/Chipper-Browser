@@ -194,7 +194,7 @@ export function createSaveView({ close }) {
       const row = rowText(step);
       if (row) item.append(row);
       if (step.row) item.append(rowChoice(step, index));
-      if (step.asks) item.append(node("p", "note", "Opening this address may ask for your approval on every run."));
+      if (step.asks) item.append(node("p", "note", step.address ? "This request will ask for your approval on every run." : "Opening this address may ask for your approval on every run."));
       for (const value of step.values) {
         if (step.address) item.append(fieldText(value));
         if (value.part === null) continue;

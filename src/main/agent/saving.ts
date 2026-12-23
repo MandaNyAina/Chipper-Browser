@@ -4,7 +4,7 @@
  * are those of the trace. Pure.
  */
 
-import { applyCleanup, type Cleanup, opensThatAsk, type Params, type SaveChoices } from "../../shared/cleanup";
+import { applyCleanup, type Cleanup, stepsThatAsk, type Params, type SaveChoices } from "../../shared/cleanup";
 import { type Entry, entryVersion, escapeTemplate, LibraryError, type LibraryStep, type RequestStep, type Target, templateParts } from "../../shared/library";
 import { addressParts, fieldsOf, type RequestField } from "../../shared/request";
 import type { RowCell } from "../../shared/target";
@@ -49,7 +49,7 @@ interface DraftStep extends ShownStep {
   /** How the row is told: `chosen`, or as `recorded`, is a column; `null` is the whole row. */
   readonly row: { readonly recorded: string | null; readonly chosen: string | null; readonly columns: readonly { readonly column: string; readonly label: string; readonly text: string }[] } | null;
   readonly dropped: boolean;
-  /** Opening this address may ask the user on every run. */
+  /** Opening this address, or sending this request, asks the user on every run. */
   readonly asks: boolean;
 }
 
@@ -231,7 +231,7 @@ export function shownStep(step: LibraryStep): ShownStep {
 export function draftOf(trace: Trace, choices: SaveChoices, accounts: readonly string[]): Draft {
   const { recorded, steps, params } = build(trace, choices);
   const kept = recorded.flatMap((_step, index) => (choices.drop.includes(index) ? [] : [index]));
-  const asking = new Set(opensThatAsk(steps, params, accounts).map((at) => kept[at]));
+  const asking = new Set(stepsThatAsk(steps, params, accounts).map((at) => kept[at]));
   return {
     params: params.map(({ name, default: value }) => (value === undefined ? { name } : { name, default: visible(value) })),
     needsUser: trace.needsUser,

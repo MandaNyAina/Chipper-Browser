@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyCleanup, opensThatAsk, type ParamChoice, parseChoices, parseCleanup } from "./cleanup";
+import { applyCleanup, stepsThatAsk, type ParamChoice, parseChoices, parseCleanup } from "./cleanup";
 import { fill, LibraryError, type LibraryStep, type Target } from "./library";
 
 const SHOP = "https://shop.example";
@@ -134,6 +134,26 @@ describe("a request", () => {
   });
 });
 
+describe("stepsThatAsk, for a request", () => {
+  const send = (url: string, method: "GET" | "POST" = "GET", holes: object[] = []): LibraryStep => ({ do: "request", answer: "json", extract: [], request: { method, url, headers: {}, body: null, holes } as never });
+  const open: LibraryStep = { do: "open", url: `${SHOP}/` };
+
+  it("one that names a purchase or a change, or that takes what was read to another site", () => {
+    const steps = [open, send(`${SHOP}/api/list`), send(`${SHOP}/notes/7/delete`), send(`${SHOP}/checkout`), send("https://b.example/list")];
+    expect(stepsThatAsk(steps, [], [])).toEqual([2, 3]);
+    expect(stepsThatAsk(steps, [], ["shop.example"])).toEqual([2, 3, 4]);
+  });
+
+  it("after an answer of an account, an address elsewhere asks", () => {
+    expect(stepsThatAsk([open, send("https://b.example/list"), { do: "open", url: "https://c.example/" }], [], ["b.example"])).toEqual([2]);
+  });
+
+  it("with a value that does not fit, by the rest of it", () => {
+    const hole = [{ at: "/query/0", param: "n", type: "number" }];
+    expect(stepsThatAsk([open, send(`${SHOP}/api/list?n=`, "GET", hole), send(`${SHOP}/buy?n=`, "GET", hole)], [{ name: "n" }], [])).toEqual([2]);
+  });
+});
+
 describe("parseCleanup", () => {
   const good = { drop: [1], params: [param(4, "text", "Saved")], name: "Save an order", description: "Saves it." };
 
@@ -163,19 +183,19 @@ describe("parseChoices", () => {
   });
 });
 
-describe("opensThatAsk", () => {
+describe("stepsThatAsk", () => {
   const open = (url: string): LibraryStep => ({ do: "open", url });
 
   it("a value put in an address of a site not opened before, never a fixed address", () => {
     const steps = [open(`${SHOP}/`), open(`${SHOP}/a?x={v}`), open(`${SHOP}/{v}`), open("https://b.example/?q=1"), open("https://c.example/?x={v}"), open("https://d.example/a")];
-    expect(opensThatAsk(steps, [{ name: "v" }], [])).toEqual([4]);
+    expect(stepsThatAsk(steps, [{ name: "v" }], [])).toEqual([4]);
   });
 
   it("an address outside an account that was opened", () => {
-    expect(opensThatAsk([open(`${SHOP}/`), open("https://b.example/")], [], ["shop.example"])).toEqual([1]);
+    expect(stepsThatAsk([open(`${SHOP}/`), open("https://b.example/")], [], ["shop.example"])).toEqual([1]);
   });
 
   it("a value without default, or one that cannot be put in an address, still asks", () => {
-    expect(opensThatAsk([open(`${SHOP}/{v}`)], [{ name: "v", default: ".." }], [])).toEqual([0]);
+    expect(stepsThatAsk([open(`${SHOP}/{v}`)], [{ name: "v", default: ".." }], [])).toEqual([0]);
   });
 });

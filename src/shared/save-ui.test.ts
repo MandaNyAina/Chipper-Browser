@@ -59,3 +59,7 @@ describe("a request on the save screen", () => {
     expect(save).toMatch(/part\.readOnly = isWhole/u);
   });
 });
+
+it("a request that asks on every run says so", () => {
+  expect(save).toContain("This request will ask for your approval on every run.");
+});

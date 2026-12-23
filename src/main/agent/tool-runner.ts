@@ -7,7 +7,7 @@ import { parseToolArgs, ProtocolError, type RequestCall, type ToolCall, type Too
 import type { Step } from "../../shared/agent-types";
 import { MAX_PAGE_TEXT_CHARS } from "../../shared/ax-snapshot";
 import { DEFAULT_ANSWER_MS, type LibraryStep, MIN_ANSWER_MS, type RequestStep, type Target } from "../../shared/library";
-import type { Json } from "../../shared/request";
+import { answerTypeOf, hasGraphqlErrors, type Json } from "../../shared/request";
 import { isWrite, mayChange } from "../../shared/request-policy";
 import { SILENCE_MS, type StreamEnd } from "../../shared/stream";
 import { type RowCell, shownText } from "../../shared/target";
@@ -73,6 +73,8 @@ const EXPECT_MS = 15_000;
 const WHOLE_PAGE = "page";
 const MAX_URL_CHARS = 2000;
 const MAX_LISTED_URL_CHARS = 500;
+/** In place of a value that may not be shown. */
+const HIDDEN = "[secret]";
 const READS_ONLY = "only GET and HEAD can be sent";
 
 export class ToolRunner {
@@ -228,7 +230,7 @@ export class ToolRunner {
   private async readSettled({ ref, as }: Extract<ToolCall, { name: "read" }>): Promise<Result> {
     let described: Described | null = null;
     let isFirst = true;
-    const { last, isStill } = await readUntilStill(async () => {
+    const { last, end } = await readUntilStill(async () => {
       let isCut = false as boolean; // Changed behind the back of the compiler.
       const { content, page } = await this.read(async (driver) => {
         this.ensureKnows(driver);
@@ -241,6 +243,7 @@ export class ToolRunner {
       isFirst = false;
       return { text: content, page, isCut };
     }, (ms) => this.run.sleep(ms));
+    const isStill = end === "still";
     if (isStill && !last.isCut) {
       const { target, cells } = (described as Described | null) ?? { target: null, cells: [] };
       this.deps.trace.add({ do: "read", target, as, settled: true }, last.page, cells);
@@ -460,7 +463,8 @@ export class ToolRunner {
         answer = await network.send(look.token ?? "", options);
       });
     } catch (error) {
-      if (!(error instanceof Refusal)) {
+      const { pageUrl, accounts } = look.facts;
+      if (error instanceof UncertainError || (!(error instanceof Refusal) && mayChange(call.request, pageUrl, accounts))) {
         this.deps.trace.uncertain();
       }
       this.run.throwIfOver();
@@ -475,15 +479,22 @@ export class ToolRunner {
     const json = jsonOf(answer.text);
     const found = valuesAt(json, call.extract);
     this.answers.forget(call.extract.map(({ as }) => as));
+    const step = stepOf(call, answer, json);
     // Before the answer is shown: the secrets learned may be forgotten after that.
-    await this.recordRequest(look, answer, stepOf(call, answer, json));
-    const shown = await this.gate.checkedRead(
-      (current) => (driver ?? current).network.shown(answer, found.map(({ text }) => text)),
-      () => [facts.pageUrl ?? "", answer.url],
-    );
+    const isSecret = !this.deps.trace.isBlocked && (await (driver ?? this.gate.driver()).network.holdsSecret(requestTexts(step)).catch(() => true));
+    let shown: ShownAnswer | null = null;
+    try {
+      shown = await this.gate.checkedRead(
+        (current) => (driver ?? current).network.shown(answer, found.map(({ text }) => text)),
+        () => [facts.pageUrl ?? "", answer.url],
+      );
+    } finally {
+      this.recordRequest(look, answer, step, { isSecret, isReadable: shown !== null && isReadable(step, answer, json, shown) });
+    }
+    const { values } = shown;
     const parts = found.map(({ as, value, text }, index) => ({
       as,
-      text: value === undefined ? null : (shown.values[index] ?? null),
+      text: value === undefined ? null : (values[index]?.text ?? HIDDEN),
       isKept: canKeep(value, answer) && this.answers.keep(as, text, answer.url),
     }));
     const isWhole = (answer.end === "closed" || answer.end === "marker") && !answer.isCut;
@@ -492,20 +503,18 @@ export class ToolRunner {
   }
 
   /** Tells the trace of a request that worked. Of one that did not, only when it may have done something. */
-  private async recordRequest({ driver, facts }: Look, { status, end, isCut }: Answer, step: RequestStep): Promise<void> {
+  private recordRequest({ driver, facts }: Look, { status }: Answer, step: RequestStep, { isSecret, isReadable }: { readonly isSecret: boolean; readonly isReadable: boolean }): void {
     const { trace } = this.deps;
-    const source = driver ?? this.gate.driver();
-    // What a replay would fail on is not a step.
-    if (status < 200 || status > 299 || end === "timeout" || isCut) {
+    if (!isReadable) {
       trace.forgetAnswers(step.extract.map(({ as }) => as));
       const isRefused = status >= 400 && status < 500 && status !== 408;
       if (!isRefused && mayChange(step.request, facts.pageUrl, facts.accounts)) {
         trace.uncertain();
       }
-    } else if (!trace.isBlocked && (await source.network.holdsSecret(requestTexts(step)).catch(() => true))) {
+    } else if (isSecret) {
       trace.heldSecret();
     } else {
-      trace.add(step, pageOf(source));
+      trace.add(step, pageOf(driver ?? this.gate.driver()));
     }
   }
 
@@ -556,17 +565,22 @@ function detailOf(detail: SeenDetail): string {
 }
 
 /** The request as a step: what it reads is what was found. */
-function stepOf({ request, extract, endMarker, timeoutMs }: RequestCall, { contentType }: Answer, json: Json | undefined): RequestStep {
+function stepOf({ request, extract, endMarker, timeoutMs }: RequestCall, { contentType, text }: Answer, json: Json | undefined): RequestStep {
   const found = valuesAt(json, extract).flatMap(({ path, as, value }) => (value === undefined ? [] : [{ path, as }]));
-  const isJson = json !== undefined && ((typeof json === "object" && json !== null) || /json/iu.test(contentType));
   const wait = Math.max(MIN_ANSWER_MS, Math.round(timeoutMs));
   return {
     do: "request",
     request,
-    answer: found.length > 0 || isJson ? "json" : "text",
+    answer: found.length > 0 ? "json" : answerTypeOf(contentType, text),
     extract: found,
     ...(endMarker === null && wait === DEFAULT_ANSWER_MS ? {} : { stream: { endMarker, timeoutMs: wait } }),
   };
+}
+
+/** Whether a replay could read what the step reads in such an answer. What it would fail on is not a step. */
+function isReadable({ request, extract }: RequestStep, { status, end, isCut }: Answer, json: Json | undefined, shown: ShownAnswer): boolean {
+  const read = extract.length === 0 ? [shown] : shown.values;
+  return status >= 200 && status <= 299 && end !== "timeout" && !isCut && !hasGraphqlErrors(request, json) && read.every((one) => one.text !== null && !one.isCut);
 }
 
 interface Part {

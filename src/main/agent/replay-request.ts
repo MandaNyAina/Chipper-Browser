@@ -5,14 +5,14 @@
 
 import { decide } from "../../shared/agent-policy";
 import { DEFAULT_ANSWER_MS, type RequestStep } from "../../shared/library";
-import { isSignInAddress, type RequestSpec } from "../../shared/request";
+import { answerTypeOf, asksPassword, hasGraphqlErrors, isSignInAddress, type RequestSpec } from "../../shared/request";
 import { mayChange } from "../../shared/request-policy";
 import { SILENCE_MS } from "../../shared/stream";
 import { NetworkError, Refusal, SignInRedirect, UncertainError } from "./errors";
 import { type Gate, type RunControl, StoppedError, TabClosedError } from "./gate";
 import { canKeep, jsonOf, KeptAnswers, valuesAt } from "./kept-answers";
 import { type Action, isSameLook, type Look, visible } from "./look";
-import type { Answer, ShownAnswer } from "./page-network";
+import type { Answer } from "./page-network";
 import { Clock, PartialError, SignInError, UsedError } from "./replay-wait";
 
 interface RequestDeps {
@@ -28,12 +28,14 @@ const POLL_MS = 250;
 /** Before the second try of a read. */
 const RETRY_MS = 1000;
 const LATE = "the answer had not ended in time: only a part of it was read";
-const TOO_LONG = "the answer is too long: its end is missing";
+const TOO_LONG = "what was to be read is too long: its end is missing";
 const SILENT = `the site sent nothing more for ${String(SILENCE_MS / 1000)} seconds, and did not say that it was over`;
 const NOT_JSON = "the answer is not the JSON that was expected";
-const ASKS_PASSWORD = "the site gave a page that asks for a password, not the text that was expected";
+const NOT_A_PAGE = "the site gave a web page, not the data that was expected";
+const NOT_JUST_DATA = "the answer is not the web page that was expected";
+const GRAPHQL_ERRORS = "the site answered with GraphQL errors";
+const UNCHECKED = "the page stores too much to find all its secrets in the answer: nothing of it was kept";
 const UNREADABLE = "the answer cannot be shown";
-const PASSWORD_FIELD = /<input\b[^>]*\btype\s*=\s*["']?password/iu;
 
 /** Whether nothing can go on after this error. */
 function isEnd(error: unknown): boolean {
@@ -71,11 +73,12 @@ export class RequestReplay {
   private async waitForPage(request: RequestSpec): Promise<void> {
     const { gate, run } = this.deps;
     const clock = new Clock();
-    while (clock.left > 0) {
+    while (clock.left > 0 && !this.isHopeless(request)) {
       try {
         const { facts } = await gate.undisturbed(() => clock.count(() => this.look(request)));
-        const isSeen = facts.request?.wasSeen === true && facts.request.unseen.length === 0;
-        if (isSeen || decide(facts).verdict === "deny") {
+        const decision = decide(facts);
+        // Any other question is asked whatever the page sends.
+        if (decision.verdict !== "ask" || (decision.reason !== "unseen-request" && decision.reason !== "unseen-reference")) {
           return;
         }
       } catch (error) {
@@ -113,14 +116,14 @@ export class RequestReplay {
       }
       return answer as unknown as Answer;
     };
-    // Now: what is decided may depend on what is read later.
-    const decision = decide(look.facts);
+    // The user agreed to one try.
+    const isFree = decide(look.facts).verdict === "allow";
     const first = await attempt(look);
     const isDown = first instanceof NetworkError || first.status >= 500;
     if (changes && !(first instanceof NetworkError) && (isDown || first.status === 408 || first.end === "timeout")) {
       throw this.doubted(look);
     }
-    const again = isDown ? await this.lookAgain(look, request, decision) : null;
+    const again = isDown && isFree ? await this.lookAgain(look, request) : null;
     const last = again === null ? first : await attempt(again);
     if (last instanceof NetworkError) {
       throw last;
@@ -133,15 +136,13 @@ export class RequestReplay {
     return new UncertainError("the result is unknown");
   }
 
-  /** The same request once more, if what let it through still holds. `null`: the first result stands. */
-  private async lookAgain(before: Look, request: RequestSpec, allowed: ReturnType<typeof decide>): Promise<Look | null> {
+  /** The same request once more, if it still needs no approval. `null`: the first result stands. */
+  private async lookAgain(before: Look, request: RequestSpec): Promise<Look | null> {
     const { gate, run } = this.deps;
     await run.sleep(RETRY_MS);
     try {
       const now = await gate.undisturbed(() => this.look(request));
-      const decision = decide(now.facts);
-      const isAllowed = decision.verdict === "allow" || (decision.verdict === "ask" && allowed.verdict === "ask" && decision.reason === allowed.reason);
-      return isAllowed && isSameLook(before, now) ? now : null;
+      return decide(now.facts).verdict === "allow" && isSameLook(before, now) ? now : null;
     } catch (error) {
       if (isEnd(error)) {
         throw error;
@@ -159,15 +160,19 @@ export class RequestReplay {
       (current) => (driver ?? current).network.shown(answer, found.map(({ text }) => text)),
       () => [facts.pageUrl ?? "", answer.url],
     );
-    const { status, url, contentType, text, end, isCut } = answer;
+    const { status, url, text, end, isCut } = answer;
     if (status === 401 || (url !== step.request.url && isSignInAddress(url) && !isSignInAddress(step.request.url))) {
       throw new SignInError();
     }
     if (status < 200 || status > 299) {
       throw new Error(`the site answered with status ${String(status)}`);
     }
-    if (step.answer === "text" && /html/iu.test(contentType) && PASSWORD_FIELD.test(text)) {
-      throw new Error(ASKS_PASSWORD);
+    checkType(step, answer);
+    if (hasGraphqlErrors(step.request, jsonOf(text))) {
+      throw new Error(GRAPHQL_ERRORS);
+    }
+    if (!shown.isMaskComplete) {
+      throw new Error(UNCHECKED);
     }
     const isWhole = !isCut && (end === "closed" || end === "marker");
     if (isWhole && step.answer === "json" && json === undefined) {
@@ -177,30 +182,43 @@ export class RequestReplay {
     if (isWhole && absent !== undefined) {
       throw new Error(`the answer has nothing at ${visible(absent.path)}`);
     }
-    this.keep(step, name, shown, found, answer);
-    if (isWhole) {
-      return;
+    // What came is kept, whatever is missing.
+    const read = step.extract.length === 0 ? [{ name, shown }] : found.flatMap(({ as, value }, index) => (value === undefined ? [] : [{ name: as, shown: shown.values[index] }]));
+    for (const one of read) {
+      if (typeof one.shown?.text === "string") {
+        this.deps.read(one.name, one.shown.text);
+      }
     }
-    if (isCut) {
+    if (read.some((one) => typeof one.shown?.text !== "string")) {
+      throw new Error(shown.note === null ? UNREADABLE : `${UNREADABLE}: ${shown.note}`);
+    }
+    if (isCut || read.some((one) => one.shown?.isCut === true)) {
       throw new Error(TOO_LONG);
     }
-    throw end === "timeout" ? new Error(LATE) : new PartialError(SILENT);
+    if (!isWhole) {
+      throw end === "timeout" ? new Error(LATE) : new PartialError(SILENT);
+    }
+    for (const { as, value, text: kept } of found) {
+      if (canKeep(value, answer)) {
+        this.answers.keep(as, kept, url);
+      }
+    }
   }
 
-  private keep(step: RequestStep, name: string, shown: ShownAnswer, found: ReturnType<typeof valuesAt>, answer: Answer): void {
-    if (step.extract.length === 0) {
-      if (shown.text === null) {
-        throw new Error(shown.note ?? UNREADABLE);
-      }
-      this.deps.read(name, shown.text);
-    }
-    found.forEach(({ as, value, text }, index) => {
-      if (value !== undefined) {
-        this.deps.read(as, shown.values[index] ?? "");
-      }
-      if (canKeep(value, answer)) {
-        this.answers.keep(as, text, answer.url);
-      }
-    });
+  /** Whether the request needs an answer that was not kept, or that may not go there: waiting changes nothing. */
+  private isHopeless({ url, holes }: RequestSpec): boolean {
+    const { origin } = new URL(url);
+    return holes.some((hole) => "value" in hole && hole.value.ref === "answer" && this.answers.all.get(hole.value.name)?.origin !== origin);
+  }
+}
+
+/** Signed out, or in trouble, many sites give a page with a status that says all is well. */
+function checkType({ answer }: RequestStep, { contentType, text }: Answer): void {
+  const isPage = answerTypeOf(contentType, text) === "html";
+  if (isPage && asksPassword(text)) {
+    throw new SignInError();
+  }
+  if (isPage !== (answer === "html")) {
+    throw new Error(isPage ? NOT_A_PAGE : NOT_JUST_DATA);
   }
 }

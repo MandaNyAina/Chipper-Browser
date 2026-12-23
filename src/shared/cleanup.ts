@@ -8,6 +8,7 @@
  */
 
 import { decide } from "./agent-policy";
+import type { ActionFacts } from "./agent-types";
 import { isAccountHost } from "./agent-config";
 import {
   type Entry, entryVersion, escapeTemplate, fill, isParamName, LibraryError, type LibraryStep, MAX_NAME_CHARS, MAX_PARAMS, MAX_STEPS, parseEntry,
@@ -205,13 +206,31 @@ export function applyCleanup(steps: readonly LibraryStep[], { drop, params: choi
 }
 
 /**
- * The indexes of the `open` steps that ask the user on every run, as {@link decide} will tell. The
- * sites a click or a redirection leads to are not known here: one of these may then not ask.
+ * The indexes of the `open` and `request` steps that ask the user on every run, as {@link decide} will
+ * tell. The sites a click or a redirection leads to are not known here: one of these may then not ask.
  */
-export function opensThatAsk(steps: readonly LibraryStep[], params: Params, accounts: readonly string[]): number[] {
+export function stepsThatAsk(steps: readonly LibraryStep[], params: Params, accounts: readonly string[]): number[] {
   const values = Object.fromEntries(params.map(({ name, default: value }) => [name, value ?? "x"]));
   const visited: string[] = [];
+  const answered: string[] = [];
+  let page: string | null = null;
+  const factsOf = (): Omit<ActionFacts, "kind" | "targetUrl"> => ({
+    pageUrl: null, element: null, key: null,
+    visitedOrigins: visited,
+    taintedOrigins: [...visited, ...answered].filter((one) => isAccountHost(new URL(one).hostname, accounts)),
+    accounts, modelFlaggedSensitive: false, total: null, totalUnknown: true, request: null, allowLoopback: true,
+  });
   return steps.flatMap((step, index) => {
+    if (step.do === "request") {
+      const spec = filledOr(step, values).request;
+      const { verdict } = decide({
+        ...factsOf(), kind: "request", pageUrl: page, targetUrl: spec.url,
+        // At best: the page may not send it, or not yet, and then the user is asked too.
+        request: { spec, fingerprint: "", wasSeen: true, unseen: [] },
+      });
+      answered.push(new URL(spec.url).origin);
+      return verdict === "ask" ? [index] : [];
+    }
     if (step.do !== "open") {
       return [];
     }
@@ -224,18 +243,26 @@ export function opensThatAsk(steps: readonly LibraryStep[], params: Params, acco
     }
     const { origin } = new URL(url);
     const { verdict } = decide({
-      kind: "open_url", pageUrl: null, targetUrl: url, element: null, key: null,
+      ...factsOf(), kind: "open_url", targetUrl: url,
       // A fixed address is opened without that question, as the replay does.
       visitedOrigins: isFixed(step.url) ? [...visited, origin] : visited,
-      taintedOrigins: visited.filter((one) => isAccountHost(new URL(one).hostname, accounts)),
-      accounts,
       // As the replay does.
       modelFlaggedSensitive: putsValueInPath(step.url) && !visited.includes(origin),
-      total: null, totalUnknown: true, request: null, allowLoopback: true,
     });
     visited.push(origin);
+    page = url;
     return verdict === "ask" ? [index] : [];
   });
+}
+
+/** As it is in the file when a value does not fit: the names in it are the same. */
+function filledOr(step: RequestStep, values: Readonly<Record<string, string>>): RequestStep {
+  try {
+    const filled = fill(step, values);
+    return filled.do === "request" ? filled : step;
+  } catch {
+    return step;
+  }
 }
 
 // ---------------------------------------------------------------- parsing

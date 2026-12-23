@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   addressParts,
+  answerTypeOf,
+  asksPassword,
+  hasGraphqlErrors,
   extract,
   fieldsOf,
   fillRequest,
@@ -539,5 +542,32 @@ describe("a value made a parameter", () => {
       { text: `${SITE}/a/`, isParam: false }, { text: "id", isParam: true }, { text: "/b?from=blue+shoes&x=", isParam: false }, { text: "x", isParam: true },
     ]);
     expect(addressParts(spec)).toEqual([{ text: spec.url, isParam: false }]);
+  });
+});
+
+describe("what an answer is", () => {
+  it.each([
+    ["application/json", "{}", "json"], ["application/json; charset=utf-8", "7", "json"], ["text/html", '{"a":1}', "json"], ["", "[1]", "json"],
+    ["text/html; charset=utf-8", "<p>Hi</p>", "html"], ["application/xhtml+xml", "x", "html"], ["text/plain", " \n<!DOCTYPE html><p>", "html"], ["", "<html lang=fr>", "html"],
+    ["text/html", "7", "html"], ["text/plain", "7", "text"], ["application/x-ndjson", "{}\n{}", "text"], ["text/plain", "a <html>", "text"], ["application/json", "", "text"],
+  ] as const)("%s %s: %s", (contentType, text, type) => {
+    expect(answerTypeOf(contentType, text)).toBe(type);
+  });
+
+  it("asks for a password", () => {
+    expect(asksPassword("<input name=p TYPE='password'>")).toBe(true);
+    expect(asksPassword("<input type=text> password")).toBe(false);
+  });
+
+  it("holds the errors of GraphQL, only when the request is GraphQL", () => {
+    const query = parseRequest({ method: "GET", url: `${SITE}/graphql?query=%7Ba%7D` });
+    const plain = parseRequest({ method: "GET", url: `${SITE}/list` });
+    const errors = { data: null, errors: [{ message: "no" }] };
+    expect(hasGraphqlErrors(query, errors)).toBe(true);
+    expect(hasGraphqlErrors(query, [{ data: {} }, errors])).toBe(true);
+    for (const json of [{ data: { errors: [1] } }, { errors: [] }, { errors: null }, null, undefined]) {
+      expect(hasGraphqlErrors(query, json)).toBe(false);
+    }
+    expect(hasGraphqlErrors(plain, errors)).toBe(false);
   });
 });

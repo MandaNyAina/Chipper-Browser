@@ -180,7 +180,7 @@ describe("an answer to a request of ours", () => {
   const answer = { status: 200, url: `${SITE}/api?s=${encodeURIComponent(SESSION)}`, contentType: "application/json", text: `{"id":7,"s":"${SESSION}"}`, end: "closed", isCut: false } as const;
 
   it("is masked, with the values taken from it", async () => {
-    expect(await network.shown(answer, ["7", SESSION])).toEqual({ url: `${SITE}/api?s=[secret]`, contentType: "application/json", text: '{"id":7,"s":"[secret]"}', values: ["7", "[secret]"], note: null });
+    expect(await network.shown(answer, ["7", SESSION])).toEqual({ url: `${SITE}/api?s=[secret]`, contentType: "application/json", text: '{"id":7,"s":"[secret]"}', isCut: false, values: [{ text: "7", isCut: false }, { text: "[secret]", isCut: false }], note: null, isMaskComplete: true });
   });
 
   it("hides what the answer itself made a secret", async () => {
@@ -198,9 +198,16 @@ describe("an answer to a request of ours", () => {
 
   it("is not shown with what was typed, a card or bytes", async () => {
     typed = ["hunter22"];
-    expect(await network.shown({ ...answer, text: "a hunter22" }, ["hunter22"])).toMatchObject({ text: null, values: ["[secret]"] });
+    expect(await network.shown({ ...answer, text: "a hunter22" }, ["hunter22", "ok"])).toMatchObject({ text: null, values: [{ text: null }, { text: "ok" }] });
     expect(await network.shown({ ...answer, text: "4111 1111 1111 1111" }, [])).toMatchObject({ text: null });
     expect(await network.shown({ ...answer, text: "a\0b" }, [])).toMatchObject({ text: null });
+  });
+
+  it("says which of the text and the values is cut, and when secrets may be missed", async () => {
+    const long = "y ".repeat(MAX_PAGE_TEXT_CHARS);
+    expect(await network.shown({ ...answer, text: long }, ["7", long])).toMatchObject({ isCut: true, values: [{ isCut: false }, { isCut: true }], isMaskComplete: true });
+    stores = [{ ...EMPTY, isComplete: false }];
+    expect(await network.shown(answer, [])).toMatchObject({ isCut: false, isMaskComplete: false });
   });
 
   it.each([{ end: "timeout" }, { end: "marker" }, { end: "silent" }, { isCut: true }] as const)("hides the start of a secret at the end of a part: %o", async (more) => {
@@ -217,7 +224,7 @@ describe("an answer to a request of ours", () => {
     learn("fr", { ref: "meta", name: "lang" });
     learn("42", { ref: "answer", name: "id" });
     expect((await network.shown({ ...answer, text: "sent-value-9 42" }, [])).text).toBe("[secret: meta nonce] 42");
-    expect(await network.shown({ ...answer, text: "fr k7ab xk7abz" }, ["k7ab"])).toMatchObject({ text: "fr [secret: meta short] xk7abz", values: ["[secret: meta short]"], note: null });
+    expect(await network.shown({ ...answer, text: "fr k7ab xk7abz" }, ["k7ab"])).toMatchObject({ text: "fr [secret: meta short] xk7abz", values: [{ text: "[secret: meta short]" }], note: null });
     add("1", `${SITE}/api?k=k7ab`, "k7ab", { headers: { "x-k": "k7ab" } });
     expect(JSON.stringify(await network.detail("r1"))).not.toContain("k7ab");
   });
