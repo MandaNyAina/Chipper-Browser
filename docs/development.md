@@ -97,6 +97,20 @@ such), or at its time. A page too busy to answer for a second starts that silenc
 is cut, and is a part too. Stop, closing the
 tab or the window, and quitting abort it. A chat that shows no request is followed with `read` and `settled`.
 
+**What may change something** (POST, PUT, PATCH, DELETE, or an address that names a change) is asked about and leaves
+once. A GET or HEAD is never taken for a purchase; a write is one when its address, its GraphQL operation or a name in
+its body says so. Nothing tries one again:
+
+- Chromium does, by itself: when a connection that was used before is lost with no answer, it sends the request again,
+  a POST included, and DevTools shows one pause (probe 24: a page's POST reaches the site 2 or 3 times). So right
+  before such a request goes on, `connections.ts` makes the browser open new connections, on which it does not. If
+  that fails, nothing is sent. What is left: another request to the same site, in the milliseconds between, may open a
+  connection and leave it idle. HTTP/3 was not tried.
+- "Nothing was sent" is only said when it was never let go and the interception held all along. 408, 5xx, no answer,
+  an answer that is cut or silent, a failure after a redirect: it may have been done. Any other 4xx is the refusal of
+  the site. After each of these, no remembered approval covers the same request.
+- The approval is for one request in one document: a page loaded again or left while the card is shown sends nothing.
+
 ### Saved requests
 
 A library entry is version 2 only when it has a request or a read that waits for its text; anything
@@ -104,7 +118,7 @@ else is still written as version 1. A saved request holds references to the secr
 (`{"ref":"meta","name":"csrf-token"}`), never their values: every name and value is checked when the
 step is recorded, and one doubt keeps the whole task from being saved. A replay
 (`src/main/agent/replay-request.ts`) gives the page 15 s to be seen sending the request and its
-secrets, then goes through the gate. Only a read that needed no
+secrets, then goes through the gate; a write asks at once. Only a read that needed no
 approval and names no change is tried a second time. The step says whether the site gave JSON, a page
 or a text: another kind fails, and so does an answer that is cut, hidden, or whose secrets cannot all
 be known. A read that waits compares the text with what it was before the last action, and does not

@@ -236,7 +236,7 @@ describe("CdpDriver", () => {
         crashes++;
         return crashed;
       },
-    }, { cookies: () => Promise.resolve([]), isAllowed: () => true, blocks: () => null });
+    }, { cookies: () => Promise.resolve([]), isAllowed: () => true, blocks: () => null, renewConnections: () => Promise.resolve() });
   });
 
   function request(id: string, postData: string): void {

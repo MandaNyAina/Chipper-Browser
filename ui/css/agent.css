@@ -306,6 +306,24 @@ h2 {
   unicode-bidi: isolate;
 }
 
+/* All that a request sends. It scrolls with the card, up to the buttons: never by itself, nor cut. */
+.request {
+  margin: 0 0 var(--s-2);
+}
+
+.request dt {
+  color: var(--p-muted);
+  font-size: 12px;
+}
+
+.request dd {
+  margin: 0 0 var(--s-1);
+}
+
+.request .ref {
+  font-weight: var(--w-semibold);
+}
+
 .card .warning {
   padding: var(--s-2);
   border-radius: var(--r-sm);

@@ -918,38 +918,46 @@ async function run() {
     };
   });
 
+  const { ToolRunner } = require("../../dist/main/agent/tool-runner.js");
+  const { entryOf } = require("../../dist/main/agent/saving.js");
+  const { replay } = require("../../dist/main/agent/replay.js");
+  const { LibraryStore } = require("../../dist/main/stores/library-store.js");
+  const { TraceRecorder } = require("../../dist/shared/trace.js");
+  const asked = [];
+  /** Runs while the user looks at the card. */
+  let onCard = () => undefined;
+  /** The run as the tools see it, with a user who agrees to all. */
+  const newRun = () => ({
+    conversation: { visitedOrigins: [], taintedOrigins: [] },
+    signal: new AbortController().signal,
+    takeovers: [],
+    isPaused: () => false,
+    resumed: () => Promise.resolve(),
+    throwIfOver: () => undefined,
+    sleep,
+    approve: async (_call, _look, reason) => {
+      asked.push(reason);
+      await onCard();
+      return true;
+    },
+    question: () => Promise.reject(new Error("no question")),
+  });
+  const tabOf = ({ driver }) => ({ webContentsId: 1, driver, owns: () => false, closed: () => false, hold: () => undefined, release: () => undefined });
+  const approvals = { list: () => [] };
+  /** The tools of the agent on a tab, with a user who agrees to all. */
+  const toolsOn = (control, trace) => {
+    const tab = tabOf(control);
+    const settings = { view: () => ({ accounts: [], lockedReason: null }) };
+    return new ToolRunner({ settings, approvals, files: {}, allowLoopback: true, trace, library: {}, tab: () => tab, openTab: () => tab }, newRun());
+  };
+
   await probe(23, "a saved read is replayed with another date, without a model", async () => {
-    const { ToolRunner } = require("../../dist/main/agent/tool-runner.js");
-    const { entryOf } = require("../../dist/main/agent/saving.js");
-    const { replay } = require("../../dist/main/agent/replay.js");
-    const { LibraryStore } = require("../../dist/main/stores/library-store.js");
-    const { TraceRecorder } = require("../../dist/shared/trace.js");
-    const asked = [];
-    /** The run as the tools see it, with a user who agrees to all. */
-    const newRun = () => ({
-      conversation: { visitedOrigins: [], taintedOrigins: [] },
-      signal: new AbortController().signal,
-      takeovers: [],
-      isPaused: () => false,
-      resumed: () => Promise.resolve(),
-      throwIfOver: () => undefined,
-      sleep,
-      approve: (_call, _look, reason) => {
-        asked.push(reason);
-        return Promise.resolve(true);
-      },
-      question: () => Promise.reject(new Error("no question")),
-    });
-    const tabOf = ({ driver }) => ({ webContentsId: 1, driver, owns: () => false, closed: () => false, hold: () => undefined, release: () => undefined });
-    const approvals = { list: () => [] };
     const request = { method: "GET", url: `${home}/api/orders?from=2026-01-01`, extract: [{ path: "orders", as: "orders" }] };
     /** Does the task as the model would, and gives what was recorded. */
     const record = (headers) =>
       withAgentTab("/app.html", async ({ control }) => {
         const trace = new TraceRecorder();
-        const tab = tabOf(control);
-        const settings = { view: () => ({ accounts: [], lockedReason: null }) };
-        const tools = new ToolRunner({ settings, approvals, files: {}, allowLoopback: true, trace, library: {}, tab: () => tab, openTab: () => tab }, newRun());
+        const tools = toolsOn(control, trace);
         await tools.execute("open_url", { url: `${home}/app.html` });
         const { ok, content } = await tools.execute("request", { ...request, ...headers });
         return { trace: trace.trace(), ok, content };
@@ -980,6 +988,98 @@ async function run() {
         "one request, with the other date": sent.length === 1,
       },
       seen: { status: result.status, reason: result.reason, step: result.step, reads: Object.keys(result.reads), blocked: trace.blocked, asked },
+    };
+  });
+
+  /** What the site got of `path`, but for reads. */
+  const writesTo = (path, start) => log.slice(start).filter(({ method, url }) => method !== "GET" && url === path);
+  const ORDER = { method: "POST", ...HOLE, body: { type: "json", value: { item: 7 } } };
+
+  await probe(24, "a write leaves once, also when the site cuts the connection", () =>
+    withAgentTab("/app.html", async ({ control, network, js }) => {
+      await js("loaded");
+      /** Leaves connections that can be used again. */
+      const warm = () => js(`Promise.all([1, 2, 3].map(() => fetch("/api/echo?warm").then((answer) => answer.text()))).then(() => 0)`);
+      const seen = {};
+      const expect = {};
+      await warm();
+      let start = log.length;
+      await js(`fetch("/api/orders/cut", { method: "POST", body: "{}" }).catch(() => 0).then(() => 0)`);
+      seen.byPage = writesTo("/api/orders/cut", start).length;
+      expect["the browser sends a page's write again by itself"] = seen.byPage > 1;
+      for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+        await warm();
+        // Of the page, on its way meanwhile: it must not be cut with the old connections.
+        const own = js(`fetch("/api/stream").then((answer) => answer.text())`);
+        await sleep(100);
+        start = log.length;
+        const cut = await sender(network)("/api/orders/cut", { method, ...HOLE });
+        const count = writesTo("/api/orders/cut", start).length;
+        seen[method] = { count, error: cut.error };
+        expect[`${method} once, and uncertain`] = count === 1 && cut.error?.includes("the result is unknown") === true;
+        expect[`${method} leaves the page's requests alone`] = (await own).includes("three");
+      }
+      const trace = new TraceRecorder();
+      const tools = toolsOn(control, trace);
+      await tools.execute("open_url", { url: `${home}/app.html` });
+      await js("loaded");
+      start = log.length;
+      const made = await tools.execute("request", { ...ORDER, url: `${home}/api/orders` });
+      const orders = writesTo("/api/orders", start);
+      expect["an order is made, with the token by reference"] = made.ok && made.content.includes("Status 201") && orders.length === 1 && orders[0].headers["x-csrf-token"] === TOKEN && orders[0].body === '{"item":7}';
+      expect["it was asked about, as a purchase"] = asked.at(-1) === "purchase";
+      expect["and is recorded, without the token"] = trace.trace().blocked === null && trace.trace().steps.length === 2 && holds([trace.trace(), made], [TOKEN, SESSION]).length === 0;
+      return { expect, seen: { ...seen, made: made.content } };
+    }));
+
+  await probe(25, "how a write ends is told as it is", () =>
+    withAgentTab("/app.html", async ({ control, js }) => {
+      await js("loaded");
+      const send = async (path) => {
+        const trace = new TraceRecorder();
+        const start = log.length;
+        const { ok, content, step } = await toolsOn(control, trace).execute("request", { ...ORDER, url: home + path });
+        await sleep(150);
+        return { ok, content, summary: step.summary, blocked: trace.trace().blocked, count: writesTo(path, start).length, reached: log.length - start };
+      };
+      const failed = await send("/api/orders/fail");
+      const invalid = await send("/api/orders/invalid");
+      const again = await send("/redirect/307");
+      const form = await send("/api/orders/form");
+      // The same address, in another document.
+      onCard = () => control.driver.open(`${home}/app.html`);
+      const reloaded = await send("/api/orders");
+      onCard = () => undefined;
+      return {
+        expect: {
+          "503 is uncertain": !failed.ok && failed.content.includes("unknown") && failed.blocked !== null && failed.count === 1,
+          "422 is told with its text": !invalid.ok && invalid.content.includes("no stock") && invalid.blocked === null && invalid.count === 1,
+          "307 is not followed": !again.ok && again.content.includes("unknown") && again.count === 1 && again.reached === 1,
+          "303 is, to read": form.ok && form.count === 1 && form.reached === 2,
+          "a page loaded again during the card sends nothing": !reloaded.ok && reloaded.content.includes("the page changed: nothing was sent") && reloaded.count === 0,
+        },
+        seen: { failed, invalid, again, form, reloaded },
+      };
+    }));
+
+  await probe(26, "a saved write is replayed once", async () => {
+    const steps = [{ do: "open", url: `${home}/app.html` }, { do: "request", request: parseRequest({ ...ORDER, url: `${home}/api/orders` }), answer: "json", extract: [{ path: "id", as: "id" }] }];
+    const play = (path) =>
+      withAgentTab("/login.html", async ({ control }) => {
+        const tab = tabOf(control);
+        const entry = { version: 2, name: "Order", kind: "action", description: "", params: [], needsUser: false, steps: steps.map((step) => (step.do === "request" ? { ...step, request: { ...step.request, url: home + path } } : step)) };
+        const start = log.length;
+        const result = await replay(entry, {}, { run: newRun(), approvals, allowLoopback: true, accounts: () => [], tab: () => tab, openTab: () => tab });
+        return { result, count: writesTo(path, start).length };
+      });
+    const done = await play("/api/orders");
+    const cut = await play("/api/orders/cut");
+    return {
+      expect: {
+        "it passes, with one order": done.result.status === "passed" && done.result.reads.id !== undefined && done.count === 1,
+        "cut, it may have been done, and is not sent again": cut.result.status === "failed" && cut.result.reason.includes("may have been done") && cut.count === 1,
+      },
+      seen: { done, cut },
     };
   });
 

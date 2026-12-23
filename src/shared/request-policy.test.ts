@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { decide, ruleFor } from "./agent-policy";
 import type { ActionFacts, RequestFacts } from "./agent-types";
 import { fingerprint, parseRequest } from "./request";
-import { hopRefusal, referenceUse } from "./request-policy";
+import { endOfChange, hopRefusal, mayChange, referenceUse } from "./request-policy";
 
 const PAGE = "https://shop.example.com/app";
 const API = "https://shop.example.com/api";
@@ -43,11 +43,34 @@ describe("a request", () => {
     ["within a site that is not the account read asks", facts({}, {}, { taintedOrigins: ["https://mail.example.org"] }), ask("leaves-account")],
     ["leaving an account is told before all else", facts({ url: "https://api.example.com/checkout" }, { wasSeen: false, unseen: UNSEEN }, TAINTED), ask("leaves-account")],
     ["an address naming a write asks", facts({ url: `${API}/items/delete?id=1` }), ask("write")],
-    ["an address naming a purchase asks", facts({ url: `${API}/checkout` }), ask("purchase")],
+    ["a read is never a purchase, whatever its address names", facts({ url: `${API}/checkout?buy=1` }), ALLOW],
+    ["nor is HEAD", facts({ method: "HEAD", url: `${API}/orders/7` }), ALLOW],
+    ["one never seen asks as any other", facts({ url: `${API}/orders` }, { wasSeen: false }), ask("unseen-request")],
+    ["a read whose address names a purchase and a change is a change", facts({ url: `${API}/orders/7/delete` }), ask("write")],
+    ["so is one that signs out", facts({ url: `${API}/logout` }), ask("write")],
     ["orders are a list on the user's own account", facts({ url: `${API}/orders` }, {}, { accounts: ["shop.example.com"] }), ALLOW],
     ["a GraphQL mutation in an address asks", facts({ url: `${API}/graphql?query=${encodeURIComponent("mutation { rename(id: 1) { id } }")}` }), ask("write")],
     ...["POST", "PUT", "PATCH", "DELETE"].map((method) => [`${method} always asks`, facts({ method }), ask("write")] as const),
     ["a write to a checkout is a purchase", facts({ method: "POST", url: `${API}/checkout` }), ask("purchase")],
+    ["also on the user's own account, where orders are a list to read", facts({ method: "POST", url: `${API}/orders` }, {}, { accounts: ["shop.example.com"] }), ask("purchase")],
+    ["also by its host", facts({ method: "POST", url: "https://pay.example.com/v1/x" }), ask("purchase")],
+    ...([
+      ["a key", { type: "json", value: { note: "a", checkout: {} } }],
+      ["a key further down", { type: "json", value: { a: [{ b: { payment_method: null } }] } }],
+      ["a key of a JSON kept in a text", { type: "form", fields: [["variables", '{"input":{"checkoutId":1}}']] }],
+      ["a field of a form", { type: "form", fields: [["buyNow", "1"]] }],
+      ["a key of a text", { type: "text", contentType: "text/plain", text: '{"payment":1}' }],
+      ["a text of another kind", { type: "text", contentType: "application/xml", text: "<checkout/>" }],
+      ["the name of its GraphQL operation", { type: "json", value: { query: "mutation CheckoutCreate { a }" } }],
+      ["a field of its mutation", { type: "json", value: { query: "mutation { orderCreate(id: 1) { id } }" } }],
+      ["a mutation in a batch", { type: "json", value: [{ query: "{ a }" }, { query: "mutation { checkoutCreate { id } }" }] }],
+      ["the name of a stored operation", { type: "json", value: { operationName: "PurchaseItem", extensions: { persistedQuery: { sha256Hash: "0" } } } }],
+    ] as const).map(([name, body]) => [`a write is a purchase by ${name}`, facts({ method: "POST", body }), ask("purchase")] as const),
+    ...([
+      ["how it is sorted", { type: "json", value: { order: "asc" } }],
+      ["a value", { type: "json", value: { note: "checkout" } }],
+      ["what a GraphQL query reads", { type: "json", value: { query: "query Notes { orders { id } }" } }],
+    ] as const).map(([name, body]) => [`a write is no purchase by ${name}`, facts({ method: "POST", body }), ask("write")] as const),
   ] as const)("%s", (_name, given, expected) => {
     expect(decide(given)).toEqual(expected);
   });
@@ -89,14 +112,42 @@ describe("a redirect", () => {
     ["to this computer", "http://127.0.0.1/", "GET", "to an address that is not allowed"],
     ["to no address", "", "GET", "to an address that is not allowed"],
     ["that would repeat a write", `${API}/list`, "POST", "and would send the change again"],
-    ["to a purchase", `${API}/checkout`, "GET", "to an address that names a purchase or a change"],
-    ["to a write", `${API}/items/delete`, "GET", "to an address that names a purchase or a change"],
-    ["to a mutation", `${API}/graphql?query=${encodeURIComponent("mutation{rename{id}}")}`, "GET", "to an address that names a purchase or a change"],
+    ["to the order that was made goes on, as any read", `${API}/orders/7`, "GET", null],
+    ["to a write", `${API}/items/delete`, "GET", "to an address that names a change"],
+    ["to a mutation", `${API}/graphql?query=${encodeURIComponent("mutation{rename{id}}")}`, "GET", "to an address that names a change"],
   ])("%s", (_name, url, method, expected) => {
     expect(refusal(url, method)).toBe(expected);
   });
 
   it("to the orders of the user's account goes on", () => {
     expect(refusal(`${API}/orders`, "GET", ["shop.example.com"])).toBeNull();
+  });
+});
+
+describe("how a change ended", () => {
+  const whole = { status: 201, end: "closed", isCut: false } as const;
+
+  it.each([
+    ["2xx, whole", {}, false, "done"],
+    ["2xx, at its marker", { end: "marker" }, false, "done"],
+    ["2xx that went silent", { end: "silent" }, false, "uncertain"],
+    ["2xx not ended in time", { end: "timeout" }, false, "uncertain"],
+    ["2xx that was cut", { isCut: true }, false, "uncertain"],
+    ["2xx with errors of GraphQL", {}, true, "uncertain"],
+    ["422", { status: 422 }, false, "refused"],
+    ["401, cut", { status: 401, isCut: true }, false, "refused"],
+    ["408", { status: 408 }, false, "uncertain"],
+    ["500", { status: 500 }, false, "uncertain"],
+    ["503", { status: 503 }, false, "uncertain"],
+    ["304", { status: 304 }, false, "uncertain"],
+  ] as const)("%s", (_name, more, hasErrors, expected) => {
+    expect(endOfChange({ ...whole, ...more }, hasErrors)).toBe(expected);
+  });
+
+  it("a read changes something only when its address says so", () => {
+    const changes = (request: object): boolean => mayChange(facts(request).request?.spec ?? parseRequest(request), PAGE, []);
+    expect(changes({ url: `${API}/orders` })).toBe(false);
+    expect(changes({ url: `${API}/orders/7/cancel` })).toBe(true);
+    expect(changes({ method: "DELETE" })).toBe(true);
   });
 });

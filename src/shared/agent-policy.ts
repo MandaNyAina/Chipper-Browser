@@ -259,14 +259,25 @@ function namedAction(facts: ActionFacts, { page, links }: Destination): "purchas
   return facts.modelFlaggedSensitive || [label, ...addresses].some((text) => names(WRITE, text, onAccount)) ? "write" : null;
 }
 
-/** Purchase or write, when an address that a request goes to names one. `page` is the one that sends it. */
-export function namedAddress(url: URL, page: URL | null, accounts: readonly string[]): "purchase" | "write" | null {
-  if (isDefaultSearch(url)) {
+/**
+ * Purchase or write, when an address that a request goes to names one. `page` is the one that sends it.
+ * Reading buys nothing, whatever the address is called: the user's choice.
+ */
+export function namedAddress(url: URL, page: URL | null, accounts: readonly string[], isRead: boolean): "purchase" | "write" | null {
+  if (isRead && isDefaultSearch(url)) {
     return null;
   }
-  const onAccount = page !== null && isAccountHost(page.hostname, accounts);
   const text = addressText(url);
-  return names(PURCHASE, text, onAccount) ? "purchase" : names(WRITE, text, onAccount) ? "write" : null;
+  // `/orders` is a list to browse on the user's own account. A change sent there makes an order.
+  if (!isRead && (PAYMENT_HOST.test(url.hostname) || names(PURCHASE, text, false))) {
+    return "purchase";
+  }
+  return names(WRITE, text, page !== null && isAccountHost(page.hostname, accounts)) ? "write" : null;
+}
+
+/** Whether a part of the body of a change is called like a purchase. `value`: its text, if it is one. */
+export function namesPurchase(name: string, value: string | null): boolean {
+  return !isSortParameter([name, value ?? ""]) && names(PURCHASE, name, false);
 }
 
 /** Whether a label may not read as it is written: mixed alphabets, or characters nobody sees. */

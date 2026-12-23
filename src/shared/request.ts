@@ -697,6 +697,11 @@ export interface ResolvedRequest {
   readonly body: string | null;
 }
 
+/** The type a body is sent with when no header tells it. */
+export function bodyType(body: NonNullable<RequestBody>): string {
+  return body.type === "json" ? "application/json" : body.type === "form" ? FORM : body.contentType;
+}
+
 /** `values`: what each hole takes, by its place. They come from the page, and are checked like the rest. */
 export function resolveRequest(spec: RequestSpec, values: ReadonlyMap<string, string>): ResolvedRequest {
   let result: RequestSpec = { ...spec, holes: [] };
@@ -716,7 +721,7 @@ export function resolveRequest(spec: RequestSpec, values: ReadonlyMap<string, st
   }
   if (body !== null) {
     // Told, or `fetch` would call it plain text.
-    headers["content-type"] ??= body.type === "json" ? "application/json" : body.type === "form" ? FORM : body.contentType;
+    headers["content-type"] ??= bodyType(body);
   }
   return { method: spec.method, url: spec.url, headers, body: sent };
 }
@@ -1088,6 +1093,76 @@ export function operationOf(spec: RequestSpec): Operation | "batch" | "opaque" |
     return "opaque";
   }
   return chosenOperation(query, name);
+}
+
+/** What a GraphQL document names: all of it for a mutation, whose fields say what is done, or the operations that only read. */
+function documentNames(source: string): string[] {
+  if (!source.includes("{")) {
+    return [];
+  }
+  const tokens = tokensOf(source);
+  const operations = tokens === null ? null : new DocumentReader(tokens).operations();
+  if (tokens === null || operations === null) {
+    return [source];
+  }
+  if (operations.some(({ type }) => type === "mutation")) {
+    return tokens.filter(({ kind }) => kind === "name").map(({ text: name }) => name);
+  }
+  return operations.flatMap(({ name }) => (name === null ? [] : [name]));
+}
+
+/**
+ * The names in the body of a request, at any depth, each with its value when that is a text: keys and fields,
+ * those of a JSON kept in a text included, and what a GraphQL document names. A text that has none is given whole.
+ */
+export function bodyNames({ body }: RequestSpec): readonly (readonly [name: string, value: string | null])[] {
+  const found: [string, string | null][] = [];
+  const todo: (readonly [name: string, value: Json])[] = [];
+  const inside = (json: Json): void => {
+    if (typeof json === "object" && json !== null) {
+      // The index of an item is no name.
+      todo.push(...(Array.isArray(json) ? (json as readonly Json[]).map((item) => ["", item] as const) : Object.entries(json as JsonObject)));
+    }
+  };
+  const inText = (source: string): void => {
+    const type = body?.type === "text" ? essence(body.contentType) : "";
+    const json = parsedJson(source);
+    if (type === "application/graphql") {
+      todo.push(["query", source]);
+    } else if (type === FORM) {
+      todo.push(...new URLSearchParams(source));
+    } else if (typeof json === "object" && json !== null) {
+      inside(json);
+    } else {
+      found.push([source, null]);
+    }
+  };
+  if (body?.type === "json") {
+    inside(body.value);
+  } else if (body?.type === "form") {
+    todo.push(...body.fields);
+  } else if (body !== null) {
+    inText(body.text);
+  }
+  // Not recursive: a text may hold a very deep JSON.
+  for (let next = todo.pop(); next !== undefined; next = todo.pop()) {
+    const [name, value] = next;
+    if (typeof value !== "string") {
+      found.push([name, null]);
+      inside(value);
+      continue;
+    }
+    found.push([name, value]);
+    const key = name.toLowerCase();
+    if (key === "query") {
+      found.push(...documentNames(value).map((one): [string, null] => [one, null]));
+    } else if (key === "operationname") {
+      found.push([value, null]);
+    } else {
+      inside(parsedJson(value) ?? null);
+    }
+  }
+  return found;
 }
 
 // --- Answers ---

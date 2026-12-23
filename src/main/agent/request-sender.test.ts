@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRequest, type RequestRef, type ResolvedRequest } from "../../shared/request";
-import { NetworkError, SignInRedirect, UncertainError } from "./errors";
+import { NetworkError, Refusal, SignInRedirect, UncertainError } from "./errors";
 import type { Frame } from "./frames";
 import type { RequestState } from "./page-library";
 import { type Answer, type Answers, RequestSender, type SenderDeps, type SendOptions } from "./request-sender";
@@ -41,6 +41,8 @@ class FakeBrowser implements SenderDeps {
   seen = new Set<string>();
   sentHeaders = new Map<string, string>();
   cookieOrigins = new Set<string>();
+  /** What the site answers with. */
+  status = 200;
   request: (ResolvedRequest & { credentials: string }) | null = null;
   state: RequestState | null = null;
   text = '{"list":[1]}';
@@ -125,6 +127,13 @@ class FakeBrowser implements SenderDeps {
   pageUrl(): string {
     return this.url;
   }
+  async renewConnections(): Promise<void> {
+    this.log.push("renew");
+    await this.before("renew");
+  }
+
+  /** The method a redirect is followed with. */
+  hopMethod: string | null = null;
 
   /** The browser is about to fetch an address for our request. */
   go(url: string, method: string, after: string | null): void {
@@ -140,9 +149,9 @@ class FakeBrowser implements SenderDeps {
       this.pause(pause, () => {
         const next = this.hops.shift();
         if (next !== undefined) {
-          this.go(next, method, requestId);
+          this.go(next, this.hopMethod ?? method, requestId);
         } else if (this.answers) {
-          this.answer(url);
+          this.answer(url, { status: this.status });
         }
       });
     }
@@ -512,7 +521,7 @@ describe("a redirect", () => {
 
   it.each([
     ["the hop to another origin is refused before it leaves", "https://api.example.com/list", "to another site"],
-    ["a hop to an address naming a purchase is refused", `${SITE}/checkout`, "purchase"],
+    ["a hop to an address naming a change is refused", `${SITE}/items/7/delete`, "names a change"],
     ["a hop to this computer is refused", "http://127.0.0.1/", "not allowed"],
   ])("%s", async (_name, hop, words) => {
     browser.hops = [hop];
@@ -755,6 +764,124 @@ describe("a write", () => {
     const error = await failureOf(send(POST));
     expect(error).not.toBeInstanceOf(UncertainError);
     expect(error.message).toContain("nothing was sent");
+  });
+});
+
+describe("how a write ends", () => {
+  const writes = ["POST", "PUT", "PATCH", "DELETE"].map((method) => ({ method, ...(method === "DELETE" ? {} : { body: POST.body }) }));
+
+  it.each(writes)("$method is sent once, with its answer", async (request) => {
+    browser.status = 201;
+    expect(await send(request)).toMatchObject({ status: 201, end: "closed" });
+    expect(browser.left).toEqual([`${request.method} ${API}`]);
+  });
+
+  it("422 is told with its text", async () => {
+    [browser.status, browser.text] = [422, '{"error":"no stock"}'];
+    expect(await send(POST)).toMatchObject({ status: 422, text: '{"error":"no stock"}' });
+  });
+
+  it.each([408, 500, 503])("%d is uncertain", async (status) => {
+    browser.status = status;
+    const error = await failureOf(send(POST));
+    expect(error).toBeInstanceOf(UncertainError);
+    expect(error.message).toContain(String(status));
+    expect(error.message).toContain("do not repeat");
+    expect(browser.left).toEqual([`POST ${API}`]);
+    expect(browser.isIntercepting).toBe(false);
+  });
+
+  it("503 to a read is its answer", async () => {
+    browser.status = 503;
+    expect(await send()).toMatchObject({ status: 503 });
+  });
+
+  it("307 is not followed", async () => {
+    browser.hops = [`${SITE}/api/other`];
+    const error = await failureOf(send(POST));
+    expect(error).toBeInstanceOf(UncertainError);
+    expect(error.message).toContain("send the change again");
+    expect(browser.left).toEqual([`POST ${API}`]);
+  });
+
+  it("a page shown after the change is read, and its failure is not that of the change", async () => {
+    [browser.hops, browser.hopMethod] = [[`${SITE}/orders/7`], "GET"];
+    expect(await send(POST)).toMatchObject({ status: 200, url: `${SITE}/orders/7` });
+    expect(browser.left).toEqual([`POST ${API}`, `GET ${SITE}/orders/7`]);
+    browser.hops = [`${SITE}/orders/7`];
+    browser.status = 404;
+    expect(await failureOf(send(POST))).toBeInstanceOf(UncertainError);
+  });
+
+  it("a change led to a sign-in page is uncertain", async () => {
+    [browser.hops, browser.hopMethod] = [[`${SITE}/login`], "GET"];
+    expect(await failureOf(send(POST))).toBeInstanceOf(UncertainError);
+  });
+
+  it("Stop once it left is uncertain, and before is not", async () => {
+    browser.answers = false;
+    const failed = failureOf(send(POST));
+    await vi.waitFor(() => { expect(browser.left).toHaveLength(1); });
+    stop.abort();
+    expect(await failed).toBeInstanceOf(UncertainError);
+    const { token } = await prepare(POST);
+    const early = await failureOf(sender.send(token, options(), learn));
+    expect(early).toBeInstanceOf(Refusal);
+    expect(early.message).toContain("nothing was sent");
+    expect(browser.left).toHaveLength(1);
+  });
+
+  it("a read whose address names a change is as sure as a write", async () => {
+    browser.answers = false;
+    const failed = failureOf(send({ url: `${SITE}/items/7/delete` }));
+    await vi.waitFor(() => { expect(browser.left).toHaveLength(1); });
+    stop.abort();
+    expect(await failed).toBeInstanceOf(UncertainError);
+  });
+
+  it("leaves on a new connection: the browser sends again what is lost on a used one", async () => {
+    await send(POST);
+    expect(browser.log).toEqual(["Fetch.enable", "begin", "renew", "Fetch.continueRequest", "Fetch.disable"]);
+    browser.log.length = 0;
+    await send({ url: `${SITE}/items/7/delete` });
+    expect(browser.log).toContain("renew");
+    browser.log.length = 0;
+    await send();
+    expect(browser.log).not.toContain("renew");
+  });
+
+  it("is not sent when there is no new connection, nor when stopped meanwhile", async () => {
+    browser.before = (method) => (method === "renew" ? Promise.reject(new Error("no")) : undefined);
+    const error = await failureOf(send(POST));
+    expect(error).toBeInstanceOf(Refusal);
+    expect(error.message).toContain("nothing was sent");
+    browser.before = async (method) => {
+      if (method === "renew") {
+        stop.abort();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    };
+    expect(await failureOf(send(POST))).toBeInstanceOf(Refusal);
+    expect(browser.left).toEqual([]);
+  });
+
+  it("whatever fails before it starts was not sent", async () => {
+    const { token } = await prepare({ ...POST, ...WITH_TOKEN });
+    browser.meta = "a\nb"; // Cannot be in a header.
+    const invalid = await failureOf(sender.send(token, options(), learn));
+    expect(invalid).toBeInstanceOf(Refusal);
+    expect(invalid.message).toContain("nothing was sent");
+    const again = (await prepare(POST)).token;
+    browser.page.isCurrent = () => Promise.reject(new Error("no answer"));
+    expect(await failureOf(sender.send(again, options(), learn))).toBeInstanceOf(Refusal);
+    expect(browser.left).toEqual([]);
+  });
+
+  it("the same approval sends once", async () => {
+    const { token } = await prepare(POST);
+    await sender.send(token, options(), learn);
+    expect((await failureOf(sender.send(token, options(), learn))).message).toContain("nothing was sent");
+    expect(browser.left).toHaveLength(1);
   });
 });
 

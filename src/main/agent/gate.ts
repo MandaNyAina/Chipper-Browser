@@ -13,7 +13,7 @@ import { clipText } from "../../shared/text";
 import { AgentFilesError } from "../stores/agent-files";
 import type { AgentSettingsStore } from "../stores/agent-settings-store";
 import type { ApprovalStore } from "../stores/approval-store";
-import { type BrowserDriver, type Inspected, mayHaveHappened, UncertainError } from "./driver";
+import { type BrowserDriver, type Inspected, mayHaveHappened, Refusal, UncertainError } from "./driver";
 import { type Action, isStillApproved, type Look, originOf } from "./look";
 import type { Prepared } from "./page-network";
 
@@ -128,6 +128,10 @@ export class Gate {
       const approved = now;
       // The page had all the time of the answer to change.
       now = await this.undisturbed(look);
+      if (call.name === "request" && (now.driver !== approved.driver || now.facts.pageUrl !== approved.facts.pageUrl)) {
+        // The same one from another page is not what was approved. A page that came at the same address fails when it is sent.
+        throw new Refusal("the page changed: nothing was sent");
+      }
       if (isStillApproved(approved, now, decision.reason)) {
         return approved;
       }
@@ -304,5 +308,8 @@ export function messageOf(error: unknown): string {
 
 /** What makes two actions the same one to the user. */
 function identityOf({ facts }: Pick<Look, "facts">): string {
-  return JSON.stringify([facts.kind, facts.key, originOf(facts.pageUrl), facts.element?.role, facts.element?.name, facts.request?.fingerprint]);
+  if (facts.request !== null) {
+    return JSON.stringify([facts.kind, facts.request.fingerprint]); // From whatever page it is sent.
+  }
+  return JSON.stringify([facts.kind, facts.key, originOf(facts.pageUrl), facts.element?.role, facts.element?.name]);
 }

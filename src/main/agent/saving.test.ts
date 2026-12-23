@@ -232,6 +232,6 @@ describe("a request", () => {
 
 it("says which request will ask on every run", () => {
   const send = (url: string): LibraryStep => ({ do: "request", answer: "json", extract: [], request: { method: "GET", url, headers: {}, body: null, holes: [] } });
-  const trace: Trace = { steps: [{ do: "open", url: `${SHOP}/` }, send(`${SHOP}/list`), send(`${SHOP}/checkout`)], rowCells: [[], [], []], blocked: null, needsUser: false };
+  const trace: Trace = { steps: [{ do: "open", url: `${SHOP}/` }, send(`${SHOP}/list`), send(`${SHOP}/notes/7/delete`)], rowCells: [[], [], []], blocked: null, needsUser: false };
   expect(draftOf(trace, choose(), []).steps.map(({ asks }) => asks)).toEqual([false, false, true]);
 });

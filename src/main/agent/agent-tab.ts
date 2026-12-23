@@ -2,6 +2,7 @@
 
 import type { WebContents } from "electron";
 import { isAllowedTarget } from "../../shared/agent-policy";
+import { renewConnections } from "./connections";
 import { type BrowserDriver, CdpDriver, Refusal } from "./driver";
 import { OwnInputs } from "./own-inputs";
 import { MAX_BODY_BYTES } from "./request-recorder";
@@ -90,6 +91,7 @@ export function controlTab(contents: WebContents, { isListed, isAd }: Filters, p
       cookies: () => contents.session.cookies.get({}),
       isAllowed: (url) => URL.canParse(url) && isAllowedTarget(new URL(url), allowLoopback),
       blocks: (url, pageUrl) => (isListed(url) ? "blocklist" : isAd(url, pageUrl) ? "ads" : null),
+      renewConnections: () => renewConnections(contents.session),
     },
   );
   const release = (): void => {

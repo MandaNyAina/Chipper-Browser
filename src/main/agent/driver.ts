@@ -121,6 +121,8 @@ export interface Browsing {
   isAllowed(url: string): boolean;
   /** What would block a request that a page sends: the user's list, or the ad engine. */
   blocks(url: string, pageUrl: string): "blocklist" | "ads" | null;
+  /** Makes the next request leave on a new connection (`connections`). */
+  renewConnections(): Promise<void>;
 }
 
 /** Without cookies to hide, no request is given. */
@@ -128,6 +130,7 @@ const NO_BROWSING: Browsing = {
   cookies: () => Promise.reject(new Error("the requests of this tab cannot be read")),
   isAllowed: () => false,
   blocks: () => "blocklist",
+  renewConnections: () => Promise.reject(new Error("the connections of this tab are not known")),
 };
 
 /**
@@ -314,6 +317,7 @@ export class CdpDriver implements BrowserDriver {
       isAllowed: (url) => browsing.isAllowed(url),
       blocks: (url, pageUrl) => browsing.blocks(url, pageUrl),
       pageUrl: () => navigation.url(),
+      renewConnections: () => browsing.renewConnections(),
     });
     port.onEvent((method, params, sessionId) => {
       this.recorder.onEvent(method, params, sessionId);

@@ -1096,9 +1096,87 @@ describe("a request", () => {
     expect(site.sent).toEqual([]);
   });
 
-  it("one that changes something is not run, nor anything before it", async () => {
-    expect(await last({ request: { ...REQUEST.request, method: "POST" } })).toMatchObject({ status: "failed", step: 2 });
-    expect(opened).toBe(0);
+  const WRITE: Step = { ...REQUEST, request: { ...REQUEST.request, method: "POST", body: { type: "json", value: { note: "a" } } } };
+  const agreed = async (steps: readonly LibraryStep[]): Promise<RunResult> => {
+    const result = begin(steps);
+    (await asked()).settle(true);
+    return ended(result);
+  };
+
+  it.each(["POST", "PUT", "PATCH", "DELETE"] as const)("%s asks, is sent once, and gives what it reads", async (method) => {
+    const since = Date.now();
+    const result = begin([OPEN, { ...WRITE, request: { ...WRITE.request, method } }, READ]);
+    const pending = await asked();
+    expect(pending).toMatchObject({ reason: "write", request: { request: { method, fields: expect.any(Array) as unknown[] } } });
+    expect(Date.now() - since).toBeLessThan(10_000);
+    expect(site.sent).toEqual([]);
+    pending.settle(true);
+    expect(await ended(result)).toMatchObject({ status: "passed", reads: { id: "masked 7" } });
+    expect(site.sent).toHaveLength(1);
+    expect(uncertain.size).toBe(0);
+  });
+
+  it("a write the user refuses is not sent", async () => {
+    const result = begin([OPEN, WRITE]);
+    (await asked()).settle(false);
+    expect(await ended(result)).toMatchObject({ status: "refused", step: 2 });
+    expect(site.sent).toEqual([]);
+  });
+
+  it.each<[string, Answer | Error]>([
+    ["a network error", new NetworkError("the site gave no answer")], ["an unknown result", new UncertainError("unknown")], ["any error", new Error("x")],
+    ["a sign-in page elsewhere", new SignInRedirect("x")],
+    ["503", { ...ANSWER, status: 503 }], ["408", { ...ANSWER, status: 408 }], ["a cut answer", { ...ANSWER, isCut: true }],
+    ["a time that is over", { ...ANSWER, end: "timeout" }], ["a silent answer", { ...ANSWER, end: "silent" }],
+    ["a page instead of data", { ...ANSWER, contentType: "text/html", text: "<p>Hi</p>" }], ["a sign-in page with 200", { ...ANSWER, contentType: "text/html", text: "<input type=password>" }],
+    ["an absent field", { ...ANSWER, text: "{}" }],
+  ])("a failed write is sent once, and may have been done: %s", async (_name, answer) => {
+    site.answers = [answer, ANSWER];
+    expect(await agreed([OPEN, WRITE, READ])).toMatchObject({ status: "failed", step: 2, reason: expect.stringContaining("may have been done") as string });
+    expect(site.sent).toHaveLength(1);
+    expect(uncertain.size).toBe(1);
+  });
+
+  it("what came of its answer is kept", async () => {
+    site.answers = [{ ...ANSWER, end: "silent" }];
+    expect(await agreed([OPEN, WRITE])).toMatchObject({ status: "failed", reads: { id: "masked 7" } });
+  });
+
+  it.each([[422, "failed", "422"], [401, "sign-in", "sign in"]] as const)("a write the site refuses with %d says so, and is doubted", async (status, expected, reason) => {
+    site.answers = [{ ...ANSWER, status }, ANSWER];
+    expect(await agreed([OPEN, WRITE])).toMatchObject({ status: expected, step: 2, reason: expect.stringContaining(reason) as string });
+    expect(site.sent).toHaveLength(1);
+    expect(uncertain.size).toBe(1);
+  });
+
+  it("a write that was not sent is not doubted", async () => {
+    site.answers = [new Refusal("the page changed: nothing was sent")];
+    expect(await agreed([OPEN, WRITE])).toMatchObject({ status: "failed", reason: "the page changed: nothing was sent" });
+    expect(uncertain.size).toBe(0);
+  });
+
+  it("Stop after the request left says it may have been done", async () => {
+    site.send = (_token, { signal }) => {
+      site.sent.push({ url: "", options: {} as SendOptions });
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => { reject(new UncertainError("the request was stopped")); });
+      });
+    };
+    const result = begin([OPEN, WRITE]);
+    (await asked()).settle(true);
+    await until(() => site.sent.length === 1);
+    run.finish();
+    expect(await ended(result)).toMatchObject({ status: "failed", step: 2, reason: expect.stringContaining("may have been done") as string });
+    expect(uncertain.size).toBe(1);
+  });
+
+  it("another page opened during the card sends nothing", async () => {
+    const result = begin([OPEN, WRITE]);
+    const pending = await asked();
+    driver.url = `${SHOP}/elsewhere`;
+    pending.settle(true);
+    expect(await ended(result)).toMatchObject({ status: "failed", reason: "the page changed: nothing was sent" });
+    expect(site.sent).toEqual([]);
   });
 
   it.each<[string, Partial<Answer> | Error, string, string]>([
@@ -1180,7 +1258,7 @@ describe("a request", () => {
   it("does not wait when it will ask in any case, or cannot work", async () => {
     site.wasSeen = false;
     const since = Date.now();
-    const result = begin([OPEN, { ...REQUEST, request: { ...REQUEST.request, url: `${SHOP}/checkout` } }]);
+    const result = begin([OPEN, { ...REQUEST, request: { ...REQUEST.request, url: `${SHOP}/items/7/delete` } }]);
     (await asked()).settle(true);
     await ended(result);
     expect(Date.now() - since).toBeLessThan(10_000);

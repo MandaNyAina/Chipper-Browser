@@ -11,7 +11,7 @@
 import { randomUUID } from "node:crypto";
 import type { RequestFacts } from "../../shared/agent-types";
 import { fingerprint, isSignInAddress, RequestError, type RequestRef, type RequestSpec, type ResolvedRequest, resolveRequest, sentPlace } from "../../shared/request";
-import { hopRefusal, isWrite, referenceUse } from "../../shared/request-policy";
+import { endOfChange, hopRefusal, mayChange, referenceUse } from "../../shared/request-policy";
 import { BUSY_MS, endOf, type StreamEnd } from "../../shared/stream";
 import { NetworkError, Refusal, SignInRedirect, UncertainError } from "./errors";
 import type { Frame } from "./frames";
@@ -82,6 +82,8 @@ export interface SenderDeps {
   blocks(url: string, pageUrl: string): "blocklist" | "ads" | null;
   /** The address the tab shows. */
   pageUrl(): string;
+  /** Once it settles, a request leaves on a new connection: on a used one, the browser may send it twice by itself. */
+  renewConnections(): Promise<void>;
 }
 
 interface Ready {
@@ -191,9 +193,9 @@ export class RequestSender {
   }
 
   /**
-   * Sends what `prepare` looked at, after the requests before it. An {@link UncertainError} says that
-   * a write may have been done; any other error that a read failed (`errors` tells how), or that nothing left. `learn` is
-   * told each secret before it leaves: the site may repeat it.
+   * Sends what `prepare` looked at, after the requests before it, once. An {@link UncertainError} says that what may
+   * change something may have been done, a {@link Refusal} that nothing left, and any other error that a read failed
+   * (`errors` tells how). `learn` is told each secret before it leaves: the site may repeat it.
    */
   async send(token: string, options: SendOptions, learn: Learn): Promise<Answer> {
     const ready = this.prepared.get(token);
@@ -218,7 +220,8 @@ export class RequestSender {
       this.flight = new Flight(this.deps, ready, request, options, deadline);
     } catch (error) {
       free();
-      throw error;
+      // Whatever it is: nothing was started. The words of any other error are not known, and may quote the request.
+      throw error instanceof Refusal ? error : new Refusal(`${error instanceof RequestError ? error.message.replace(/\.$/u, "") : NO_ANSWER}: ${NOTHING_SENT}`);
     }
     const { flight } = this;
     void flight.ended.then(() => {
@@ -371,6 +374,10 @@ class Flight {
   private networkId: string | null = null;
   /** The request itself was let go: it may have reached the site. */
   private hasLeft = false;
+  /** Its method or its address says that it may change something at the site. */
+  private readonly changes: boolean;
+  /** The site redirected it, and that was followed. */
+  private isRedirected = false;
   /** Something could have left without being seen. */
   private isBroken = false;
   private failure: string | null = null;
@@ -399,6 +406,7 @@ class Flight {
     this.ended = new Promise((resolve) => {
       this.end = resolve;
     });
+    this.changes = mayChange(ready.spec, ready.documentUrl, options.accounts);
   }
 
   onEvent(method: string, params: unknown): void {
@@ -506,6 +514,11 @@ class Flight {
       this.fail("the answer came from another site");
       return null;
     }
+    const doubt = this.changes ? this.doubtOf(status, url) : null;
+    if (doubt !== null) {
+      this.fail(doubt);
+      return null;
+    }
     const last = await this.streamed();
     if (last === null) {
       return null;
@@ -521,6 +534,18 @@ class Flight {
       await Promise.race([this.ended, sleep(SETTLE_MS)]);
     }
     return { status, url, contentType, text, ...last };
+  }
+
+  /** Why an answer does not tell whether a change was done. `null`: it does. */
+  private doubtOf(status: number, url: string): string | null {
+    const end = endOfChange({ status, end: "closed", isCut: false }, false);
+    if (this.isRedirected && end === "refused") {
+      return `the site led to another page, which answered with status ${String(status)}`; // That is not said of the change.
+    }
+    if (this.isRedirected && isSignInAddress(url) && !isSignInAddress(this.request.url)) {
+      return "the site led to what looks like a sign-in page";
+    }
+    return end === "uncertain" ? `the site answered with status ${String(status)}` : null;
   }
 
   /** Follows the answer until it is over. `null`: it failed, and `failure` says why. */
@@ -599,7 +624,7 @@ class Flight {
 
   private error(): Error {
     const failure = this.failure ?? "the request failed";
-    if (isWrite(this.request.method) && (this.hasLeft || this.isBroken)) {
+    if (this.changes && (this.hasLeft || this.isBroken)) {
       return new UncertainError(`${failure}: the result is unknown, do not repeat the request`);
     }
     if (this.hasLeft) {
@@ -671,6 +696,7 @@ class Flight {
       this.refuse(pause, isMarked ? "the browser did not tell which request this is" : undefined);
     } else if (networkId === this.networkId) {
       // A redirect, whatever its fragment: the site can replace that.
+      this.isRedirected = true;
       this.settlePause(pause, this.refusalOf(pause));
     } else if (request.method === "OPTIONS") {
       if (isMarked) {
@@ -692,11 +718,15 @@ class Flight {
   private async first(pause: Pause, networkId: string): Promise<void> {
     this.held.set(pause.requestId, pause);
     const isSame = await this.isApproved(pause, networkId).catch(() => false);
+    // Last of all: other requests may use the new connections, and leave them idle.
+    const isOnce = !isSame || !this.changes || (await this.deps.renewConnections().then(() => true, () => false));
     if (!this.held.has(pause.requestId)) {
       return; // Refused meanwhile.
     }
     if (!isSame) {
       this.refuse(pause, "the request was not the approved one any more");
+    } else if (!isOnce) {
+      this.refuse(pause, "the browser cannot make sure that it is sent only once");
     } else if (this.isStopping) {
       this.refuse(pause);
     } else {

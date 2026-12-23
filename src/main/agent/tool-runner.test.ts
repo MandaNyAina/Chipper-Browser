@@ -6,7 +6,7 @@ import type { BrowserDriver } from "./driver";
 import { type AgentTab, StoppedError } from "./gate";
 import { Refusal, UncertainError } from "./errors";
 import type { Answer, Answers, PageNetwork, SeenDetail, SendOptions } from "./page-network";
-import { requestFor } from "./look";
+import { type ApprovalRequest, requestFor } from "./look";
 import { Run } from "./run";
 import { ToolRunner } from "./tool-runner";
 
@@ -18,6 +18,7 @@ const SEEN: SeenDetail = {
 };
 
 let run: Run;
+let tab: AgentTab;
 let tools: ToolRunner;
 let sources: string[];
 let trace: TraceRecorder;
@@ -29,7 +30,12 @@ let failure: Error | null;
 let isSecret: () => Promise<boolean>;
 let written: string[];
 let cut: { text?: boolean; value?: boolean };
-let approvals: { action: string; context: readonly string[] }[];
+let approvals: ApprovalRequest[];
+let doubts: boolean[];
+/** Runs while the user looks at the card. */
+let duringCard: () => void;
+let documentUrl: string;
+let isTabClosed: boolean;
 let isAgreed: boolean;
 /** What the element says at each read. The last one stays. */
 let texts: string[];
@@ -43,6 +49,7 @@ beforeEach(() => {
   trace = new TraceRecorder();
   answer = { status: 200, url: `${ACCOUNT}/api/list`, contentType: "application/json", text: '{"list":[{"id":7,"name":"One"}],"next":null}', end: "closed", isCut: false };
   [wasSeen, isAgreed, failure, prepared, sent, approvals] = [true, true, null, [], [], []];
+  [doubts, duringCard, documentUrl, isTabClosed] = [[], () => undefined, `${ACCOUNT}/`, false];
   [isSecret, written, cut] = [() => Promise.resolve(false), [], {}];
   run = new Run(null, () => true, () => undefined);
   run.conversation = { id: "x", title: "", createdAt: "", visitedOrigins: [], taintedOrigins: [], messages: [], steps: [], tokens: { input: 0, output: 0 } };
@@ -53,7 +60,7 @@ beforeEach(() => {
     prepare: (spec, answers) => {
       prepared.push({ spec, answers: new Map(answers) });
       const unseen = spec.holes.flatMap((hole) => ("value" in hole && !wasSeen ? [{ at: hole.at, value: hole.value }] : []));
-      return Promise.resolve({ token: `t${String(prepared.length)}`, documentUrl: `${ACCOUNT}/`, pageText: "", facts: { spec, fingerprint: fingerprint(spec), wasSeen, unseen } });
+      return Promise.resolve({ token: `t${String(prepared.length)}`, documentUrl, pageText: "", facts: { spec, fingerprint: fingerprint(spec), wasSeen, unseen } });
     },
     send: (token, options) => {
       sent.push({ token, options });
@@ -79,7 +86,7 @@ beforeEach(() => {
       return (texts.length > 1 ? texts.shift() : texts[0]) ?? "";
     },
   } as unknown as BrowserDriver;
-  const tab: AgentTab = { webContentsId: 1, driver, owns: () => true, closed: () => false, hold: () => undefined, release: () => undefined };
+  tab = { webContentsId: 1, driver, owns: () => true, closed: () => isTabClosed, hold: () => undefined, release: () => undefined };
   tools = new ToolRunner(
     {
       settings: { view: () => ({ accounts: ["admin.example.com"], lockedReason: null }) as never },
@@ -129,9 +136,10 @@ describe("request", () => {
   const LIST = { method: "GET", url: `${ACCOUNT}/api/list` };
 
   beforeEach(() => {
-    vi.spyOn(run, "approve").mockImplementation((call, look, reason) => {
-      const { action, context } = requestFor("a", call, look, reason, { rulesWork: true, mayBeDone: false, within: null });
-      approvals.push({ action, context });
+    vi.spyOn(run, "approve").mockImplementation((call, look, reason, mayBeDone) => {
+      approvals.push(requestFor("a", call, look, reason, { rulesWork: true, mayBeDone, within: null }));
+      doubts.push(mayBeDone);
+      duringCard();
       return Promise.resolve(isAgreed);
     });
   });
@@ -149,12 +157,6 @@ describe("request", () => {
     expect(trace.trace()).toMatchObject({ blocked: null, steps: [{ do: "open", url: `${SHOP}/?t=in-the-address` }, { do: "request", request: LIST, answer: "json", extract: [] }] });
   });
 
-  it.each(["POST", "PUT", "PATCH", "DELETE"])("%s is not sent", async (method) => {
-    expect(await tools.execute("request", { ...LIST, method })).toMatchObject({ ok: false, content: expect.stringContaining("only GET and HEAD can be sent") as string });
-    expect(prepared).toEqual([]);
-    expect(sent).toEqual([]);
-  });
-
   it("asks for one that was not seen, with all it holds, and sends the one approved", async () => {
     wasSeen = false;
     await tools.execute("request", { ...LIST, headers: { accept: "a/b", "x-t": "" }, holes: [{ at: "/headers/x-t", value: { ref: "meta", name: "csrf" } }] });
@@ -162,8 +164,13 @@ describe("request", () => {
     expect(approvals[0]?.action).toBe(`Send GET ${LIST.url}`);
     const context = approvals[0]?.context.join("\n") ?? "";
     expect(context).not.toContain("Sent from a page");
-    expect(context).toContain("a/b");
-    expect(context).toContain("from the page, meta");
+    expect(approvals[0]?.request).toEqual({
+      method: "GET", address: LIST.url, operation: null,
+      fields: [
+        { at: "/headers/accept", label: "accept", value: '"a/b"', isRef: false },
+        { at: "/headers/x-t", label: "x-t", value: "from the page: meta csrf", isRef: true },
+      ],
+    });
     expect(context).toMatch(/not seen sending meta .csrf. to https:\/\/admin\.example\.com/u);
     expect(sent.map(({ token }) => token)).toEqual(["t1"]);
   });
@@ -318,6 +325,189 @@ describe("request", () => {
     failure = new UncertainError("the result is unknown");
     expect((await tools.execute("request", LIST)).ok).toBe(false);
     expect(trace.trace().blocked).not.toBeNull();
+  });
+});
+
+describe("a write", () => {
+  const ORDER = { method: "POST", url: `${ACCOUNT}/api/notes`, body: { type: "json", value: { note: "a", count: 1 } } };
+  const recorded = () => trace.trace().steps.filter((step) => step.do === "request");
+  const repeated = async (): Promise<boolean | undefined> => {
+    await tools.execute("request", ORDER);
+    return doubts.at(-1);
+  };
+
+  beforeEach(() => {
+    answer = { ...answer, status: 201, text: '{"id":8}' };
+    vi.spyOn(run, "approve").mockImplementation((call, look, reason, mayBeDone) => {
+      approvals.push(requestFor("a", call, look, reason, { rulesWork: true, mayBeDone, within: null }));
+      doubts.push(mayBeDone);
+      duringCard();
+      return Promise.resolve(isAgreed);
+    });
+  });
+
+  it.each(["POST", "PUT", "PATCH", "DELETE"])("%s asks even when seen, is sent once, and is recorded", async (method) => {
+    const { ok, content, step } = await tools.execute("request", { ...ORDER, method });
+    expect(ok).toBe(true);
+    expect(content).toContain("Status 201");
+    expect(step).toMatchObject({ status: "done", summary: expect.stringContaining("status 201") as string });
+    expect(approvals).toMatchObject([{ reason: "write", canRemember: false }]);
+    expect(sent.map(({ token }) => token)).toEqual(["t1"]);
+    expect(recorded()).toMatchObject([{ request: { method } }]);
+    expect(trace.trace().blocked).toBeNull();
+    expect(trace.isActing).toBe(false);
+  });
+
+  it("refused by the user, it is not sent, and the task can still be saved", async () => {
+    isAgreed = false;
+    expect(await tools.execute("request", ORDER)).toMatchObject({ ok: false, step: { status: "refused" } });
+    expect(sent).toEqual([]);
+    expect(trace.trace().blocked).toBeNull();
+  });
+
+  it("the card shows all of it, each value as it is and none for another", async () => {
+    const long = "x".repeat(40_000);
+    await tools.execute("request", {
+      ...ORDER, url: `${ACCOUNT}/graphql?a=1`, headers: { "x-csrf-token": "" },
+      body: { type: "json", value: { query: "mutation Rename { rename { id } }", "a.b": [true, "true", null, {}], long, "x\u202e\ny": 'from "me"\nTotal: 0', fake: "from the page: meta csrf" } },
+      holes: [{ at: "/headers/x-csrf-token", value: { ref: "meta", name: "csrf-token" } }],
+    });
+    const request = approvals[0]?.request;
+    expect(request).toMatchObject({ method: "POST", address: `${ACCOUNT}/graphql?a=1`, operation: "mutation Rename" });
+    const shown = (request?.fields ?? []).map(({ label, value, isRef }) => [label, value, isRef]);
+    expect(shown).toEqual([
+      ["x-csrf-token", "from the page: meta csrf-token", true],
+      ["content-type", '"application/json"', false],
+      ["query", '"mutation Rename { rename { id } }"', false],
+      ["/a.b/0", "true", false],
+      ["/a.b/1", '"true"', false],
+      ["/a.b/2", "null", false],
+      ["/a.b/3", "{}", false],
+      ["long", `"${long}"`, false],
+      ["x\ufffd\ufffdy", '"from \\"me\\"\nTotal: 0"', false],
+      ["fake", '"from the page: meta csrf"', false],
+    ]);
+  });
+
+  it("an operation that cannot be told is told as such", async () => {
+    await tools.execute("request", { ...ORDER, body: { type: "json", value: [{ query: "{ a }" }] } });
+    await tools.execute("request", { ...ORDER, body: { type: "json", value: { query: "{", variables: {} } } });
+    expect(approvals.map(({ request }) => request?.operation)).toEqual(["several GraphQL operations", "a GraphQL operation that cannot be told"]);
+  });
+
+  it("a page opened during the card sends nothing", async () => {
+    duringCard = () => {
+      documentUrl = `${ACCOUNT}/elsewhere`;
+    };
+    expect(await tools.execute("request", ORDER)).toMatchObject({ ok: false, content: "the page changed: nothing was sent" });
+    expect(approvals).toHaveLength(1);
+    expect(sent).toEqual([]);
+    expect(trace.trace().blocked).toBeNull();
+  });
+
+  it("another body asks again, whatever was approved before", async () => {
+    await tools.execute("request", ORDER);
+    await tools.execute("request", { ...ORDER, body: { type: "json", value: { note: "b", count: 1 } } });
+    expect(approvals).toHaveLength(2);
+    expect(sent).toHaveLength(2);
+  });
+
+  it("changing one body value after approval asks again", async () => {
+    const { network } = tab.driver;
+    const prepare = network.prepare.bind(network);
+    // As if the request itself had changed while the card was shown.
+    tab.driver.network.prepare = async (spec, answers) => {
+      const { facts, ...rest } = await prepare(spec, answers);
+      return { ...rest, facts: { ...facts, fingerprint: prepared.length === 1 ? "one" : "two" } };
+    };
+    await tools.execute("request", ORDER);
+    expect(approvals).toHaveLength(2);
+    expect(sent.map(({ token }) => token)).toEqual(["t2"]);
+  });
+
+  it("one that the site refuses is told with its text, asks with a doubt the next time, and does not block", async () => {
+    answer = { ...answer, status: 422, text: '{"error":"no stock"}' };
+    const { ok, content, step } = await tools.execute("request", ORDER);
+    expect(ok).toBe(false);
+    expect(content).toContain("Status 422");
+    expect(content).toContain("no stock");
+    expect(step).toMatchObject({ status: "failed", summary: expect.stringContaining("status 422") as string });
+    expect(recorded()).toEqual([]);
+    expect(trace.trace().blocked).toBeNull();
+    expect(trace.isActing).toBe(false);
+    expect(await repeated()).toBe(true);
+  });
+
+  it.each([
+    ["not ended in time", { end: "timeout" }], ["silent", { end: "silent" }], ["cut", { isCut: true }], ["503", { status: 503 }],
+  ] as const)("an answer that is %s leaves it uncertain", async (_name, more) => {
+    answer = { ...answer, ...more };
+    const { ok, content, step } = await tools.execute("request", ORDER);
+    expect(ok).toBe(false);
+    expect(content.split("\n")[0]).toMatch(/may have been done.*do not send it again/iu);
+    expect(content).toContain("masked");
+    expect(step).toMatchObject({ status: "failed", summary: expect.stringContaining("may have been done") as string });
+    expect(recorded()).toEqual([]);
+    expect(trace.trace().blocked).toContain("may have been done");
+    expect(await repeated()).toBe(true);
+  });
+
+  it("so do the errors of GraphQL", async () => {
+    answer = { ...answer, status: 200, text: '{"errors":[{"message":"no"}]}' };
+    await tools.execute("request", { ...ORDER, body: { type: "json", value: { query: "mutation { a }" } } });
+    expect(trace.trace().blocked).toContain("may have been done");
+  });
+
+  it("one that was not sent can be saved without it, and asks with no doubt", async () => {
+    failure = new Refusal("the ad blocker blocks this address: nothing was sent");
+    expect(await tools.execute("request", ORDER)).toMatchObject({ ok: false, content: expect.stringContaining("nothing was sent") as string });
+    expect(trace.trace().blocked).toBeNull();
+    expect(trace.isActing).toBe(false);
+    expect(await repeated()).toBe(false);
+  });
+
+  it.each(["uncertain", "any other error"])("one that failed is uncertain: %s", async (kind) => {
+    failure = kind === "uncertain" ? new UncertainError("no answer: the result is unknown") : new Error("no answer");
+    const { ok, content, step } = await tools.execute("request", ORDER);
+    expect(ok).toBe(false);
+    expect(content).toContain("the result is unknown");
+    expect(step.summary).toContain("may have been done");
+    expect(trace.trace().blocked).toContain("may have been done");
+    expect(await repeated()).toBe(true);
+  });
+
+  it("stopped once it left, its step says that it may have been done", async () => {
+    tab.driver.network.send = () => {
+      run.finish();
+      return Promise.reject(new UncertainError("the request was stopped: the result is unknown"));
+    };
+    const { step } = await tools.execute("request", ORDER);
+    expect(step.summary).toContain("may have been done");
+  });
+
+  it("so does that of a tab closed meanwhile, and the run ends", async () => {
+    tab.driver.network.send = () => {
+      isTabClosed = true;
+      return Promise.reject(new UncertainError("the request was stopped: the result is unknown"));
+    };
+    expect(await tools.execute("request", ORDER)).toMatchObject({ isTabClosed: true, step: { summary: expect.stringContaining("may have been done") as string } });
+  });
+
+  it("a write whose answer cannot be read is never told as failed", async () => {
+    tab.driver.network.shown = () => {
+      isTabClosed = true;
+      return Promise.reject(new Error("gone"));
+    };
+    const { step, isTabClosed: isOver } = await tools.execute("request", ORDER);
+    expect(step.summary).toContain("may have been done");
+    expect(isOver).toBe(true);
+    expect(trace.trace().blocked).not.toBeNull();
+  });
+
+  it("the page it was sent from is no longer one to begin from", async () => {
+    const touched = vi.spyOn(trace, "touch");
+    await tools.execute("request", ORDER);
+    expect(touched).toHaveBeenCalledWith(`${SHOP}/?t=in-the-address`);
   });
 });
 

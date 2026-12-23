@@ -138,10 +138,11 @@ describe("stepsThatAsk, for a request", () => {
   const send = (url: string, method: "GET" | "POST" = "GET", holes: object[] = []): LibraryStep => ({ do: "request", answer: "json", extract: [], request: { method, url, headers: {}, body: null, holes } as never });
   const open: LibraryStep = { do: "open", url: `${SHOP}/` };
 
-  it("one that names a purchase or a change, or that takes what was read to another site", () => {
-    const steps = [open, send(`${SHOP}/api/list`), send(`${SHOP}/notes/7/delete`), send(`${SHOP}/checkout`), send("https://b.example/list")];
-    expect(stepsThatAsk(steps, [], [])).toEqual([2, 3]);
-    expect(stepsThatAsk(steps, [], ["shop.example"])).toEqual([2, 3, 4]);
+  it("one that names or makes a change, or that takes what was read to another site", () => {
+    const steps = [open, send(`${SHOP}/api/list`), send(`${SHOP}/notes/7/delete`), send(`${SHOP}/checkout`), send(`${SHOP}/notes`, "POST"), send("https://b.example/list")];
+    // To read a checkout is no purchase.
+    expect(stepsThatAsk(steps, [], [])).toEqual([2, 4]);
+    expect(stepsThatAsk(steps, [], ["shop.example"])).toEqual([2, 4, 5]);
   });
 
   it("after an answer of an account, an address elsewhere asks", () => {
@@ -150,7 +151,7 @@ describe("stepsThatAsk, for a request", () => {
 
   it("with a value that does not fit, by the rest of it", () => {
     const hole = [{ at: "/query/0", param: "n", type: "number" }];
-    expect(stepsThatAsk([open, send(`${SHOP}/api/list?n=`, "GET", hole), send(`${SHOP}/buy?n=`, "GET", hole)], [{ name: "n" }], [])).toEqual([2]);
+    expect(stepsThatAsk([open, send(`${SHOP}/api/list?n=`, "GET", hole), send(`${SHOP}/notes/delete?n=`, "GET", hole)], [{ name: "n" }], [])).toEqual([2]);
   });
 });
 

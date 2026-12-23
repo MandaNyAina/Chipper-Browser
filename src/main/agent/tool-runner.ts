@@ -8,7 +8,7 @@ import type { Step } from "../../shared/agent-types";
 import { MAX_PAGE_TEXT_CHARS } from "../../shared/ax-snapshot";
 import { DEFAULT_ANSWER_MS, type LibraryStep, MIN_ANSWER_MS, type RequestStep, type Target } from "../../shared/library";
 import { answerTypeOf, hasGraphqlErrors, type Json } from "../../shared/request";
-import { isWrite, mayChange } from "../../shared/request-policy";
+import { endOfChange, mayChange } from "../../shared/request-policy";
 import { SILENCE_MS, type StreamEnd } from "../../shared/stream";
 import { type RowCell, shownText } from "../../shared/target";
 import { clipText } from "../../shared/text";
@@ -75,7 +75,8 @@ const MAX_URL_CHARS = 2000;
 const MAX_LISTED_URL_CHARS = 500;
 /** In place of a value that may not be shown. */
 const HIDDEN = "[secret]";
-const READS_ONLY = "only GET and HEAD can be sent";
+const DOUBT = "The result is unknown: it may have been done. Do not send it again, and check on the site first.";
+const REFUSED = "The site refused this. Do not send the same again before what it asks for was changed.";
 
 export class ToolRunner {
   private readonly gate: Gate;
@@ -118,13 +119,15 @@ export class ToolRunner {
       if (error instanceof StoppedError || error instanceof TabClosedError) {
         throw error;
       }
-      if (this.deps.tab()?.closed() === true) {
+      const isTabClosed = this.deps.tab()?.closed() === true;
+      // What may have been done is told before the run ends.
+      if (isTabClosed && !(error instanceof UncertainError)) {
         throw new TabClosedError();
       }
       const content = messageOf(error);
       const isRefused = error instanceof RefusedError;
       const note = error instanceof UncertainError ? "it may have been done: the result is unknown" : content;
-      return { ok: false, content, image: null, step: stepFor(call, seen.look, this.siteOf(call), isRefused ? "refused" : "failed", note) };
+      return { ok: false, content, image: null, step: stepFor(call, seen.look, this.siteOf(call), isRefused ? "refused" : "failed", note), isTabClosed };
     }
   }
 
@@ -448,35 +451,62 @@ export class ToolRunner {
   }
 
   private async request(call: RequestCall, saw: (look: Look) => void): Promise<Result> {
-    if (isWrite(call.request.method)) {
-      throw new Error(READS_ONLY);
-    }
     const look = await this.gate.pass(call, saw, async () => {
       const driver = this.gate.driver();
       return this.gate.lookAtRequest(driver, await driver.network.prepare(call.request, this.answers.all));
     });
     const { endMarker, timeoutMs } = call;
     const options = { endMarker, timeoutMs, signal: this.run.signal, accounts: look.facts.accounts };
+    const { trace } = this.deps;
+    const changes = mayChange(call.request, look.facts.pageUrl, look.facts.accounts);
+    const page = pageOf(look.driver ?? this.gate.driver());
+    if (changes) {
+      trace.begin();
+    }
     let answer: Answer | null = null;
     try {
       await this.gate.send(look, async ({ network }) => {
         answer = await network.send(look.token ?? "", options);
       });
     } catch (error) {
-      const { pageUrl, accounts } = look.facts;
-      if (error instanceof UncertainError || (!(error instanceof Refusal) && mayChange(call.request, pageUrl, accounts))) {
-        this.deps.trace.uncertain();
+      // Only a refusal says that nothing left.
+      if (error instanceof UncertainError || (changes && !(error instanceof Refusal))) {
+        throw this.doubted(look, page, error);
+      }
+      if (changes) {
+        trace.failed();
       }
       this.run.throwIfOver();
       throw error;
     }
-    return this.answered(call, look, answer as unknown as Answer);
+    if (changes) {
+      trace.touch(page.url);
+    }
+    try {
+      return await this.answered(call, look, answer as unknown as Answer, changes);
+    } catch (error) {
+      // It was sent: that its answer cannot be read must not pass for a failure.
+      throw changes ? this.doubted(look, page, error) : error;
+    }
+  }
+
+  /** What was sent may have been done: it cannot be saved, and no approval given before covers it again. */
+  private doubted(look: Look, page: Page, error: unknown): UncertainError {
+    const { trace } = this.deps;
+    this.gate.doubt(look);
+    trace.touch(page.url);
+    trace.uncertain();
+    return error instanceof UncertainError ? error : new UncertainError(`${messageOf(error)}: the result is unknown, do not repeat the request`);
   }
 
   /** What the model gets of an answer. The account it is from is marked first, like for any page. */
-  private async answered(call: RequestCall, look: Look, answer: Answer): Promise<Result> {
+  private async answered(call: RequestCall, look: Look, answer: Answer, changes: boolean): Promise<Result> {
     const { driver, facts } = look;
     const json = jsonOf(answer.text);
+    const change = changes ? endOfChange(answer, hasGraphqlErrors(call.request, json)) : null;
+    if (change !== null && change !== "done") {
+      this.gate.doubt(look);
+    }
     const found = valuesAt(json, call.extract);
     this.answers.forget(call.extract.map(({ as }) => as));
     const step = stepOf(call, answer, json);
@@ -489,7 +519,7 @@ export class ToolRunner {
         () => [facts.pageUrl ?? "", answer.url],
       );
     } finally {
-      this.recordRequest(look, answer, step, { isSecret, isReadable: shown !== null && isReadable(step, answer, json, shown) });
+      this.recordRequest(look, step, change, { isSecret, isReadable: shown !== null && isReadable(step, answer, json, shown) });
     }
     const { values } = shown;
     const parts = found.map(({ as, value, text }, index) => ({
@@ -499,19 +529,31 @@ export class ToolRunner {
     }));
     const isWhole = (answer.end === "closed" || answer.end === "marker") && !answer.isCut;
     const content = clipText(answerOf(answer, shown, parts), MAX_PAGE_TEXT_CHARS + MAX_URL_CHARS);
-    return { content, note: `status ${String(answer.status)}${isWhole ? "" : ", partial"}`, status: answer.end === "timeout" ? "failed" : "done" };
+    const note = `status ${String(answer.status)}${isWhole ? "" : ", partial"}`;
+    switch (change) {
+      case "refused":
+        return { content: `${REFUSED}\n${content}`, note: `${note}: the site refused it`, status: "failed" };
+      case "uncertain":
+        return { content: `${DOUBT}\n${content}`, note: `${note}: it may have been done, the result is unknown`, status: "failed" };
+      default:
+        return { content, note, status: answer.end === "timeout" ? "failed" : "done" };
+    }
   }
 
-  /** Tells the trace of a request that worked. Of one that did not, only when it may have done something. */
-  private recordRequest({ driver, facts }: Look, { status }: Answer, step: RequestStep, { isSecret, isReadable }: { readonly isSecret: boolean; readonly isReadable: boolean }): void {
+  /** Tells the trace of a request that worked. Of one that did not, only when it may have done something: `change` is how that ended. */
+  private recordRequest({ driver }: Look, step: RequestStep, change: ReturnType<typeof endOfChange> | null, { isSecret, isReadable }: { readonly isSecret: boolean; readonly isReadable: boolean }): void {
     const { trace } = this.deps;
-    if (!isReadable) {
+    if (!isReadable || (change !== null && change !== "done")) {
       trace.forgetAnswers(step.extract.map(({ as }) => as));
-      const isRefused = status >= 400 && status < 500 && status !== 408;
-      if (!isRefused && mayChange(step.request, facts.pageUrl, facts.accounts)) {
-        trace.uncertain();
+      if (change === "refused") {
+        trace.failed();
+      } else if (change !== null) {
+        trace.uncertain(); // Done, but a replay could not tell: it is not a step either.
       }
     } else if (isSecret) {
+      if (change !== null) {
+        trace.failed(); // It has ended, and is not a step.
+      }
       trace.heldSecret();
     } else {
       trace.add(step, pageOf(driver ?? this.gate.driver()));

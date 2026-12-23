@@ -124,6 +124,19 @@ async function startSite() {
           json(200, { orders });
         }
         return;
+      case "/api/orders/cut":
+        // Received, and the connection lost: it may have been done.
+        request.socket.destroy();
+        return;
+      case "/api/orders/fail":
+        json(503, { error: "busy" });
+        return;
+      case "/api/orders/invalid":
+        json(422, { error: "no stock" });
+        return;
+      case "/api/orders/form":
+        redirect(303, "/api/orders");
+        return;
       case "/api/echo":
         json(200, { size: entry.body.length });
         return;

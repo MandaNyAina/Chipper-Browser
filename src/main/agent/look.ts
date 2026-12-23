@@ -9,7 +9,7 @@ import { decide, ruleFor } from "../../shared/agent-policy";
 import type { ToolCall } from "../../shared/agent-protocol";
 import type { ActionFacts, ActionKind, Amount, AskReason, Step } from "../../shared/agent-types";
 import type { Entry } from "../../shared/library";
-import { fieldsOf, type RequestRef } from "../../shared/request";
+import { bodyType, fieldsOf, operationOf, type RequestField, type RequestRef, type RequestSpec } from "../../shared/request";
 import { clipText } from "../../shared/text";
 import { holdsSecret } from "../../shared/trace";
 import type { BrowserDriver, Inspected } from "./driver";
@@ -35,8 +35,19 @@ export interface ApprovalRequest {
   readonly label: string;
   readonly canRemember: boolean;
   readonly total: Amount | null;
-  /** What a request holds, and what the action is part of when a task runs an entry. A line each. */
+  /** What the user should know of a request, and what the action is part of when a task runs an entry. A line each. */
   readonly context: readonly string[];
+  /** All that a request holds. `null` for any other action. */
+  readonly request: RequestCard | null;
+}
+
+export interface RequestCard {
+  readonly method: string;
+  readonly address: string;
+  /** The GraphQL operation it runs. */
+  readonly operation: string | null;
+  /** Its headers and its body. A text is between quotes, so that it cannot pass for a reference. */
+  readonly fields: readonly { readonly at: string; readonly label: string; readonly value: string; readonly isRef: boolean }[];
 }
 
 /** An entry that a task runs, as far as it is. The user only sees the action they are asked about. */
@@ -181,7 +192,52 @@ function isRef(value: unknown): value is RequestRef {
   return typeof value === "object" && value !== null && "ref" in value;
 }
 
-/** What a request holds besides its address, and which secrets go where the page does not send them. */
+function operationText(spec: RequestSpec): string | null {
+  const operation = operationOf(spec);
+  if (operation === "batch") {
+    return "several GraphQL operations";
+  }
+  if (operation === "opaque") {
+    return "a GraphQL operation that cannot be told";
+  }
+  return operation === null ? null : `${operation.type} ${operation.name ?? "(no name)"}`;
+}
+
+/** On one line: a name must not write others on the card. A JSON key with a dot is told by its place, as `a.b` is also `b` in `a`. */
+function fieldLabel({ at, label }: RequestField, isJson: boolean): string {
+  const place = at.replace(/^\/body/u, "");
+  const isPlace = isJson && at.startsWith("/body/") && label.split(".").length !== place.split("/").length - 1;
+  const name = visible(isPlace ? place : label).replace(/[\n\t]/gu, "\ufffd");
+  return name.trim() === "" ? "(no name)" : name;
+}
+
+function fieldText(value: RequestField["value"]): string {
+  if (isRef(value)) {
+    return visible(`${value.ref === "answer" ? "from an earlier answer:" : `from the page: ${value.ref}`} ${value.name}`);
+  }
+  return typeof value === "string" ? quoted(value) : JSON.stringify(value);
+}
+
+function requestCard({ request }: ActionFacts): RequestCard | null {
+  if (request === null) {
+    return null;
+  }
+  const { spec } = request;
+  // The address is told whole already.
+  const all = fieldsOf(spec).filter(({ at }) => !/^\/(?:path|query)\//u.test(at));
+  // Sent too, though nobody wrote it.
+  const type: RequestField[] = spec.body === null || "content-type" in spec.headers ? [] : [{ at: "/headers/content-type", label: "content-type", value: bodyType(spec.body) }];
+  const isHeader = ({ at }: RequestField): boolean => at.startsWith("/headers/");
+  const fields = [...all.filter(isHeader), ...type, ...all.filter((field) => !isHeader(field))];
+  return {
+    method: spec.method,
+    address: visible(spec.url),
+    operation: operationText(spec),
+    fields: fields.map((field) => ({ at: field.at, label: fieldLabel(field, spec.body?.type === "json"), value: fieldText(field.value), isRef: isRef(field.value) })),
+  };
+}
+
+/** From where a request is sent, when that matters, and which secrets go where the page does not send them. */
 function requestLines({ request, pageUrl }: ActionFacts): string[] {
   if (request === null) {
     return [];
@@ -190,11 +246,9 @@ function requestLines({ request, pageUrl }: ActionFacts): string[] {
   const site = originOf(spec.url) ?? "";
   const page = originOf(pageUrl) ?? "";
   const named = ({ ref, name }: RequestRef): string => `${ref} ${quoted(name)}`;
-  // Headers and body: the address is told whole already.
-  const fields = fieldsOf(spec).filter(({ at }) => !/^\/(?:path|query)\//u.test(at));
+  const fields = fieldsOf(spec);
   return [
     ...(page === site ? [] : [`Sent from a page of ${page}, which can read the address`]),
-    ...fields.map(({ label, value }) => `${visible(label)}: ${isRef(value) ? `from the page, ${named(value)}` : quoted(typeof value === "string" ? value : JSON.stringify(value))}`),
     ...unseen.map(({ at, value }) => `The page was not seen sending ${named(value)} to ${site} as ${visible(fields.find((field) => field.at === at)?.label ?? at)}`),
   ];
 }
@@ -225,6 +279,7 @@ export function requestFor(id: string, call: Action, look: Look, reason: AskReas
     canRemember: rulesWork && canRemember(look.facts, reason),
     total: look.facts.total,
     context: [...requestLines(look.facts), ...(within === null ? [] : contextOf(within))],
+    request: requestCard(look.facts),
   };
 }
 

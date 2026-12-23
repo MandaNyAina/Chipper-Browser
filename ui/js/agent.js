@@ -7,6 +7,7 @@ import { icon, node, send } from "./bridge.js";
 import { analysisOf } from "./library-format.js";
 import { renderMarkdown } from "./markdown.js";
 import { createReplayView } from "./replay.js";
+import { requestParts } from "./request-card.js";
 import { createSaveView } from "./save.js";
 
 const $ = (id) => document.getElementById(id);
@@ -280,6 +281,7 @@ function approvalCard(approval, isReplay) {
   card.append(title, node("p", "quoted", approval.action));
   if (approval.label) card.append(node("p", "quoted", approval.label));
   if (approval.site) card.append(node("p", "muted", approval.site));
+  if (approval.request !== null) card.append(...requestParts(approval.request));
   card.append(...approval.context.map((line) => node("p", "quoted", line)));
   const { total } = approval;
   if (total !== null) card.append(node("p", "title", "Total on the page: " + money(total)));
@@ -385,6 +387,8 @@ function renderCards(state) {
   const card = state.approval ? approvalCard(state.approval, state.replay !== null) : state.question ? questionCard(state.question) : null;
   $("cards").replaceChildren(...(card ? [card] : []));
   if (!card) return;
+  // From its first line: a long one before it may have left the end in view, where the buttons are.
+  $("dock").scrollTop = 0;
   // It waits for the user: where it shows comes to the front.
   show(state.replay !== null ? "replay" : "chat");
   $("status").textContent = state.approval ? `${state.replay ? "The saved action" : "The agent"} needs your approval.` : "The agent has a question.";

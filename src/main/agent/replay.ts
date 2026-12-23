@@ -9,7 +9,6 @@
 
 import { MAX_PAGE_TEXT_CHARS } from "../../shared/ax-snapshot";
 import { type Entry, fill, type LibraryStep, isFixed, putsValueInPath, readNames, type RunResult, type Target } from "../../shared/library";
-import { isWrite } from "../../shared/request-policy";
 import { shownText } from "../../shared/target";
 import { type BrowserDriver, type Inspected, mayHaveHappened, Refusal, UncertainError } from "./driver";
 import { type AgentTab, Gate, type GateDeps, loadFailure, messageOf, RefusedError, type RunControl, StoppedError, TabClosedError } from "./gate";
@@ -59,7 +58,6 @@ const OTHER_FOCUS = "an element has the focus, and none had it when this was rec
 const USED = "you used the tab, and this may not be the page that was recorded";
 const UNCERTAIN = "it may have been done, but the result is unknown: check the site before you run it again";
 const STOPPED = "the replay was stopped. An action already under way may still have gone through: check the site";
-const READS_ONLY = "only GET and HEAD requests can be run";
 const STILL_CHANGING = `the text was still changing, or the site still answering, after ${String(SETTLE_MS / 1000)} seconds`;
 const UNCHANGED = "the text did not change after what was done before it: it may not be the answer";
 const TOO_LONG = "the text is too long to tell whether it stopped changing";
@@ -136,9 +134,6 @@ class Replay {
         index = at;
         if (template.do === "read" && names.size === names.add(template.as).size) {
           throw new Error("another step reads under the same name");
-        }
-        if (template.do === "request" && isWrite(template.request.method)) {
-          throw new Error(READS_ONLY);
         }
         ready.push({ step: fill(template, all), template });
       }

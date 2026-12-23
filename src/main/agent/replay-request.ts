@@ -6,7 +6,7 @@
 import { decide } from "../../shared/agent-policy";
 import { DEFAULT_ANSWER_MS, type RequestStep } from "../../shared/library";
 import { answerTypeOf, asksPassword, hasGraphqlErrors, isSignInAddress, type RequestSpec } from "../../shared/request";
-import { mayChange } from "../../shared/request-policy";
+import { endOfChange, mayChange } from "../../shared/request-policy";
 import { SILENCE_MS } from "../../shared/stream";
 import { NetworkError, Refusal, SignInRedirect, UncertainError } from "./errors";
 import { type Gate, type RunControl, StoppedError, TabClosedError } from "./gate";
@@ -55,8 +55,26 @@ export class RequestReplay {
     await this.waitForPage(request);
     const call: Action = { name: "request", request, extract, endMarker, timeoutMs };
     const look = await gate.pass(call, () => undefined, () => this.look(request));
-    const answer = await this.answerTo(look, request, { endMarker, timeoutMs });
-    await this.take(step, name, look, answer);
+    const changes = mayChange(request, look.facts.pageUrl, look.facts.accounts);
+    const answer = await this.answerTo(look, request, changes, { endMarker, timeoutMs });
+    const end = changes ? endOfChange(answer, hasGraphqlErrors(request, jsonOf(answer.text))) : null;
+    if (end !== null && end !== "done") {
+      gate.doubt(look);
+    }
+    try {
+      // First, also when the end is in doubt: what came is kept.
+      await this.take(step, name, look, answer);
+    } catch (error) {
+      if (end === null || end === "refused") {
+        throw error;
+      }
+      // The site took the change: that its answer is not the one expected does not undo it.
+      const doubt = this.doubted(look);
+      throw error instanceof StoppedError ? error : doubt;
+    }
+    if (end === "uncertain") {
+      throw this.doubted(look);
+    }
   }
 
   private async look(request: RequestSpec): Promise<Look> {
@@ -92,10 +110,9 @@ export class RequestReplay {
   }
 
   /** The answer of the site, from a second try when the first one failed and changed nothing. */
-  private async answerTo(look: Look, request: RequestSpec, wait: { readonly endMarker: string | null; readonly timeoutMs: number }): Promise<Answer> {
+  private async answerTo(look: Look, request: RequestSpec, changes: boolean, wait: { readonly endMarker: string | null; readonly timeoutMs: number }): Promise<Answer> {
     const { gate, run } = this.deps;
-    const { pageUrl, accounts } = look.facts;
-    const changes = mayChange(request, pageUrl, accounts);
+    const { accounts } = look.facts;
     const attempt = async (one: Look): Promise<Answer | NetworkError> => {
       let answer: Answer | null = null;
       try {
@@ -103,11 +120,11 @@ export class RequestReplay {
           answer = await network.send(one.token ?? "", { ...wait, signal: run.signal, accounts });
         });
       } catch (error) {
-        if (error instanceof SignInRedirect) {
-          throw new SignInError();
-        }
         if (changes && !(error instanceof Refusal)) {
           throw this.doubted(one);
+        }
+        if (error instanceof SignInRedirect) {
+          throw new SignInError();
         }
         if (error instanceof NetworkError) {
           return error;
@@ -116,11 +133,11 @@ export class RequestReplay {
       }
       return answer as unknown as Answer;
     };
-    // The user agreed to one try.
-    const isFree = decide(look.facts).verdict === "allow";
+    // The user agreed to one try. What changes something is sent once, whoever allowed it.
+    const isFree = !changes && decide(look.facts).verdict === "allow";
     const first = await attempt(look);
     const isDown = first instanceof NetworkError || first.status >= 500;
-    if (changes && !(first instanceof NetworkError) && (isDown || first.status === 408 || first.end === "timeout")) {
+    if (changes && isDown) {
       throw this.doubted(look);
     }
     const again = isDown && isFree ? await this.lookAgain(look, request) : null;
