@@ -122,6 +122,13 @@ Décisions du 2026-12-23 (elles priment) :
   nouvelle demande, pour la même requête (champs variables déclarés mis à part). Après un résultat
   incertain ou un refus du site, elle redemande.
 
+Décision du 2026-12-23, la plus récente (elle prime sur tout ce qui précède à propos d'« Always ») :
+- **« Always » n'a aucune exclusion.** Il est proposé pour toute action à valider, paiement, suppression et
+  lot GraphQL compris, et une fois accordé l'action part sans demander. L'utilisateur a accepté en
+  connaissance de cause, « même pour un drop database ». Une règle couvre la même action (les mêmes
+  champs fixes), pas les autres. Aucun envoi n'est répété automatiquement dans une même exécution.
+- **HTTP/3** reste activé.
+
 ## Skills
 - `skills/browser` : agir dans la page (existant).
 - `skills/requests` (nouveau) : observer, comprendre, rejouer une requête ; références ; quand préférer
