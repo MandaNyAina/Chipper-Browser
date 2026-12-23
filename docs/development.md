@@ -93,7 +93,8 @@ account was read the page that sends counts as much as the site that gets it.
 
 An answer is read piece by piece in the page and looked at every 250 ms (`src/shared/stream.ts`): it ends when the
 site closes it, at the marker that was given, after 3 s without anything new once it began (a part, told as
-such), or at its time. A page too busy to answer for a second starts that silence again. Stop, closing the
+such), or at its time. A page too busy to answer for a second starts that silence again. One over 1 MiB
+is cut, and is a part too. Stop, closing the
 tab or the window, and quitting abort it. A chat that shows no request is followed with `read` and `settled`.
 
 ## Ad engine: timing, cost and failure policy

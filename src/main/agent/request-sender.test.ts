@@ -365,6 +365,48 @@ describe("a streamed answer", () => {
     expect(await answer).toMatchObject({ end: "silent" });
   });
 
+  it("gives what came when the page is busy at the end of its time, after one last look", async () => {
+    const { answer } = await streaming({ timeoutMs: 4000 });
+    browser.text = "one";
+    await vi.advanceTimersByTimeAsync(1000);
+    const working = { ...browser.page };
+    const busy = (): Promise<never> => new Promise((_resolve, reject) => setTimeout(() => { reject(new Error("no answer")); }, 5000));
+    let isTextBusy = true;
+    const text = (): Promise<string> => {
+      if (!isTextBusy) return Promise.resolve(browser.text);
+      isTextBusy = false;
+      return busy();
+    };
+    Object.assign(browser.page, { state: busy, text });
+    await vi.advanceTimersByTimeAsync(3000);
+    Object.assign(browser.page, { ...working, text });
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(await answer).toMatchObject({ end: "timeout", text: "one" });
+  });
+
+  it("fails when the page does not answer that last look either", async () => {
+    const { answer } = await streaming({ timeoutMs: 2000 });
+    const failed = failureOf(answer);
+    Object.assign(browser.page, { state: () => Promise.reject(new Error("no answer")) });
+    await vi.advanceTimersByTimeAsync(9000);
+    expect((await failed).message).toContain("does not respond");
+  });
+
+  it("that did not close is aborted, again if the page was busy, before another request goes", async () => {
+    const { answer } = await streaming({ endMarker: "[DONE]" });
+    const working = { ...browser.page };
+    let aborts = 0;
+    Object.assign(browser.page, {
+      abort: () => (++aborts < 3 ? Promise.reject(new Error("no answer")) : working.abort(FRAME, "")),
+      forget: () => Promise.reject(new Error("no answer")),
+    });
+    browser.text = "one [DONE]";
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await answer).toMatchObject({ end: "marker" });
+    expect(aborts).toBe(3);
+    expect(browser.state?.isSettled).toBe(true);
+  });
+
   it("Stop aborts it within one look", async () => {
     const { answer } = await streaming();
     browser.text = "one";

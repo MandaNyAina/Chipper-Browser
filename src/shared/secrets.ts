@@ -6,7 +6,7 @@
 
 import type { RequestRef } from "./request";
 import { holdsCard } from "./target";
-import { decoded, KEY } from "./trace";
+import { decoded, KEY, KEY_START } from "./trace";
 
 /** A shorter value is too common a text to be hidden everywhere. */
 const MIN_CHARS = 8;
@@ -22,6 +22,8 @@ const MAX_KEY_CHARS = 1024;
 /** JSON in JSON in an address. */
 const MAX_ESCAPES = 3;
 const MAX_NAME_CHARS = 200;
+/** At the end of a text that is cut: a card number may have begun. */
+const CARD_START = /\d(?:[ -]?\d){7,}[ -]?$/u;
 /**
  * Work for each character of a text, and for any text. Stored addresses, which all start alike, take
  * far less. Past it the whole text is hidden: a page must not hold the browser, nor get past the mask.
@@ -465,6 +467,12 @@ export class Masker {
       for (let left = 0; left <= bytes; left++) {
         const at = this.startAt(read.slice(0, read.length - left), others, budget);
         first = at === null ? first : Math.min(at, first ?? at);
+      }
+      // A longer run is hidden by `keySpans`, and is no card number.
+      const from = Math.max(0, read.length - MAX_KEY_CHARS);
+      const end = read.slice(from);
+      for (const at of [CARD_START.exec(end)?.index, KEY_START.exec(end)?.index]) {
+        first = at === undefined ? first : Math.min(from + at, first ?? from + at);
       }
     }
     return first;

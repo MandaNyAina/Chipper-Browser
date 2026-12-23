@@ -326,9 +326,24 @@ describe("a text whose end is missing", () => {
     ["a whole one", "id 7, secret/välue-1", `id 7, ${SHOWN}`],
     ["the start of a short one", "id 7, xy", "id 7, [secret]"],
     ["nothing of the kind", "id 7, 42", "id 7, 42"],
+    ["the start of a card number", "card 4111 1111", "card [secret]"],
+    ["with its separator", "card 4111-1111-", "card [secret]"],
+    ["and cut within an escape", "card 4111%201111%2", "card [secret]"],
+    ["fewer digits", "year 2026 123", "year 2026 123"],
+    ["digits that are not at the end", "id 12345678 a", "id 12345678 a"],
+    ["the start of a key", "key sk-ab1", "key [secret]"],
+    ["its prefix alone", '{"k":"ghp_', '{"k":"[secret]'],
+    ["the start of a signed token", "t=eyJhbGciOi.eyJz", "t=[secret]"],
+    ["a word that only holds a prefix", "a risk-free", "a risk-free"],
     ["the start of one, not at the end", "secret/v 42", "secret/v 42"],
   ])("%s", (_name, text, expected) => {
     expect(masker.maskPart(text, ["xyz"])).toBe(expected);
+  });
+
+  it("a long end full of prefixes takes a short time", () => {
+    const start = performance.now();
+    masker.maskPart(`${"sk-".repeat(300_000)}!${"1 ".repeat(300_000)}`, []);
+    expect(performance.now() - start).toBeLessThan(2000);
   });
 
   it("never shows the start of a secret that a second one overlaps", () => {

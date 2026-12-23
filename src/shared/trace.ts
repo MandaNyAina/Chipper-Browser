@@ -67,6 +67,10 @@ const SECRET_WORDS = /^(?:.* )?(?:(?:id|access|auth|refresh)?tokens?|passw(?:or)
 export const KEY =
   /(?<![\p{L}\p{N}])(?:[spr]k[-_](?=[\w-]*\d)[\w-]{16,}|gh[a-z]_\w{20,}|github_pat_\w{20,}|xox[a-z]-[\w-]{10,}|A[KS]IA[A-Z\d]{16}|AIza[\w-]{30,}|shp[a-z]{2}_\w{20,}|glpat-[\w-]{16,}|eyJ[\w-]{8,}\.eyJ[\w-]{8,})/u;
 
+/** The start of one of them, at the end of a text that is cut. */
+export const KEY_START =
+  /(?<![\p{L}\p{N}])(?:[spr]k[-_][\w-]*|gh[a-z]_\w*|github_pat_\w*|xox[a-z]-[\w-]*|A[KS]IA[A-Z\d]*|AIza[\w-]*|shp[a-z]{2}_\w*|glpat-[\w-]*|eyJ[\w-]*(?:\.[\w-]*)*)$/u;
+
 function addressOf(url: string): string {
   return url.split("#", 1)[0] ?? "";
 }

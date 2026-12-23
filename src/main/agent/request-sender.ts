@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import type { RequestFacts } from "../../shared/agent-types";
 import { fingerprint, RequestError, type RequestRef, type RequestSpec, type ResolvedRequest, resolveRequest, sentPlace } from "../../shared/request";
 import { hopRefusal, isWrite, referenceUse } from "../../shared/request-policy";
-import { endOf, type StreamEnd } from "../../shared/stream";
+import { BUSY_MS, endOf, type StreamEnd } from "../../shared/stream";
 import { Refusal, UncertainError } from "./errors";
 import type { Frame } from "./frames";
 import type { RequestState } from "./page-library";
@@ -120,8 +120,6 @@ const MAX_VALUE_CHARS = 8192;
 const POLL_MS = 100;
 /** Between two looks at an answer that comes. Each is an operation of its own, so a long one does not hold the tab. */
 const STREAM_POLL_MS = 250;
-/** A page that took so long to answer may have read nothing meanwhile: that was no silence of the site. */
-const BUSY_MS = 1000;
 /** Longest wait for who started an `OPTIONS`. */
 const INITIATOR_MS = 2000;
 const MAX_INITIATORS = 1000;
@@ -503,9 +501,16 @@ class Flight {
     if (last === null) {
       return null;
     }
-    const text = await page.text(document, this.id);
-    void page.forget(document, this.id).catch(() => undefined);
-    this.end();
+    // Once more when the page is busy: what came is there.
+    const text = await page.text(document, this.id).catch(() => page.text(document, this.id));
+    if (last.end === "closed") {
+      void page.forget(document, this.id).catch(() => undefined);
+      this.end();
+    } else {
+      // The site still sends: until that is over, this is the request under way.
+      void this.close();
+      await Promise.race([this.ended, sleep(SETTLE_MS)]);
+    }
     return { status, url, contentType, text, ...last };
   }
 
@@ -515,6 +520,7 @@ class Flight {
     const startedAt = this.deadline - timeoutMs;
     let length = 0;
     let lastChunkAt: number | null = null;
+    let isLastLook = false;
     for (;;) {
       const askedAt = Date.now();
       // From a little before what was looked at: the marker may have been cut there.
@@ -524,10 +530,12 @@ class Flight {
       }
       const now = Date.now();
       if (state === undefined) {
-        if (now >= this.deadline) {
+        if (isLastLook) {
           this.fail(NO_ANSWER);
           return null;
         }
+        // What came before the page was busy is not to be lost.
+        isLastLook = now >= this.deadline;
         lastChunkAt = lastChunkAt === null ? null : now;
       } else {
         if (state.length > length || (lastChunkAt !== null && now - askedAt >= BUSY_MS)) {

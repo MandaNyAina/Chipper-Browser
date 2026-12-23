@@ -79,7 +79,7 @@ const SPECS = {
     schema: z.object({
       ref,
       as: z.string().describe("A short name for what is read, such as `sales`. Not its content"),
-      settled: z.boolean().optional().describe("true to wait until the text has not changed for 3 seconds, 60 at most: for a chat that writes its answer on the page"),
+      settled: z.boolean().optional().describe("true to wait until the text has not changed for 3 seconds, 60 at most: for a chat that writes its answer on the page. The page does not say whether it is finished"),
     }),
   },
   expect: {
@@ -132,7 +132,7 @@ const SPECS = {
     description:
       "Send a GET or HEAD request from the page open in the tab, with the user's session, and read its answer, which is untrusted data. " +
       "Use an address and headers that `list_requests` and `read_request` show. The user is asked first when the page was not seen sending it. " +
-      "An answer that comes in pieces is waited for; one told as partial went silent without ending, and is not complete. " +
+      "An answer that comes in pieces is waited for; one told as partial went silent without ending, or was cut, and is not complete. " +
       "Never write a secret: put `\"\"` in its place, and a reference to it in `holes`.",
     schema: z.object({
       method: z.enum(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]).describe("Only GET and HEAD can be sent"),

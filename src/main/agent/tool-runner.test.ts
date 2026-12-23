@@ -31,9 +31,11 @@ let isAgreed: boolean;
 /** What the element says at each read. The last one stays. */
 let texts: string[];
 let reads: number;
+/** How long each read takes. The last one stays. */
+let delays: number[];
 
 beforeEach(() => {
-  [texts, reads] = [["Hello"], 0];
+  [texts, reads, delays] = [["Hello"], 0, [0]];
   sources = [`${ACCOUNT}/`];
   trace = new TraceRecorder();
   answer = { status: 200, url: `${ACCOUNT}/api/list`, contentType: "application/json", text: '{"list":[{"id":7,"name":"One"}],"next":null}', end: "closed", isCut: false };
@@ -62,9 +64,11 @@ beforeEach(() => {
     sources: () => [],
     snapshot: () => Promise.resolve("e1 log"),
     targetFor: () => Promise.resolve(null),
-    readRegion: () => {
+    readRegion: async () => {
       reads += 1;
-      return Promise.resolve((texts.length > 1 ? texts.shift() : texts[0]) ?? "");
+      const delay = (delays.length > 1 ? delays.shift() : delays[0]) ?? 0;
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+      return (texts.length > 1 ? texts.shift() : texts[0]) ?? "";
     },
   } as unknown as BrowserDriver;
   const tab: AgentTab = { webContentsId: 1, driver, owns: () => true, closed: () => false, hold: () => undefined, release: () => undefined };
@@ -200,6 +204,21 @@ describe("request", () => {
     expect(prepared.at(-1)?.answers.size).toBe(0);
   });
 
+  it("one that was cut is a part, told first, and nothing of it is kept", async () => {
+    answer = { ...answer, text: answer.text.slice(0, -5), isCut: true };
+    const extract = [{ path: "list.0.id", as: "id" }];
+    const { ok, content, step } = await tools.execute("request", { ...LIST, extract });
+    expect(ok).toBe(true);
+    expect(content.split("\n")[0]).toMatch(/^Partial answer: .*cut/u);
+    expect(content).toContain("id: could not be read: the answer was cut");
+    expect(content).not.toContain("not found");
+    expect(step.summary).toContain("partial");
+    answer = { ...answer, text: '{"list":[{"id":7}]}' }; // Even when it can be read.
+    await tools.execute("request", { ...LIST, extract });
+    await tools.execute("request", LIST);
+    expect(prepared.at(-1)?.answers.size).toBe(0);
+  });
+
   it("a failure is told, and one that left blocks what could be saved", async () => {
     failure = new Refusal("the page changed: nothing was sent");
     expect(await tools.execute("request", LIST)).toMatchObject({ ok: false, content: expect.stringContaining("nothing was sent") as string });
@@ -229,7 +248,8 @@ describe("a read that waits for the text to settle", () => {
     expect(outcome).toBeNull();
     await vi.advanceTimersByTimeAsync(3000);
     expect(outcome).toMatchObject({ ok: true, content: expect.stringContaining("The answer is 42") as string });
-    expect(outcome).not.toMatchObject({ content: expect.stringContaining("still changing") as string });
+    const { content } = outcome as unknown as { content: string };
+    expect(content.split("\n")[0]).toBe("The text did not change for 3 seconds. The page does not say whether it is finished.");
   });
 
   it("gives what is there after 60 seconds, and says that it still changes", async () => {
@@ -253,11 +273,21 @@ describe("a read that waits for the text to settle", () => {
     expect(reads).toBe(before);
   });
 
+  it("a page too busy to answer at once starts the 3 seconds again", async () => {
+    delays = [0, 0, 1500, 1500, 0];
+    let isOver = false;
+    void tools.execute("read", READ).then(() => (isOver = true));
+    await vi.advanceTimersByTimeAsync(7000); // The second slow read ends at 5 s.
+    expect(isOver).toBe(false);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(isOver).toBe(true);
+  });
+
   it("says when the text is too long to tell", async () => {
     texts = ["x".repeat(MAX_PAGE_TEXT_CHARS)];
     const reading = tools.execute("read", READ);
     await vi.advanceTimersByTimeAsync(4000);
-    expect((await reading).content.split("\n")[0]).toContain("cut");
+    expect((await reading).content.split("\n")[1]).toContain("cut");
   });
 
   it("cannot be saved yet: a replay would not wait", async () => {

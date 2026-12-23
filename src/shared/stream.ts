@@ -5,6 +5,8 @@ export type StreamEnd = "closed" | "marker" | "silent" | "timeout";
 
 /** So long without anything new, it is taken as over, but not as whole. */
 export const SILENCE_MS = 3000;
+/** A page that took so long to answer may have read or written nothing meanwhile: that was no silence. */
+export const BUSY_MS = 1000;
 
 export interface StreamState {
   /** In ms since the epoch, like all times here. */
