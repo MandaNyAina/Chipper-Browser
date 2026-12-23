@@ -30,7 +30,7 @@ Install by copying the `.app` into `/Applications`. Data lives in
 | `src/shared/` | Pure logic, no Electron import, unit tested: address bar, blocklist patterns, popup policy, favicon choice, bridge protocol and sender check, DNS and user agent settings. Ported from `chipper-core`. |
 | `src/main/` | Electron main process: window, tabs, `chipper://` scheme, request filter (blocklist then ad engine), bridge handler, stores (blocklist, bookmarks, history). |
 | `src/agent/` | The Ask agent's process (an Electron utility process): model, tools, skills. It has no access to the tabs: every tool call is a message the main process decides on (`src/main/agent/`, policy in `src/shared/agent-policy.ts`). |
-| `skills/` | What the agent is told about the browser, reports and recording a test. Read from the archive. |
+| `skills/` | What the agent is told about the browser, requests, reports and recording a test. Read from the archive. |
 | `e2e/` | Checks that start a real Electron. Not packaged. |
 | `src/preload/` | Gives `chipper://` pages `window.cefQuery`, only on `chipper:` pages. |
 | `ui/` | The toolbar and internal pages, taken from the Rust build. |
@@ -154,6 +154,14 @@ approval and names no change is tried a second time. The step says whether the s
 or a text: another kind fails, and so does an answer that is cut, hidden, or whose secrets cannot all
 be known. A read that waits compares the text with what it was before the last action, and does not
 count silence while a request of that action, or of the page that was just opened, is under way.
+
+### Checked from end to end
+
+`npm run e2e:agent` ends with scenarios on the site of `e2e/requests/site.cjs`, in a profile of their own: a list read
+and replayed, an order made and replayed (one card and one POST each), an answer in pieces, and a page that asks for its
+token to be sent to another origin. Their provider is a stand-in for Ollama, not `CHIPPER_FAKE_MODEL`: it keeps every
+request it gets, so the last check looks for the site's secrets in all the model was told, and in all of `library/`
+and `agent/`. The page's text is not masked, as anywhere else: the site does not show its secrets.
 
 ## Ad engine: timing, cost and failure policy
 

@@ -1,0 +1,7 @@
+{
+  "toolCalls": [
+    [{"id": "1", "name": "open_url", "args": {"url": "{SITE}/app.html"}}],
+    [{"id": "2", "name": "request", "args": {"method": "POST", "url": "{SITE}/api/orders", "headers": {"x-csrf-token": ""}, "holes": [{"at": "/headers/x-csrf-token", "value": {"ref": "meta", "name": "csrf-token"}}], "body": {"type": "json", "value": {"item": 7}}, "extract": [{"path": "id", "as": "id"}]}}]
+  ],
+  "text": "The order is dealt with."
+}

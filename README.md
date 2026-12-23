@@ -34,7 +34,8 @@ Plus vous enregistrez de tâches répétitives, moins vous avez à payer le mod�
 - 🧩 **Des briques réutilisables** : l'agent peut lancer vos actions enregistrées au lieu de recommencer. Un fichier se copie dans un autre profil de Chipper.
 - 🔑 **Votre modèle, vos clés** : Anthropic, OpenAI, Amazon Bedrock, OpenRouter, ou Ollama sur votre Mac.
 - ✋ **Vous gardez la main** : envoyer, acheter ou supprimer demande votre accord. C'est le navigateur qui l'impose, pas le modèle. « Always » retient un choix, révocable.
-- 📋 **Des compétences livrées** : navigation, rapports, tests de bout en bout.
+- 🔁 **Par les clics ou par les requêtes du site** : l'agent peut lire une liste ou créer un élément avec les requêtes que le site utilise lui-même, sans connaître la valeur de vos jetons repérés.
+- 📋 **Des compétences livrées** : navigation, requêtes, rapports, tests de bout en bout.
 
 ## Et un navigateur qui se protège
 
@@ -44,7 +45,7 @@ Plus vous enregistrez de tâches répétitives, moins vous avez à payer le mod�
 - 🎬 **Lecture vidéo complète** : H.264, AAC et HLS fonctionnent.
 - 🙈 **Ni compte, ni synchronisation, ni télémétrie, ni gestionnaire de mots de passe.** Sans fournisseur configuré, l'agent n'existe pas.
 
-**À venir, pas encore disponible** : agir par les requêtes des sites (XHR), réparer automatiquement une action cassée, piloter Chipper depuis un autre assistant (MCP), et lancer la bibliothèque depuis une API ou un pipeline.
+**À venir, pas encore disponible** : réparer automatiquement une action cassée, piloter Chipper depuis un autre assistant (MCP), et lancer la bibliothèque depuis une API ou un pipeline.
 
 ## Ce que ça donne
 
@@ -87,7 +88,7 @@ Rien d'autre que ceci, et c'est tout :
 | Les noms de domaine visités | Cloudflare (DNS chiffré, repli sur le résolveur du système) | Certains résolveurs ne savent pas résoudre les hôtes des lecteurs vidéo |
 | L'icône d'un site que vous visitez | L'hôte de ce site, sans cookie ni référent, hôtes publics en HTTPS seulement | Afficher le favicon |
 | Votre demande, quand vous validez « Ask » sans fournisseur configuré | claude.ai | Poser la question |
-| Avec l'agent : votre demande **et le contenu des pages qu'il lit** (texte, parfois captures d'écran), la conversation, ses notes et vos réponses à ses questions | Le fournisseur que vous avez choisi : Anthropic, OpenAI, Amazon Bedrock ou OpenRouter. Avec Ollama sur votre Mac **et un modèle local**, tout reste sur la machine ; un modèle `-cloud` d'Ollama transmet tout aux serveurs d'Ollama ; si vous donnez l'adresse d'un autre ordinateur, tout part vers lui | Faire travailler le modèle |
+| Avec l'agent : votre demande **et le contenu des pages qu'il lit** (texte, parfois captures d'écran), les requêtes de ces pages et leurs réponses quand il les consulte, secrets repérés masqués, la conversation, ses notes et vos réponses à ses questions | Le fournisseur que vous avez choisi : Anthropic, OpenAI, Amazon Bedrock ou OpenRouter. Avec Ollama sur votre Mac **et un modèle local**, tout reste sur la machine ; un modèle `-cloud` d'Ollama transmet tout aux serveurs d'Ollama ; si vous donnez l'adresse d'un autre ordinateur, tout part vers lui | Faire travailler le modèle |
 
 L'historique, les favoris et la liste de blocage ne quittent **jamais** la machine. Si vous ne voulez pas du DNS chiffré, c'est une seule ligne à retirer dans `src/main/main.ts`.
 
@@ -99,13 +100,23 @@ L'historique, les favoris et la liste de blocage ne quittent **jamais** la machi
 
 **Ce qu'il fait seul** : lire, faire défiler, suivre un lien, remplir un champ, lancer une recherche.
 
-**Ce qu'il demande d'abord** : envoyer un formulaire, acheter, publier, supprimer, utiliser un bouton qu'il ne reconnaît pas, retenir une note pour plus tard. Vous répondez **Yes**, **No** ou **Always**. « Always » est proposé pour toute action, paiement et suppression compris, et ne vaut que pour cette action-là : le même bouton sur la même page (et la même ligne d'une liste), le même texte, ou la même requête, dont seuls les champs que vous cochez peuvent changer. La carte dit ce qui sera couvert. Un achat a un montant maximum quand le total est lisible. Tout se révoque dans les réglages. Sans réponse, rien ne se passe.
+**Ce qu'il demande d'abord** : envoyer un formulaire ou une requête qui peut modifier quelque chose, acheter, publier, supprimer, utiliser un bouton qu'il ne reconnaît pas, retenir une note pour plus tard. Vous répondez **Yes**, **No** ou **Always**. « Always » est proposé pour toute action, paiement et suppression compris, et ne vaut que pour cette action-là : le même bouton sur la même page (et la même ligne d'une liste), le même texte, ou la même requête, dont seuls les champs que vous cochez peuvent changer. La carte dit ce qui sera couvert. Un achat a un montant maximum quand le total est lisible. Tout se révoque dans les réglages. Sans réponse, rien ne se passe.
 
 **Ce qu'il ne fait jamais** : lire ou remplir un mot de passe ou un numéro de carte reconnu comme tel, ouvrir de lui-même une adresse `localhost`, de votre réseau privé, d'un fichier ou d'une page `chipper://` (voir [les limites](#limites-à-connaître)), agir dans vos propres onglets. Pour une connexion, il vous passe la main.
 
 **Mes comptes.** L'agent partage vos sessions connectées. Listez dans les réglages les sites où sont vos données (par exemple `admin.shopify.com`) : dès qu'il en a lu un, tout ce qui part vers un autre site demande votre accord, jusqu'à la fin de la conversation.
 
 Les conversations, les notes et les rapports restent dans `agent/`, dans le dossier de l'application, en clair mais lisibles par votre seul compte macOS. Les conversations se suppriment depuis le panneau.
+
+### Agir par les requêtes d'un site
+
+Beaucoup de pages chargent leurs données par des requêtes (XHR, `fetch`, GraphQL). L'agent peut consulter celles que la page de son onglet a envoyées, puis en envoyer de semblables **depuis cette page**, avec votre session. C'est souvent plus fiable que des clics pour une liste ou un tableau. Demandez-le (« passe par les requêtes »), ou laissez-le choisir.
+
+- **Lire** : une requête `GET` ou `HEAD` semblable à une requête que la page a envoyée part en général sans question. Une autre demande votre accord.
+- **Modifier** : `POST`, `PUT`, `PATCH` et `DELETE` demandent toujours votre accord, sauf « Always ». La carte montre l'adresse, les en-têtes et le contenu. Chipper n'envoie jamais deux fois une modification de lui-même. Si le résultat est inconnu, il le dit.
+- **Vos secrets** : cookies, jetons et valeurs stockées par le site sont masqués quand ils sont reconnus. L'agent n'écrit que leur nom, par exemple « le jeton `csrf-token` de la page », et le navigateur met la valeur au moment de l'envoi. Jamais dans une adresse, jamais vers un autre site que le leur, sauf là où la page elle-même a été vue l'envoyer.
+- **Réponses en plusieurs morceaux** (chat, flux) : elles sont attendues jusqu'au bout, 60 secondes par défaut et 300 au plus. Après 3 secondes de silence, la réponse est dite « partielle », jamais complète.
+- **Enregistrer** : une requête devient une étape d'une **action**, relancée sans IA. Le fichier contient le nom des secrets reconnus, pas leur valeur ; au moindre doute sur une valeur, la tâche ne s'enregistre pas. Un test n'accepte pas de requête : il vérifie le site par la page.
 
 ### Actions et tests enregistrés
 
@@ -128,8 +139,13 @@ La décision de demander est prise par le navigateur, pas par le modèle : une p
 - **Saisie enregistrée à la frappe.** Certaines pages enregistrent ou envoient ce qu'on tape sans bouton d'envoi. L'agent remplit un champ sans demander : rien ne peut alors l'arrêter. Chaque saisie de l'agent apparaît dans les étapes. Pour une entrée enregistrée qu'il lance, l'étape montre les valeurs qu'il a données ; le reste du texte tapé se voit dans `chipper://library`, et dans la question quand l'entrée doit demander votre accord.
 - **Un site peut mentir sur ses boutons.** Un lien ou un onglet au libellé anodin qui supprime quelque chose passe sans question.
 - **Un site peut mentir sur son total.** Le montant maximum d'un « Always » se compare au total affiché par la page, pas à celui qui sera débité ni à ce que contient une requête.
-- **« Always » n'a pas d'exception.** Une fois accordé, l'action part sans question aux lancements suivants, même irréversible, même après un résultat inconnu ou un refus du site. Sans total lisible, un achat n'a pas de maximum. Seule une même exécution ne refait rien d'elle-même après un tel résultat.
+- **« Always » n'a pas d'exception.** Une fois accordé, l'action part sans question aux lancements suivants, même irréversible, même après un résultat inconnu ou un refus du site. Sans total lisible, un achat n'a pas de maximum. Seule une même exécution ne refait rien d'elle-même après un tel résultat. Une action couverte qui a réussi, elle, peut être refaite par l'agent sans question.
 - **« Always » sur un bouton ne regarde pas le contenu.** Accordé à un bouton « Send », il couvre tous les envois suivants par ce bouton sur cette page, quel que soit le texte. De même, un champ de requête que vous laissez libre peut emporter n'importe quelle donnée du compte lu.
+- **Le masquage des secrets est fait au mieux, sans garantie.** Il couvre les requêtes et leurs réponses : valeurs des cookies, du stockage du site et des en-têtes d'authentification, numéros de carte, clés et longues suites d'aspect aléatoire. Peuvent rester visibles pour le modèle, donc pour votre fournisseur : un secret court, un secret que le site écrit sous une forme inconnue de Chipper, un secret qui ressemble à un identifiant ordinaire (UUID ou 24 caractères hexadécimaux) et qui n'a été vu nulle part ailleurs, un mot de passe dont le champ a disparu avant d'être repéré. Le texte affiché par une page n'est pas masqué ainsi : un jeton écrit en clair à l'écran est lu comme le reste. À l'inverse, une valeur anodine peut être masquée. Vos données elles-mêmes (noms, commandes, montants) ne sont pas des secrets : elles sont lues.
+- **Toutes les requêtes ne sont pas vues.** Celles des workers et des cadres d'autres sites, comme un module de paiement, ne le sont pas, ni celles envoyées pendant que vous avez la main. Les WebSockets ne sont pas suivis.
+- **Un jeton peut partir à un endroit inattendu de son propre site.** Si la page n'a pas été vue l'envoyer là, la carte le dit et nomme la destination. Si vous acceptez, il part, y compris vers un autre sous-domaine du même site. Le risque : un modèle trompé par une page peut choisir un endroit où ce jeton sera enregistré ou visible par d'autres. En cas de doute, répondez **No**.
+- **Une modification peut, rarement, arriver deux fois.** Le navigateur peut renvoyer de lui-même une requête dont la connexion se coupe. Chipper l'empêche pour la page de l'agent en HTTP/1.1 et HTTP/2, pas en HTTP/3 (resté actif et non testé), ni si un autre onglet ou un worker interroge le même site au même instant. À l'inverse, sur une page très occupée, une modification peut être refusée : rien n'est alors envoyé.
+- **Une requête enregistrée casse quand le site change.** Ces requêtes ne sont pas prévues pour vous : le site peut les changer sans prévenir. L'action échoue alors, sans réparation automatique : refaites la tâche. Certains sites signent leurs requêtes ou bloquent les automates ; il faut alors passer par la page.
 - **Une adresse peut transporter des données.** Avant la lecture d'un compte listé, le modèle peut glisser une information dans le chemin d'une adresse, ou dans les paramètres d'un site déjà visité. Après, une redirection ouverte sur le site du compte peut encore faire sortir de l'information.
 - **Réseau privé.** Le refus porte sur les adresses que l'agent demande à ouvrir et sur les pages qu'il lit. Une page publique peut quand même, par une redirection ou un script, envoyer une requête à `localhost` ou à une machine de votre réseau, comme dans tout onglet ; l'agent refuse alors de lire la page obtenue, mais la requête est partie. Un nom de domaine public qui pointe vers une machine de votre réseau n'est pas reconnu.
 - **Stop n'annule pas l'action en cours.** Un clic déjà parti peut aboutir : vérifiez sur le site.
@@ -179,6 +195,7 @@ npm test             # tests unitaires (vitest)
 npm run typecheck    # tsc --noEmit, mode strict
 npm run lint         # eslint, règles strictes avec types
 npm run e2e:agent    # l'agent de bout en bout : vraie application, pages locales, modèle scripté
+npm run e2e:requests # les requêtes, sur un site local, dans un vrai Electron
 npm run e2e:packaged # l'agent dans l'application empaquetée (après npm run package)
 ```
 
@@ -194,7 +211,7 @@ Les données de l'application vivent dans `~/Library/Application Support/Chipper
 │                 filtre de requêtes (liste perso, puis moteur de pub), magasins
 ├─ src/agent/     processus de l'agent : modèle et outils, sans accès aux onglets
 ├─ src/preload/   donne `window.cefQuery` aux pages chipper:// uniquement
-├─ skills/        consignes fournies à l'agent : navigateur, rapport, test d'un site
+├─ skills/        consignes fournies à l'agent : navigateur, requêtes, rapport, test d'un site
 └─ ui/            barre d'outils et pages internes (accueil, blocage, historique, agent,
                   bibliothèque, réglages)
 ```
@@ -208,7 +225,7 @@ Chipper a d'abord été écrit en Rust sur CEF, dont les binaires ne lisent pas 
 Chipper est un projet personnel, utilisable au quotidien mais jeune. Ce qui n'est pas fait ou pas parfait :
 
 - **Pas encore porté** depuis l'ancienne version Rust : la liste de suggestions de la barre d'adresse, la règle « tab-under » (redirection d'onglet par une pub) et le filtrage cosmétique. Le blocage est réseau seulement.
-- **Agent, actions et tests** : essayés avec un modèle scripté et des pages locales, pas encore avec un vrai fournisseur ni sur de vrais sites.
+- **Agent, requêtes, actions et tests** : essayés avec un modèle scripté et des pages locales, pas encore avec un vrai fournisseur ni sur de vrais sites.
 - **Téléchargements refusés** en bloc : il n'y a pas encore de confirmation.
 - **Lecteurs vidéo** : Vidzy, Uqload, Filmoon et Dood sont testés et lisent ; **Voe ne démarre pas** (cause pas encore trouvée) et Dood peut demander une vérification Cloudflare.
 - **Distribution** : signature ad hoc, pas de notarisation, chiffrement des cookies désactivé (il déclencherait une demande de trousseau à chaque build).

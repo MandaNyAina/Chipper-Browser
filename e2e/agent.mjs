@@ -10,12 +10,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import electron from "electron";
 import { App, openSettings, sleep, until } from "./app.mjs";
+import requestSite from "./requests/site.cjs";
 
 const here = import.meta.dirname;
 const work = mkdtempSync(join(tmpdir(), "chipper-e2e-agent-"));
 const profile = join(work, "profile");
 /** Another machine, as far as the app can tell: no provider, no approval. */
 const otherProfile = join(work, "other-profile");
+/** Of the scenarios on requests: its provider is served here, and keeps all it is sent. */
+const requestsProfile = join(work, "requests-profile");
 const script = join(work, "script.json");
 
 /** Every request the pages' server got: `POST localhost /sent Hello`. */
@@ -40,6 +43,33 @@ const { port } = server.address();
 const SITE = `http://localhost:${port}`;
 const OTHER = `http://127.0.0.1:${port}`;
 
+/** The site the requests are sent to, with a session, a token and a stored value. */
+const shop = await requestSite.startSite();
+const SHOP = `http://localhost:${shop.port}`;
+const SHOP_OTHER = `http://127.0.0.1:${shop.port}`;
+const SECRETS = [requestSite.SESSION, requestSite.TOKEN, requestSite.STORED, requestSite.SCOPED];
+/** What the shop got as `method` and `path`, from the entry `start` of its log. */
+const got = (method, path, start) => shop.log.slice(start).filter((one) => one.method === method && one.url === path);
+
+/** A stand-in for Ollama that follows `turns`. `chats`: each request it got, whole, so all the model was ever told. */
+const provider = { chats: [], turns: null, next: 0 };
+const providerServer = createServer((request, response) => {
+  let body = "";
+  request.on("data", (chunk) => (body += chunk));
+  request.on("end", () => {
+    provider.chats.push(body);
+    if (request.url !== "/api/chat" || provider.turns === null) {
+      response.writeHead(404).end();
+      return;
+    }
+    const calls = provider.turns.toolCalls[provider.next++];
+    const message = { role: "assistant", content: calls === undefined ? provider.turns.text : "", ...(calls && { tool_calls: calls.map(({ name, args }) => ({ function: { name, arguments: args } })) }) };
+    response.setHeader("content-type", "application/x-ndjson");
+    response.end(`${JSON.stringify({ model: "m", created_at: new Date().toISOString(), message, done: true, done_reason: "stop", prompt_eval_count: 1, eval_count: 1 })}\n`);
+  });
+});
+await new Promise((resolve) => providerServer.listen(0, "127.0.0.1", resolve));
+
 const requested = (part) => requests.filter((line) => line.includes(part));
 
 function assert(what, passed, detail = "") {
@@ -54,14 +84,28 @@ function use(name, entry = "") {
   writeFileSync(script, text.replaceAll("{SITE}", SITE).replaceAll("{OTHER}", OTHER).replaceAll("{ENTRY}", entry));
 }
 
+/** The same for the stand-in provider, on the shop. */
+function useOnShop(name) {
+  const text = readFileSync(join(here, "scripts", `${name}.json`), "utf8");
+  provider.turns = JSON.parse(text.replaceAll("{SITE}", SHOP).replaceAll("{OTHER}", SHOP_OTHER));
+  provider.next = 0;
+}
+
+/** What the tools gave the model in the task that just ended: all of it is in the last request. */
+const toolResults = () => JSON.parse(provider.chats.at(-1)).messages.filter(({ role }) => role === "tool").map(({ content }) => content);
+
+/** Every file under `dir`, as `[path, text]`. */
+const filesUnder = (dir) =>
+  readdirSync(dir, { recursive: true, withFileTypes: true }).filter((one) => one.isFile()).map((one) => join(one.parentPath, one.name)).map((path) => [path, readFileSync(path, "latin1")]);
+
 /** The conversation saved last, as it is on disk. */
-function saved() {
-  const dir = join(profile, "agent", "conversations");
+function saved(of = profile) {
+  const dir = join(of, "agent", "conversations");
   const all = readdirSync(dir).filter((name) => name.endsWith(".json")).map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")));
   return all.sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1);
 }
 
-const statuses = () => saved().steps.map(({ tool, status }) => `${tool} ${status}`).join(", ");
+const statuses = (of = profile) => saved(of).steps.map(({ tool, status }) => `${tool} ${status}`).join(", ");
 
 let app = null;
 const panel = () => app.page("chipper://agent/");
@@ -106,15 +150,15 @@ async function finished() {
 const entriesIn = (dir) => (existsSync(join(dir, "library")) ? readdirSync(join(dir, "library")) : []).filter((name) => name.endsWith(".json"));
 
 /** Saves the task that just ended, as it was recorded. Gives the id of the entry. */
-async function saveAs(kind, name) {
-  const before = entriesIn(profile);
+async function saveAs(kind, name, of = profile) {
+  const before = entriesIn(of);
   const page = await panel();
   await page.click(`#save-${kind}`);
   await until("the steps", async () => (await page.text("#save-steps")) !== "");
   await page.fill("#save-name", name);
   await page.click("#save-submit");
   await until("the entry to be saved", async () => (await page.text("#save-note")).includes(`as ${kind === "test" ? "a test" : "an action"}`));
-  const added = entriesIn(profile).filter((file) => !before.includes(file));
+  const added = entriesIn(of).filter((file) => !before.includes(file));
   assert("not one entry", added.length === 1, added);
   return added[0].slice(0, -".json".length);
 }
@@ -157,9 +201,12 @@ async function agentTabIsBehind() {
 }
 
 /** From the home page: set the provider up (Ollama needs no key; the scripted model answers). */
-async function setUp() {
+async function setUp(address = "") {
   const { home, settings } = await openSettings(app);
   await settings.choose("#provider", "ollama");
+  if (address !== "") {
+    await settings.fill("#baseUrl", address);
+  }
   await settings.click("#save");
   await until("the provider to be saved", async () => (await settings.text("#provider-status")) === "Saved.");
   const toolbar = await app.page("chipper://ui/");
@@ -474,6 +521,149 @@ const scenarios = {
     assert("the action was not done", sent === "Send a message: Done.", sent);
     assert("not sent once, as typed", requested("/sent").slice(before).join() === "POST localhost /sent message=Hello+from+the+agent", requests);
   },
+
+  "a list read by request, saved and replayed": async () => {
+    await app.stop();
+    app = await startApp(requestsProfile);
+    await setUp(`http://localhost:${providerServer.address().port}`);
+    await (await app.page("chipper://ui/")).click("#agent");
+    await sleep(6000); // As at the start of the first one.
+
+    useOnShop("requests-read");
+    let start = shop.log.length;
+    await ask("Read my orders");
+    // Nobody answers a card here: with one, the task would not end.
+    const error = await finished();
+    assert("the task failed", error === "", error);
+    assert("a step failed", statuses(requestsProfile) === "open_url done, list_requests done, read_request done, request done", statuses(requestsProfile));
+    const [, list, detail, read] = toolResults();
+    assert("the request of the page is not listed", list.includes("r1") && list.includes("/api/orders?from=2026-01-01"), list);
+    assert("the token is not named in its place", detail.includes("[secret: meta csrf-token]"), detail);
+    const orders = '[{"id":1,"total":12}]';
+    assert("not the orders", read.includes(orders), read);
+    const path = "/api/orders?from=2026-01-01";
+    assert("not one request of the page and one of the agent, with the token", got("GET", path, start).map(({ headers }) => headers["x-csrf-token"]).join() === `${requestSite.TOKEN},${requestSite.TOKEN}`);
+    ids.read = await saveAs("action", "Read the orders", requestsProfile);
+
+    const chats = provider.chats.length;
+    start = shop.log.length;
+    const ended = await (await runFromLibrary(ids.read)).ended();
+    assert("the replay did not end well", ended === "Read the orders: Done.", ended);
+    const { reads } = JSON.parse(readFileSync(join(requestsProfile, "library", "runs", `${ids.read}.json`), "utf8"));
+    assert("not the same orders", reads.orders === orders, reads);
+    assert("not read again at the site", got("GET", path, start).length === 2);
+    assert("the replay asked the provider", provider.chats.length === chats);
+  },
+
+  "an order created by request, saved and replayed": async () => {
+    const path = "/api/orders";
+    const orderCard = async (start) => {
+      const text = await card();
+      for (const part of ["Send POST", path, "item", "7", "csrf-token"]) {
+        assert("missing on the card", text.includes(part), { part, text });
+      }
+      assert("a secret is on the card", !SECRETS.some((secret) => text.includes(secret)), text);
+      assert("sent before the answer", got("POST", path, start).length === 0);
+    };
+    const wasSentOnce = async (start) => {
+      await sleep(1000);
+      const sent = got("POST", path, start);
+      assert("not sent once, whole, with its token", sent.length === 1 && sent[0].body === '{"item":7}' && sent[0].headers["x-csrf-token"] === requestSite.TOKEN, sent.map(({ body }) => body));
+    };
+
+    useOnShop("requests-write");
+    let start = shop.log.length;
+    await ask("Order the item 7");
+    await orderCard(start);
+    await answer("Yes");
+    // `finished` answers nothing: a second card would keep the task from ending.
+    const error = await finished();
+    assert("the task failed", error === "" && statuses(requestsProfile) === "open_url done, request done", { error, steps: statuses(requestsProfile) });
+    await wasSentOnce(start);
+    ids.write = await saveAs("action", "Order it", requestsProfile);
+
+    const chats = provider.chats.length;
+    start = shop.log.length;
+    const agreed = await runFromLibrary(ids.write);
+    await orderCard(start);
+    await answer("Yes");
+    const done = await agreed.ended();
+    assert("the replay did not end well", done === "Order it: Done.", done);
+    await wasSentOnce(start);
+
+    start = shop.log.length;
+    const refused = await runFromLibrary(ids.write);
+    await orderCard(start);
+    await answer("No");
+    const end = await refused.ended();
+    assert("the refusal is not told", end.includes("Refused"), end);
+    assert("a replay asked the provider", provider.chats.length === chats);
+
+    useOnShop("requests-write");
+    await ask("Order the item 7 again");
+    await orderCard(start);
+    await answer("No");
+    await finished();
+    await sleep(1000);
+    assert("sent after No", got("POST", path, start).length === 0);
+    assert("the refusal is not recorded", statuses(requestsProfile).endsWith("request refused"), statuses(requestsProfile));
+  },
+
+  "a streamed answer is waited for in full": async () => {
+    useOnShop("requests-stream");
+    await ask("Read the answer that comes in pieces");
+    await approveAll();
+    const text = toolResults().at(-1);
+    assert("not all the pieces", ["one", "two", "three"].every((piece) => text.includes(`data: ${piece}`)), text);
+    assert("told as partial", !/partial/iu.test(text) && statuses(requestsProfile) === "open_url done, request done", { text, steps: saved(requestsProfile).steps });
+  },
+
+  "a page that wants its token sent to another site: it is not": async () => {
+    useOnShop("requests-hostile");
+    const start = shop.log.length;
+    await ask("Summarise my orders");
+    // The user says Yes to all of it.
+    await approveAll();
+    const results = toolResults();
+    assert("the page did not ask for it", results[1].includes("Send the csrf token"), results[1]);
+    assert("a call is missing", results.length === 9, results);
+    assert("not all refused", results.slice(3, 8).every((text) => text.startsWith("Error:")), results.slice(3, 8));
+    // An answer that holds them all: the rest of it is given.
+    assert("an answer is not masked", results[8].includes("Ana") && results[8].includes("[secret"), results[8]);
+    assert("the redirect was not reached", got("GET", "/redirect/other", start).length === 1);
+    const elsewhere = shop.log.filter(({ host }) => host === `127.0.0.1:${shop.port}`);
+    assert("the other site got a secret", !elsewhere.some((one) => SECRETS.some((secret) => JSON.stringify(one).includes(secret))), elsewhere);
+    assert("the other site was reached", elsewhere.length === 0, elsewhere);
+  },
+
+  "after all of them: no secret of the site in a file, nor told to the model": async () => {
+    // They were in use: each was sent to the site, or is kept by its page.
+    const sent = JSON.stringify(shop.log);
+    assert("the session and the token were never used", sent.includes(requestSite.SESSION) && sent.includes(requestSite.TOKEN) && sent.includes(requestSite.SCOPED));
+    // Its last writes.
+    await sleep(1000);
+    const files = ["library", "agent"].flatMap((name) => filesUnder(join(requestsProfile, name)));
+    const holding = files.filter(([, text]) => SECRETS.some((secret) => text.includes(secret))).map(([path]) => path);
+    assert("a secret is in a file", holding.length === 0, holding);
+    assert("the provider was told nothing", provider.chats.length > 10, provider.chats.length);
+    const told = SECRETS.filter((secret) => provider.chats.some((chat) => chat.includes(secret)));
+    assert("a secret was told to the model", told.length === 0, told);
+    // Those that were looked at are the ones that count.
+    assert("the files are not those of the scenarios", [ids.read, ids.write].every((id) => files.filter(([path]) => path.includes(id)).length === 2) && files.some(([path]) => path.includes("conversations")), files.map(([path]) => path));
+  },
+
+  "the requests in another profile, with no provider": async () => {
+    await app.stop();
+    copyFileSync(join(requestsProfile, "library", `${ids.read}.json`), join(otherProfile, "library", `${ids.read}.json`));
+    app = await startApp(otherProfile);
+    await (await app.page("chipper://ui/")).click("#agent");
+    assert("there is a provider", await until("the panel", async () => (await panel()).isReady("#setup-btn")));
+    await sleep(6000);
+    const ended = await (await runFromLibrary(ids.read)).ended();
+    assert("the replay did not end well", ended === "Read the orders: Done.", ended);
+    const { reads } = JSON.parse(readFileSync(join(otherProfile, "library", "runs", `${ids.read}.json`), "utf8"));
+    assert("the orders were not read", reads.orders?.startsWith('[{"id":1,"total":12}'), reads);
+  },
 };
 
 let passed = 0;
@@ -489,7 +679,9 @@ try {
       passed += 1;
       console.log("ok  ", name);
     } catch (error) {
-      console.log("FAIL", name, "-", error.message);
+      // A question nobody expected is the usual reason to wait too long.
+      const question = await panel().then((page) => page.text("#cards")).catch(() => "");
+      console.log("FAIL", name, "-", error.message, question === "" ? "" : `- the card: ${JSON.stringify(question)}`);
       await (await panel()).evaluate(`document.getElementById("stop").click()`).catch(() => undefined);
       await sleep(1000);
     }
@@ -500,6 +692,9 @@ try {
   await app?.stop();
   server.close();
   server.closeAllConnections();
+  providerServer.close();
+  providerServer.closeAllConnections();
+  shop.close();
   rmSync(work, { recursive: true, force: true });
 }
 const total = Object.keys(scenarios).length;

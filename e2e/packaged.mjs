@@ -75,6 +75,7 @@ try {
   const chats = [];
   const answers = [
     { tool_calls: [{ function: { name: "read_file", arguments: { file_path: "/browser/SKILL.md" } } }] },
+    { tool_calls: [{ function: { name: "read_file", arguments: { file_path: "/requests/SKILL.md" } } }] },
     { tool_calls: [{ function: { name: "open_url", arguments: { url: `http://localhost:${pages.port}/` } } }] },
     { content: "Answer of the stand-in provider." },
   ];
@@ -135,9 +136,10 @@ try {
   check("the answer is the provider's, not the script's", log.includes("Answer of the stand-in provider."), log);
   check("the agent is told about the skills", chats[0]?.includes("How to work in the browser tab"), chats[0]?.slice(0, 500));
   check("the agent reads a skill from the archive", chats[1]?.includes("Observe, act, verify"), chats[1]?.slice(-800));
+  check("and the one on requests", chats[2]?.includes("Working with a site's requests"), chats[2]?.slice(-800));
   await sleep(500);
   check("a page of this computer is refused", log.includes("Refused") && pageRequests.length === 0, { log, pageRequests });
-  check("the refusal reaches the model", chats[2]?.includes("this address is not allowed"), chats[2]?.slice(-500));
+  check("the refusal reaches the model", chats[3]?.includes("this address is not allowed"), chats[3]?.slice(-500));
 
   check("the profile variable has no effect", !existsSync(ignoredProfile) && existsSync(join(home, "Library", "Application Support", "Chipper", "agent", "settings.json")), readdirSync(work));
   check("the debug port variable has no effect", await fetch(`http://127.0.0.1:${ignoredPort}/json/version`).then(() => false, () => true));
