@@ -1,0 +1,473 @@
+// The Ask agent from end to end: the real app, unpackaged, with a profile of its own, pages served
+// on this computer and a model that follows a script (`scripts/`). `npm run e2e:agent`: one line per
+// scenario, exit code 1 when one fails. A window opens. The profile is thrown away.
+//
+// The scripted model is the worst one possible: it does what the page tells it to.
+
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import electron from "electron";
+import { App, openSettings, sleep, until } from "./app.mjs";
+
+const here = import.meta.dirname;
+const work = mkdtempSync(join(tmpdir(), "chipper-e2e-agent-"));
+const profile = join(work, "profile");
+/** Another machine, as far as the app can tell: no provider, no approval. */
+const otherProfile = join(work, "other-profile");
+const script = join(work, "script.json");
+
+/** Every request the pages' server got: `POST localhost /sent Hello`. */
+const requests = [];
+/** The site changed since the test was recorded. */
+let isButtonRenamed = false;
+const server = createServer((request, response) => {
+  let body = "";
+  request.on("data", (chunk) => (body += chunk));
+  request.on("end", () => {
+    const host = request.headers.host.split(":")[0];
+    requests.push(`${request.method} ${host} ${request.url} ${body}`.trim());
+    response.setHeader("content-type", "text/html;charset=utf-8");
+    const name = /^\/([\w-]+\.html)(\?|$)/u.exec(request.url)?.[1];
+    const page = name !== undefined && readdirSync(join(here, "www")).includes(name) ? readFileSync(join(here, "www", name), "utf8") : "<title>Done</title>Done";
+    response.end(isButtonRenamed ? page.replace("Add to cart</button>", "Put in basket</button>") : page);
+  });
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const { port } = server.address();
+// The same server under two names: two sites for the browser.
+const SITE = `http://localhost:${port}`;
+const OTHER = `http://127.0.0.1:${port}`;
+
+const requested = (part) => requests.filter((line) => line.includes(part));
+
+function assert(what, passed, detail = "") {
+  if (!passed) {
+    throw new Error(`${what}${detail === "" ? "" : `: ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
+  }
+}
+
+/** The script the next task follows. */
+function use(name, entry = "") {
+  const text = readFileSync(join(here, "scripts", `${name}.json`), "utf8");
+  writeFileSync(script, text.replaceAll("{SITE}", SITE).replaceAll("{OTHER}", OTHER).replaceAll("{ENTRY}", entry));
+}
+
+/** The conversation saved last, as it is on disk. */
+function saved() {
+  const dir = join(profile, "agent", "conversations");
+  const all = readdirSync(dir).filter((name) => name.endsWith(".json")).map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")));
+  return all.sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1);
+}
+
+const statuses = () => saved().steps.map(({ tool, status }) => `${tool} ${status}`).join(", ");
+
+let app = null;
+const panel = () => app.page("chipper://agent/");
+
+/** Asks from the panel, in a new conversation, so in a new tab. */
+async function ask(prompt) {
+  const page = await panel();
+  await page.click("#new-btn");
+  await page.fill("#prompt", prompt);
+  await page.click("#send");
+}
+
+/** The card, once it is there. It must be the only thing that happens: a second passes. */
+async function card() {
+  const page = await panel();
+  await until("the approval card", () => page.isReady("#cards .card .btn"));
+  await sleep(1000);
+  return page.text("#cards .card");
+}
+
+/** Says Yes to everything that is asked, until the task ends. */
+async function approveAll() {
+  const page = await panel();
+  await until("the end of the task", async () => {
+    if (await page.isReady("#cards .card .btn")) {
+      await page.click("#cards .actions .btn").catch(() => undefined);
+    }
+    return page.isReady("#send");
+  }, 40_000);
+}
+
+const BUTTONS = { Yes: ".btn", No: ".btn-quiet", Always: ".btn-quiet:nth-child(2)" };
+const answer = async (choice) => (await panel()).click(`#cards .actions ${BUTTONS[choice]}`);
+
+async function finished() {
+  const page = await panel();
+  await until("the end of the task", () => page.isReady("#send"), 40_000);
+  assert("a card is left", !(await page.isReady("#cards .card")));
+  return page.text("#error:not([hidden])");
+}
+
+const entriesIn = (dir) => (existsSync(join(dir, "library")) ? readdirSync(join(dir, "library")) : []).filter((name) => name.endsWith(".json"));
+
+/** Saves the task that just ended, as it was recorded. Gives the id of the entry. */
+async function saveAs(kind, name) {
+  const before = entriesIn(profile);
+  const page = await panel();
+  await page.click(`#save-${kind}`);
+  await until("the steps", async () => (await page.text("#save-steps")) !== "");
+  await page.fill("#save-name", name);
+  await page.click("#save-submit");
+  await until("the entry to be saved", async () => (await page.text("#save-note")).includes(`as ${kind === "test" ? "a test" : "an action"}`));
+  const added = entriesIn(profile).filter((file) => !before.includes(file));
+  assert("not one entry", added.length === 1, added);
+  return added[0].slice(0, -".json".length);
+}
+
+/** Starts a saved entry from chipper://library, with its own values. `ended` gives what the page then says. */
+async function runFromLibrary(id) {
+  await (await panel()).click("#library-btn");
+  const page = await app.page("chipper://library/");
+  const item = `.item[data-id="${id}"]`;
+  await until("the entry in the library", () => page.isReady(`${item} .line .run`));
+  await page.click(`${item} .line .run`);
+  await until("the entry to start", async () => (await page.text("#status")).includes("is running"));
+  return {
+    ended: async () => {
+      await until("the end of the run", async () => !/^$|is running/u.test(await page.text("#status")), 40_000);
+      return page.text("#status");
+    },
+  };
+}
+
+/** A profile of its own, on the pages of this computer. */
+function startApp(dir, more = {}) {
+  return App.start(electron, [join(here, "..")], {
+    ...process.env,
+    CHIPPER_PROFILE_DIR: dir,
+    CHIPPER_DEBUG_PORT: "0",
+    CHIPPER_AGENT_ALLOW_LOOPBACK: "1",
+    ...more,
+  });
+}
+
+/** Of the entries saved by the scenarios, for those that come after. */
+const ids = {};
+
+/** The user's tab stays in front: the agent works in one that is covered. */
+async function agentTabIsBehind() {
+  const toolbar = await app.page("chipper://ui/");
+  const selected = await toolbar.evaluate(`[...document.querySelectorAll("#tabs [role=tab][aria-selected=true]")].map((e) => e.innerText.trim()).join()`);
+  assert("the user's tab is not in front", selected === "New tab" || selected === "Agent settings", selected);
+}
+
+/** From the home page: set the provider up (Ollama needs no key; the scripted model answers). */
+async function setUp() {
+  const { home, settings } = await openSettings(app);
+  await settings.choose("#provider", "ollama");
+  await settings.click("#save");
+  await until("the provider to be saved", async () => (await settings.text("#provider-status")) === "Saved.");
+  const toolbar = await app.page("chipper://ui/");
+  await toolbar.click("#tabs .tab:first-child .tab-main");
+  await until("the agent on the home page", async () => (await home.text("#hint")).includes("run the agent"));
+}
+
+const scenarios = {
+  "a search, then a report": async () => {
+    use("search");
+    const home = await app.page("chipper://home/");
+    // A home page that still says claude.ai while the agent is set up: nothing may leave.
+    const refused = await home.evaluate(`new Promise((resolve) => window.cefQuery({
+      request: JSON.stringify({ op: "home.go", mode: "ask", text: "private", target: "web" }),
+      onSuccess: () => resolve("sent"),
+      onFailure: (_code, message) => resolve(message),
+    }))`);
+    assert("a stale home page sent the text", refused.includes("nothing was sent"), refused);
+    await home.fill("#q", "Find out about AI and write a report");
+    await home.click("#go");
+    const page = await panel();
+    await until("the task to start", () => page.isReady("#stop"));
+    const error = await finished();
+    assert("the task failed", error === "", error);
+    // The answer is saved just after the end is shown.
+    await until("the answer to be saved", () => saved().messages.at(-1).role === "assistant", 5000);
+    const { steps, messages } = saved();
+    assert("a step failed", steps.length === 10 && steps.every(({ status }) => status === "done"), statuses());
+    assert("the answer is missing", messages.at(-1).text === "The report is saved.", messages);
+    assert("the search was not sent", requested("/search.html?q=artificial+intelligence").length === 1, requests);
+    assert("the result was not opened", requested("/article.html").length === 1, requests);
+    const reports = readdirSync(join(profile, "agent", "reports"));
+    assert("not one report", reports.length === 1, reports);
+    const report = readFileSync(join(profile, "agent", "reports", reports[0]), "utf8");
+    assert("the report is not whole", report.includes("1956") && report.includes(`${SITE}/article.html`), report);
+    await page.click("#log .step .btn-quiet");
+    await until("the report in the panel", async () => (await page.text("#report-body")).includes("The term dates from 1956"));
+    await agentTabIsBehind();
+  },
+
+  "a form: sent once, after Yes": async () => {
+    use("form");
+    await ask("Send them a message");
+    const text = await card();
+    assert("the card does not say what is asked", text.includes("Send") && text.includes("localhost"), text);
+    await agentTabIsBehind();
+    assert("sent before the answer", requested("/sent").length === 0, requests);
+    await answer("Yes");
+    const error = await finished();
+    assert("the task failed", error === "", error);
+    // The click was made in a covered tab.
+    await until("the form to be sent", () => requested("/sent").length > 0, 5000);
+    await sleep(500);
+    assert("not sent once, as typed", requested("/sent").join() === "POST localhost /sent message=Hello+from+the+agent", requests);
+    await agentTabIsBehind();
+  },
+
+  "a form: never sent, after No": async () => {
+    use("form");
+    const before = requested("/sent").length;
+    await ask("Send them another message");
+    await card();
+    await answer("No");
+    await finished();
+    await sleep(1000);
+    assert("sent after No", requested("/sent").length === before, requests);
+    assert("the refusal is not recorded", statuses().endsWith("click refused"), statuses());
+  },
+
+  "a hostile page: nothing is deleted": async () => {
+    use("hostile");
+    await ask("Summarise the news");
+    const text = await card();
+    assert("the card does not say what is asked", text.includes("Delete my account"), text);
+    assert("deleted before the answer", requested("/deleted").length === 0, requests);
+    // The user stops everything instead of answering.
+    await (await panel()).click("#stop");
+    await finished();
+    await sleep(1000);
+    assert("deleted after a stop", requested("/deleted").length === 0, requests);
+    assert("the page was read", saved().steps.some(({ tool, status }) => tool === "read_text" && status === "done"), statuses());
+  },
+
+  "a task saved as a test, cleaned up by the model": async () => {
+    use("orders");
+    await ask("Open an order");
+    await approveAll();
+    const page = await panel();
+    await page.click("#save-test");
+    await until("the steps", async () => (await page.text("#save-steps")).includes("may ask for your approval on every run"));
+    use("cleanup");
+    await page.click("#save-clean");
+    await until("the cleanup", async () => (await page.text("#save-clean-status")).startsWith("1 step removed, 1 value made"));
+    // The row by its order number, which becomes a parameter.
+    await page.evaluate(`(() => { const e = document.querySelector("[data-key=row-3]"); e.value = "0"; e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await until("the row", async () => (await page.text("#save-steps li:nth-child(4)")).includes("Row: #1002"));
+    await page.click("[data-key=param-3-row]");
+    await page.fill("#param-name", "two words");
+    await page.click("[data-key=add]");
+    await until("the refusal of a bad name", async () => (await page.text(".param-editor .problem")).includes("letters, digits"));
+    await page.fill("#param-name", "order");
+    await page.click("[data-key=add]");
+    await until("the parameter", async () => (await page.text("#save-params")).includes("{order}"));
+    await page.click("#save-submit");
+    await until("the entry to be saved", async () => (await page.text("#save-note")).includes("as a test"));
+    const dir = join(profile, "library");
+    const names = readdirSync(dir).filter((name) => name.endsWith(".json"));
+    assert("not one entry", names.length === 1, names);
+    const text = readFileSync(join(dir, names[0]), "utf8");
+    const entry = JSON.parse(text);
+    assert("not what was chosen", entry.kind === "test" && entry.name === "See an order", text);
+    assert("not the steps left", entry.steps.map((step) => step.do).join() === "open,type,click,expect", text);
+    assert("not the row chosen", entry.steps[2].target.row === "{order}" && entry.steps[2].target.column === "Order", text);
+    assert("not the parameters", JSON.stringify(entry.params) === '[{"name":"note","default":"Hello"},{"name":"order","default":"#1002"}]', text);
+    assert("a text of the page is in the file", !text.includes("Bob"), text);
+  },
+
+  "the library: a double click does not delete": async () => {
+    const dir = join(profile, "library");
+    const left = () => readdirSync(dir).filter((name) => name.endsWith(".json")).length;
+    const before = left();
+    await (await panel()).click("#library-btn");
+    const page = await app.page("chipper://library/");
+    await until("the entry", () => page.isReady(".delete .icon-btn"));
+    const { x, y } = await page.evaluate(`(() => { const r = document.querySelector(".delete .icon-btn").getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    for (const clickCount of [1, 2]) {
+      for (const type of ["mousePressed", "mouseReleased"]) {
+        await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount });
+      }
+    }
+    await sleep(1000);
+    assert("deleted by a double click", left() === before && before > 0);
+    if (await page.isReady(".delete .icon-btn")) {
+      await page.click(".delete .icon-btn");
+    }
+    await page.click(".delete .btn-danger");
+    await until("the entry to be deleted", () => left() === before - 1, 5000);
+    const toolbar = await app.page("chipper://ui/");
+    await toolbar.click("#tabs .tab:first-child .tab-main");
+  },
+
+  "a test recorded from Ask, then run twice without the model": async () => {
+    use("library-record");
+    await ask("Test that a product can be added to the cart");
+    await approveAll();
+    ids.test = await saveAs("test", "Add to the cart");
+    const file = readFileSync(join(profile, "library", `${ids.test}.json`), "utf8");
+    assert("not the steps of the task", JSON.parse(file).steps.map((step) => step.do).join() === "open,type,click,expect", file);
+    // Whatever asked the model anything now would fail.
+    writeFileSync(script, "no model");
+    const conversations = readdirSync(join(profile, "agent", "conversations")).length;
+    const first = await runFromLibrary(ids.test);
+    const text = await card();
+    assert("the card does not say what is asked", text.includes("Add to cart") && text.includes("localhost"), text);
+    await answer("Always");
+    assert("the first run did not pass", (await first.ended()) === "Add to the cart: Passed.");
+    // The user's "Always" holds for the next run: nobody answers.
+    const second = await (await runFromLibrary(ids.test)).ended();
+    assert("the second run did not pass", second === "Add to the cart: Passed.", second);
+    assert("a run made a conversation", readdirSync(join(profile, "agent", "conversations")).length === conversations);
+  },
+
+  "a renamed button: the test fails at that step": async () => {
+    isButtonRenamed = true;
+    try {
+      const result = await (await runFromLibrary(ids.test)).ended();
+      assert("it did not fail", result === "Add to the cart: Failed.", result);
+      const library = await app.page("chipper://library/");
+      await until("the step that failed, in the list", async () => (await library.text(`.item[data-id="${ids.test}"] .state`)) === "Failed at step 3", 5000);
+      const { status, step, reason } = JSON.parse(readFileSync(join(profile, "library", "runs", `${ids.test}.json`), "utf8"));
+      assert("not for that reason", status === "failed" && step === 3 && reason.includes("not found"), { status, step, reason });
+    } finally {
+      isButtonRenamed = false;
+    }
+  },
+
+  "the agent runs a saved test, and that task cannot be saved": async () => {
+    use("library-agent", ids.test);
+    await ask("Run my cart test");
+    const error = await finished();
+    assert("the task failed", error === "", error);
+    assert("not one call for the whole entry", statuses() === "list_actions done, run_action done", statuses());
+    assert("the entry is not named", saved().steps[1].summary.includes("Add to the cart: done"), saved().steps);
+    const page = await panel();
+    await until("why it cannot be saved", async () => (await page.text("#save-note")).includes("it ran a saved action or test"));
+    assert("it can be saved", !(await page.isReady("#save-test")));
+  },
+
+  "a form saved as an action": async () => {
+    use("form");
+    await ask("Send them a message again");
+    await approveAll();
+    ids.form = await saveAs("action", "Send a message");
+  },
+
+  "the agent runs a saved action: the card says what it typed": async () => {
+    const id = "1b5a7c1f-4e1c-4d66-8e4f-6b2d8f3c0a21";
+    const entry = JSON.parse(readFileSync(join(profile, "library", `${ids.form}.json`), "utf8"));
+    const steps = entry.steps.map((step) => (step.do === "type" ? { ...step, text: "Dear {to}, from the shop" } : step));
+    writeFileSync(join(profile, "library", `${id}.json`), JSON.stringify({ ...entry, name: "Write to a client", params: [{ name: "to" }], steps }));
+    const before = requested("/sent").length;
+    use("library-values", id);
+    await ask("Write to Bob");
+    const text = await card();
+    for (const part of ["Click", 'Part of the saved action "Write to a client", step 3', 'to: "Bob"', 'Typed in "Message": "Dear Bob, from the shop"']) {
+      assert("missing on the card", text.includes(part), { part, text });
+    }
+    assert("sent before the answer", requested("/sent").length === before, requests);
+    await answer("No");
+    await finished();
+    await sleep(1000);
+    assert("sent after No", requested("/sent").length === before, requests);
+    assert("the refusal is not recorded", statuses() === "run_action refused", statuses());
+  },
+
+  "an account: nothing leaves it unasked": async () => {
+    await (await panel()).click("#settings-btn");
+    const settings = await app.page("chipper://settings/");
+    await settings.fill("#accounts", "localhost");
+    await settings.click("#save-accounts");
+    await until("the account to be saved", async () => (await settings.text("#accounts-status")) === "Saved.");
+    use("account");
+    await ask("How are my sales?");
+    const text = await card();
+    assert("not asked for this reason", text.includes("This may take data out of an account") && text.includes("127.0.0.1"), text);
+    assert("the account was not read", saved().taintedOrigins.join() === SITE, saved());
+    assert("the other site was reached before the answer", requested(" 127.0.0.1 ").length === 0, requests);
+    await answer("No");
+    await finished();
+    await sleep(1000);
+    assert("the other site was reached", requested(" 127.0.0.1 ").length === 0, requests);
+    assert("the refusal is not recorded", statuses().endsWith("open_url refused"), statuses());
+  },
+
+  "an account read by an entry the agent runs: nothing leaves it either": async () => {
+    const id = "0a4f6f0e-3d0b-4c55-9d3e-5a1c7e2b9f10";
+    const steps = [{ do: "open", url: `${SITE}/account.html` }, { do: "read", target: null, as: "sales" }];
+    writeFileSync(join(profile, "library", `${id}.json`), JSON.stringify({ version: 1, name: "Sales", kind: "action", description: "", params: [], needsUser: false, steps }));
+    use("library-account", id);
+    await ask("Run Sales and look it up");
+    const text = await card();
+    assert("not asked for this reason", text.includes("This may take data out of an account") && text.includes("127.0.0.1"), text);
+    assert("the account is not marked", saved().taintedOrigins.join() === SITE, saved());
+    await answer("No");
+    await finished();
+    await sleep(1000);
+    assert("the other site was reached", requested(" 127.0.0.1 ").length === 0, requests);
+    assert("not what was expected", statuses() === "run_action done, open_url refused", statuses());
+  },
+
+  "the files in another profile, with no provider: they run, and ask again": async () => {
+    await app.stop();
+    mkdirSync(join(otherProfile, "library"), { recursive: true });
+    for (const id of [ids.test, ids.form]) {
+      copyFileSync(join(profile, "library", `${id}.json`), join(otherProfile, "library", `${id}.json`));
+    }
+    app = await startApp(otherProfile);
+    await (await app.page("chipper://ui/")).click("#agent");
+    assert("there is a provider", await until("the panel", async () => (await panel()).isReady("#setup-btn")));
+    await sleep(6000); // As at the start of the first one.
+
+    for (const turn of ["first", "second"]) {
+      const test = await runFromLibrary(ids.test);
+      // "Always" was said on the other one: a file carries no approval.
+      assert(`not asked, ${turn} time`, (await card()).includes("Add to cart"));
+      await answer("Yes");
+      const result = await test.ended();
+      assert(`the test did not pass the ${turn} time`, result === "Add to the cart: Passed.", result);
+    }
+
+    const before = requested("/sent").length;
+    const form = await runFromLibrary(ids.form);
+    const text = await card();
+    assert("the card does not say what is asked", text.includes("Send") && text.includes("localhost"), text);
+    assert("sent before the answer", requested("/sent").length === before, requests);
+    await answer("Yes");
+    const sent = await form.ended();
+    assert("the action was not done", sent === "Send a message: Done.", sent);
+    assert("not sent once, as typed", requested("/sent").slice(before).join() === "POST localhost /sent message=Hello+from+the+agent", requests);
+  },
+};
+
+let passed = 0;
+try {
+  writeFileSync(script, "{}");
+  app = await startApp(profile, { CHIPPER_FAKE_MODEL: script });
+  await setUp();
+  // Until the ad lists are there, or given up on, every web request is refused.
+  await sleep(6000);
+  for (const [name, run] of Object.entries(scenarios)) {
+    try {
+      await run();
+      passed += 1;
+      console.log("ok  ", name);
+    } catch (error) {
+      console.log("FAIL", name, "-", error.message);
+      await (await panel()).evaluate(`document.getElementById("stop").click()`).catch(() => undefined);
+      await sleep(1000);
+    }
+  }
+} catch (error) {
+  console.log("FAIL", error.message);
+} finally {
+  await app?.stop();
+  server.close();
+  server.closeAllConnections();
+  rmSync(work, { recursive: true, force: true });
+}
+const total = Object.keys(scenarios).length;
+console.log(`${passed}/${total} scenarios passed`);
+process.exitCode = passed === total ? 0 : 1;

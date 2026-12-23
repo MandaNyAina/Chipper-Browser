@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent</title>
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/forms.css">
+<link rel="stylesheet" href="css/agent.css">
+<script type="module" src="js/agent.js"></script>
+</head>
+<body>
+<header class="head">
+  <h1>Agent</h1>
+  <button id="list-btn" class="icon-btn" type="button" title="Conversations" aria-label="Conversations" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="icons.svg#clock"></use></svg></button>
+  <button id="new-btn" class="icon-btn" type="button" title="New conversation" aria-label="New conversation"><svg class="icon" aria-hidden="true"><use href="icons.svg#plus"></use></svg></button>
+  <button id="library-btn" class="icon-btn" type="button" title="Saved actions and tests" aria-label="Saved actions and tests"><svg class="icon" aria-hidden="true"><use href="icons.svg#library"></use></svg></button>
+  <button id="settings-btn" class="icon-btn" type="button" title="Agent settings" aria-label="Agent settings"><svg class="icon" aria-hidden="true"><use href="icons.svg#gear"></use></svg></button>
+  <button id="close-btn" class="icon-btn" type="button" title="Close the panel" aria-label="Close the panel"><svg class="icon" aria-hidden="true"><use href="icons.svg#close"></use></svg></button>
+</header>
+
+<main id="scroll" class="scroll">
+  <section id="setup" class="setup" hidden>
+    <p id="setup-text"></p>
+    <button id="setup-btn" class="btn" type="button">Open agent settings</button>
+  </section>
+
+  <section id="list" aria-labelledby="list-h" hidden>
+    <h2 id="list-h">Conversations</h2>
+    <ul id="conversations" class="conversations"></ul>
+    <p id="no-conversations" class="muted" hidden>No conversation yet.</p>
+  </section>
+
+  <section id="report" aria-labelledby="report-h" hidden>
+    <div class="report-tools">
+      <button id="report-back" class="btn-quiet" type="button">Back</button>
+      <button id="report-reveal" class="btn-quiet" type="button">Show in Finder</button>
+    </div>
+    <h2 id="report-h"></h2>
+    <div id="report-body" class="markdown"></div>
+  </section>
+
+  <section id="chat" aria-label="Conversation">
+    <p id="empty" class="empty muted">Ask for something to be done on the web. The agent works in its own tab and asks before it changes, sends or buys anything.</p>
+    <div id="log" class="log"></div>
+    <div id="save-row" class="save-row" hidden>
+      <p id="save-note" class="muted" role="status"></p>
+      <div id="save-buttons" class="save-buttons">
+        <button id="save-action" class="btn-quiet" type="button">Save as action</button>
+        <button id="save-test" class="btn-quiet" type="button">Save as test</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="replay" class="replay" aria-labelledby="replay-h" hidden>
+    <div class="report-tools"><button id="replay-back" class="btn-quiet" type="button" hidden>Back to the conversation</button></div>
+    <h2 id="replay-h" tabindex="-1"></h2>
+    <p id="replay-status" class="replay-status" role="status"></p>
+    <ol id="replay-steps" class="save-steps" aria-label="Steps" hidden></ol>
+    <div id="replay-reads-block" hidden>
+      <h3>What was read</h3>
+      <div id="replay-reads"></div>
+    </div>
+    <div id="replay-analyze-row" hidden>
+      <button id="replay-analyze" class="btn" type="button" aria-describedby="replay-analyze-hint">Analyze with AI</button>
+      <p id="replay-analyze-hint" class="hint">Sends what was read to your model, in a new conversation.</p>
+    </div>
+  </section>
+
+  <section id="save" class="save" aria-labelledby="save-h" hidden>
+    <div class="report-tools"><button id="save-back" class="btn-quiet" type="button">Back</button></div>
+    <h2 id="save-h" tabindex="-1">Save this task</h2>
+    <form id="save-form" autocomplete="off">
+      <label for="save-name">Name</label>
+      <input id="save-name" class="field" type="text" maxlength="200">
+      <fieldset class="kinds">
+        <legend>Save as</legend>
+        <label><input type="radio" name="kind" value="action"> <span>Action <small class="muted">does it again and gives what it read</small></span></label>
+        <label><input type="radio" name="kind" value="test"> <span>Test <small class="muted">passes when every step passes</small></span></label>
+      </fieldset>
+      <label for="save-description">Description <small class="muted">optional</small></label>
+      <textarea id="save-description" class="field" rows="2" maxlength="2000"></textarea>
+
+      <h3>Steps</h3>
+      <p class="muted">Names, texts and addresses below are saved in a file. Remove what is private, or make it a parameter.</p>
+      <p id="save-needs-user" class="note" hidden>You had to act yourself during this task, such as to sign in. A run stops if the site asks for it again.</p>
+      <button id="save-clean" class="btn-quiet" type="button" aria-describedby="save-clean-hint">Clean up with AI</button>
+      <p id="save-clean-hint" class="hint">Optional. Sends the steps left, without the text of rows, to your model. It can only remove steps and turn values into parameters.</p>
+      <p id="save-clean-status" class="done" role="status" hidden></p>
+      <ol id="save-steps" class="save-steps"></ol>
+
+      <div id="save-params-block" hidden>
+        <h3 id="save-params-h" tabindex="-1">Parameters</h3>
+        <ul id="save-params" class="save-params"></ul>
+      </div>
+
+      <div class="save-end">
+        <p id="save-problem" class="problem" role="alert" hidden></p>
+        <button id="save-submit" class="btn" type="submit">Save</button>
+      </div>
+    </form>
+  </section>
+</main>
+
+<div class="dock">
+  <div id="error" class="banner" role="alert" hidden>
+    <svg class="icon" aria-hidden="true"><use href="icons.svg#alert"></use></svg>
+    <p id="error-text"></p>
+  </div>
+  <div id="paused" class="card" hidden>
+    <p id="paused-text"></p>
+    <div class="actions"><button id="resume" class="btn" type="button">Resume</button></div>
+  </div>
+  <div id="cards"></div>
+</div>
+
+<footer id="composer" class="composer">
+  <form id="form" autocomplete="off">
+    <label for="prompt" class="visually-hidden">Your request</label>
+    <textarea id="prompt" class="field" rows="3" maxlength="8000" placeholder="Ask the agent"></textarea>
+    <div class="composer-row">
+      <p id="meta" class="meta muted"></p>
+      <button id="stop" class="btn-quiet" type="button" hidden>Stop</button>
+      <button id="send" class="btn" type="submit">Send</button>
+    </div>
+  </form>
+  <p id="status" class="visually-hidden" role="status" aria-live="polite"></p>
+</footer>
+</body>
+</html>

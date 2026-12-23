@@ -1,0 +1,10 @@
+{
+  "toolCalls": [
+    [{ "id": "1", "name": "open_url", "args": { "url": "{SITE}/shop-test.html" } }],
+    [{ "id": "2", "name": "snapshot", "args": {} }],
+    [{ "id": "3", "name": "type", "args": { "ref": "e1", "text": "M" } }],
+    [{ "id": "4", "name": "click", "args": { "ref": "e2" } }],
+    [{ "id": "5", "name": "expect", "args": { "text": "Added to your cart" } }]
+  ],
+  "text": "The product is in the cart."
+}

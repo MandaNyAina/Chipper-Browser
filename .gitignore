@@ -1,7 +1,7 @@
-target/
+node_modules/
+dist/
+out/
+*.log
 *.bin
 .superpowers/
 .DS_Store
-dist/
-out/
-node_modules/

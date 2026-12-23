@@ -5,8 +5,8 @@
 <h1 align="center">Chipper Browser</h1>
 
 <p align="center">
-  Un navigateur macOS minimal et durci.<br>
-  Il fait peu de choses, mais les fait sans compromis.
+  Le navigateur qui apprend vos tâches.<br>
+  Demandez une fois à l'IA, relancez ensuite sans elle.
 </p>
 
 <p align="center">
@@ -20,17 +20,31 @@
   <img src="docs/images/home.png" alt="Page d'accueil de Chipper Browser : une seule zone de texte, Search ou Ask" width="860">
 </p>
 
-## Pourquoi Chipper ?
+## Le point fort : faire une fois, relancer sans IA
 
-La plupart des navigateurs veulent être tout à la fois : synchronisation, comptes, boutiques d'extensions, mesures d'usage.
-Chipper prend le chemin inverse. C'est un navigateur **qui bloque ce que vous lui dites de bloquer**, qui **refuse par défaut** tout ce qui touche à votre machine, et qui **ne parle à personne** en dehors des sites que vous visitez.
+Un assistant qui pilote un navigateur refait tout le raisonnement à chaque demande, et vous le payez à chaque fois. Chipper garde ce qui a marché.
+
+1. **Demandez** en langage courant : « ouvre mes commandes et lis le total ». L'agent le fait dans son onglet, sous vos yeux, avec vos sessions connectées.
+2. **Enregistrez** la tâche réussie comme **action** ou comme **test**. Vous relisez les étapes, en retirez, et transformez une valeur en paramètre.
+3. **Relancez** depuis `chipper://library`, **sans IA, sans fournisseur et sans dépenser un token**. Les mêmes étapes, les mêmes validations.
+
+Plus vous enregistrez de tâches répétitives, moins vous avez à payer le modèle pour les refaire.
+
+- 🧪 **Des tests de bout en bout sans écrire de code** : le test se crée en le demandant, puis répond réussi ou échoué, avec l'étape fautive.
+- 🧩 **Des briques réutilisables** : l'agent peut lancer vos actions enregistrées au lieu de recommencer. Un fichier se copie dans un autre profil de Chipper.
+- 🔑 **Votre modèle, vos clés** : Anthropic, OpenAI, Amazon Bedrock, OpenRouter, ou Ollama sur votre Mac.
+- ✋ **Vous gardez la main** : envoyer, acheter ou supprimer demande votre accord. C'est le navigateur qui l'impose, pas le modèle. « Always » retient un choix, révocable.
+- 📋 **Des compétences livrées** : navigation, rapports, tests de bout en bout.
+
+## Et un navigateur qui se protège
 
 - 🛡️ **Votre propre liste de blocage**, éditable depuis le navigateur, prioritaire sur tout le reste.
 - 🚫 **Bloqueur de publicités et de traqueurs** actif dès le premier chargement, popups comprises.
 - 🔒 **Refus par défaut** : caméra, micro, capture d'écran, géolocalisation, notifications, téléchargements… tout est refusé sans poser de question.
-- 🎬 **Lecture vidéo complète** : H.264, AAC et HLS fonctionnent (c'est la raison d'être de la version Electron, voir plus bas).
-- 🤖 **Un agent, si vous le voulez** : il travaille dans un onglet avec le modèle de votre choix, et demande avant d'envoyer, d'acheter ou de supprimer. Sans fournisseur configuré, il n'existe pas.
-- 🙈 **Ni compte, ni synchronisation, ni télémétrie, ni gestionnaire de mots de passe.**
+- 🎬 **Lecture vidéo complète** : H.264, AAC et HLS fonctionnent.
+- 🙈 **Ni compte, ni synchronisation, ni télémétrie, ni gestionnaire de mots de passe.** Sans fournisseur configuré, l'agent n'existe pas.
+
+**À venir, pas encore disponible** : agir par les requêtes des sites (XHR), réparer automatiquement une action cassée, piloter Chipper depuis un autre assistant (MCP), et lancer la bibliothèque depuis une API ou un pipeline.
 
 ## Ce que ça donne
 
@@ -47,6 +61,7 @@ Chipper prend le chemin inverse. C'est un navigateur **qui bloque ce que vous lu
 | **Popups** | Aucune fenêtre native ne s'ouvre jamais. Une popup autorisée devient un onglet **en arrière-plan**, à condition qu'elle vienne d'un vrai geste de l'utilisateur, qu'elle soit en http(s), qu'elle ne soit ni dans votre liste ni une publicité, et dans la limite d'une popup par action réelle. |
 | **Accueil** (`chipper://home`) | Une seule zone de texte et un sélecteur **Search \| Ask** : chercher sur le web (DuckDuckGo) ou poser la question. **Ask** lance l'agent si un fournisseur est configuré, sinon ouvre claude.ai. Le texte n'est envoyé que lorsque vous validez. |
 | **Agent** (`chipper://settings`, `⌘⇧A`) | Une demande en langage courant, exécutée étape par étape dans un onglet à part, avec rapports en Markdown. Voir [plus bas](#lagent). |
+| **Actions et tests** (`chipper://library`) | Une tâche réussie de l'agent s'enregistre dans un fichier et se relance sans IA. Voir [plus bas](#actions-et-tests-enregistrés). |
 | **Onglets, favoris, historique** | Étoile des favoris, page d'historique (`chipper://history`) effaçable, favicons. Tout reste en local. |
 | **Plein écran correct** | Le plein écran d'une vidéo ne vous fait pas sortir de votre propre plein écran macOS, et inversement. |
 
@@ -74,7 +89,7 @@ Rien d'autre que ceci, et c'est tout :
 | Votre demande, quand vous validez « Ask » sans fournisseur configuré | claude.ai | Poser la question |
 | Avec l'agent : votre demande **et le contenu des pages qu'il lit** (texte, parfois captures d'écran), la conversation, ses notes et vos réponses à ses questions | Le fournisseur que vous avez choisi : Anthropic, OpenAI, Amazon Bedrock ou OpenRouter. Avec Ollama sur votre Mac **et un modèle local**, tout reste sur la machine ; un modèle `-cloud` d'Ollama transmet tout aux serveurs d'Ollama ; si vous donnez l'adresse d'un autre ordinateur, tout part vers lui | Faire travailler le modèle |
 
-L'historique, les favoris et la liste de blocage ne quittent **jamais** la machine. Si vous ne voulez pas du DNS chiffré, c'est une seule ligne à retirer dans `electron/src/main/main.ts`.
+L'historique, les favoris et la liste de blocage ne quittent **jamais** la machine. Si vous ne voulez pas du DNS chiffré, c'est une seule ligne à retirer dans `src/main/main.ts`.
 
 ## L'agent
 
@@ -92,12 +107,25 @@ L'historique, les favoris et la liste de blocage ne quittent **jamais** la machi
 
 Les conversations, les notes et les rapports restent dans `agent/`, dans le dossier de l'application, en clair mais lisibles par votre seul compte macOS. Les conversations se suppriment depuis le panneau.
 
+### Actions et tests enregistrés
+
+Quand l'agent a terminé une tâche, **Save as action** ou **Save as test**, sous sa réponse, la garde dans la bibliothèque (`chipper://library`). Elle se relance ensuite **sans IA et sans fournisseur** : le navigateur refait les mêmes étapes dans un onglet à part.
+
+- Une **action** refait la tâche et rend les textes qu'elle a lus. Un **test** répond réussi ou échoué, avec le numéro de l'étape qui a échoué.
+- **Avant d'enregistrer**, vous voyez chaque étape, vous pouvez en retirer et transformer une valeur en paramètre, à changer au lancement. Le nettoyage par l'IA est facultatif.
+- **Les mêmes questions.** Une relance demande votre accord comme l'agent. Un fichier ne contient aucune autorisation : vos « Always » restent sur votre machine.
+- **Au moindre doute, elle échoue.** Chaque élément doit être retrouvé, seul de son espèce, en 15 secondes au plus. Si un bouton a changé de nom, l'étape échoue et rien n'est cliqué à sa place.
+- **L'agent peut s'en servir** : demandez-lui de lancer une entrée par son nom. Ce qu'elle lit part alors chez votre fournisseur, comme toute page lue par l'agent, et la protection de « Mes comptes » s'applique.
+- **Copier une entrée** : le fichier `library/<identifiant>.json`, dans le dossier de l'application, marche dans un autre profil de Chipper.
+
+Pour créer un test, décrivez à l'agent ce qu'il doit vérifier sur le site.
+
 ### Limites à connaître
 
 La décision de demander est prise par le navigateur, pas par le modèle : une page piégée peut tromper le modèle, pas supprimer la question. Mais cette protection a des trous, et il vaut mieux les connaître :
 
 - **Seuls les comptes listés sont protégés** contre la fuite de données. Un site absent de « Mes comptes » est traité comme une page publique. Un compte ajouté pendant une tâche ne compte, pour les pages déjà lues, qu'à partir de la demande suivante.
-- **Saisie enregistrée à la frappe.** Certaines pages enregistrent ou envoient ce qu'on tape sans bouton d'envoi. L'agent remplit un champ sans demander : rien ne peut alors l'arrêter. Chaque saisie apparaît dans les étapes.
+- **Saisie enregistrée à la frappe.** Certaines pages enregistrent ou envoient ce qu'on tape sans bouton d'envoi. L'agent remplit un champ sans demander : rien ne peut alors l'arrêter. Chaque saisie de l'agent apparaît dans les étapes. Pour une entrée enregistrée qu'il lance, l'étape montre les valeurs qu'il a données ; le reste du texte tapé se voit dans `chipper://library`, et dans la question quand l'entrée doit demander votre accord.
 - **Un site peut mentir sur ses boutons.** Un lien ou un onglet au libellé anodin qui supprime quelque chose passe sans question.
 - **Un site peut mentir sur son total.** Le montant maximum d'un « Always » se compare au total affiché par la page, pas à celui qui sera débité.
 - **« Always » ne regarde pas le contenu.** Accordé à un bouton « Send », il couvre tous les envois suivants par ce bouton sur cette page, quel que soit le texte.
@@ -107,7 +135,13 @@ La décision de demander est prise par le navigateur, pas par le modèle : une p
 - **Le résultat peut être faux.** Le modèle se trompe, et une page peut l'influencer. Relisez un rapport avant de vous en servir.
 - **Ne tapez jamais de mot de passe dans une réponse à l'agent** : elle est envoyée au fournisseur. Connectez-vous dans son onglet.
 - **Pages non prises en charge.** Les boîtes de dialogue d'une page (« Êtes-vous sûr ? ») sont fermées d'office dans l'onglet de l'agent, donc une action qui en dépend échoue. C'est encore vrai si vous gardez cet onglet pour vous : rouvrez la page dans un nouvel onglet. Ni téléchargement ni envoi de fichier.
-- **Une tâche à la fois**, 50 actions au plus par tâche. L'onglet de l'agent se ferme quand vous passez à une autre conversation, sauf si vous l'avez utilisé ou s'il est affiché.
+- **Une tâche à la fois**, 50 actions au plus par tâche. Une entrée enregistrée lancée par l'agent compte pour une seule action, et peut contenir jusqu'à 200 étapes. L'onglet de l'agent se ferme quand vous passez à une autre conversation, sauf si vous l'avez utilisé ou s'il est affiché.
+- **Adresses d'une entrée** : au rejeu, une adresse écrite en entier dans le fichier s'ouvre sans validation, même avec `?` ou `#` (un compte listé déjà lu fait toujours demander). Relisez un fichier reçu d'autrui avant de le lancer.
+- **Actions et tests** : une tâche ne s'enregistre pas si vous avez agi dans l'onglet de l'agent sans qu'il le demande, si le résultat d'une action est incertain, si un élément ne peut pas être désigné à coup sûr, ou si elle a elle-même lancé une entrée. Il n'y a pas de réparation automatique : si le site change, refaites la tâche. Relisez les étapes avant d'enregistrer ou de partager un fichier : un nom ou une adresse visible sur la page peut s'y trouver. Les cartes et clés reconnues comme telles sont refusées ; dans une adresse, un numéro de carte n'est reconnu que s'il est à lui seul la valeur d'un paramètre.
+- **Une relance dépend de la page.** Si un élément, ou le titre ou la zone où il se trouve, change de nom, l'étape échoue. Une page de connexion à la place de la page attendue arrête la relance.
+- **Pages qui interrogent leur serveur en continu.** Comptez environ 4 secondes par étape sur ces pages. Une requête gardée ouverte par le site (« long polling ») et relancée juste après une action peut faire échouer l'étape : elle ne se distingue pas de ce que l'action a envoyé.
+- **Cadres d'autres sites.** Leurs requêtes, comme celles d'un module de paiement, ne sont pas suivies une par une : une relance peut se terminer avant elles. Vérifiez sur le site.
+- **Partager des entrées** : copiez les fichiers `library/<identifiant>.json` un par un. Le dossier `library/` entier contient aussi `runs/`, qui garde le texte lu sur les pages à la dernière relance.
 - **Ollama** : pas de captures d'écran, et un petit modèle peut échouer là où un grand réussit.
 
 ## Sécurité
@@ -128,7 +162,7 @@ Prérequis : macOS sur Apple Silicon (seule plate-forme construite et testée) e
 
 ```sh
 git clone https://github.com/MandaNyAina/Chipper-Browser.git
-cd Chipper-Browser/electron
+cd Chipper-Browser
 npm install
 npm run package
 ditto "out/Chipper Browser-darwin-arm64/Chipper Browser.app" "/Applications/Chipper Browser.app"
@@ -139,7 +173,6 @@ L'application est signée « ad hoc » et n'est pas notariée. Construite sur vo
 ### Développer
 
 ```sh
-cd electron
 npm start            # compile et lance
 npm test             # tests unitaires (vitest)
 npm run typecheck    # tsc --noEmit, mode strict
@@ -148,34 +181,33 @@ npm run e2e:agent    # l'agent de bout en bout : vraie application, pages locale
 npm run e2e:packaged # l'agent dans l'application empaquetée (après npm run package)
 ```
 
-Les données de l'application vivent dans `~/Library/Application Support/Chipper/` : `blocklist.txt`, `bookmarks.json`, `history.json`, `agent/` (réglages, clé chiffrée, autorisations, conversations, notes et rapports de l'agent), le cache des listes de pub et le profil Chromium. Supprimer ce dossier remet le navigateur à zéro.
+Les données de l'application vivent dans `~/Library/Application Support/Chipper/` : `blocklist.txt`, `bookmarks.json`, `history.json`, `agent/` (réglages, clé chiffrée, autorisations, conversations, notes et rapports de l'agent), `library/` (actions et tests, et leur dernier résultat dans `library/runs/`), le cache des listes de pub et le profil Chromium. Supprimer ce dossier remet le navigateur à zéro.
 
 ## Architecture
 
 ```
-electron/
+.
 ├─ src/shared/    logique pure, sans import d'Electron, testée : barre d'adresse,
 │                 motifs de blocage, politique des popups, plein écran, pont, DNS…
 ├─ src/main/      processus principal : fenêtre, onglets, schéma chipper://,
 │                 filtre de requêtes (liste perso, puis moteur de pub), magasins
 ├─ src/agent/     processus de l'agent : modèle et outils, sans accès aux onglets
 ├─ src/preload/   donne `window.cefQuery` aux pages chipper:// uniquement
-├─ skills/        consignes fournies à l'agent : navigateur, rapport
-└─ ui/            barre d'outils et pages internes (accueil, blocage, historique, agent, réglages)
+├─ skills/        consignes fournies à l'agent : navigateur, rapport, test d'un site
+└─ ui/            barre d'outils et pages internes (accueil, blocage, historique, agent,
+                  bibliothèque, réglages)
 ```
 
-La règle du dépôt : **toute décision se prend dans `src/shared/`**, en fonctions pures avec des tests, et le processus principal ne fait que la brancher sur Electron. Le détail des choix, des mesures et de ce qui n'est pas fait est dans [`electron/README.md`](electron/README.md).
+La règle du dépôt : **toute décision se prend dans `src/shared/`**, en fonctions pures avec des tests, et le processus principal ne fait que la brancher sur Electron. Le détail des choix, des mesures et de ce qui n'est pas fait est dans [`docs/development.md`](docs/development.md).
 
-### Pourquoi Electron, après une version Rust ?
-
-Chipper a d'abord été écrit en **Rust sur CEF** (le dossier [`crates/`](crates/) le contient toujours, documenté dans [`docs/cef-build.md`](docs/cef-build.md)). Le CEF précompilé est construit sans codecs propriétaires : **les lecteurs vidéo H.264/AAC/HLS ne démarrent pas**. Compiler CEF avec les codecs demande environ 100 Go de disque et plusieurs heures, et a fait planter la machine de développement. Electron embarque un Chromium qui décode ces formats : la logique de `chipper-core` et l'interface ont été portées en TypeScript, avec les mêmes règles.
+Chipper a d'abord été écrit en Rust sur CEF, dont les binaires ne lisent pas la vidéo H.264/AAC/HLS. Cette version est conservée dans la branche `archive/rust`.
 
 ## État du projet
 
 Chipper est un projet personnel, utilisable au quotidien mais jeune. Ce qui n'est pas fait ou pas parfait :
 
-- **Pas encore porté** depuis la version Rust : la liste de suggestions de la barre d'adresse, la règle « tab-under » (redirection d'onglet par une pub) et le filtrage cosmétique. Le blocage est réseau seulement.
-- **Agent** : testé avec un modèle scripté et des pages locales, pas encore avec un vrai fournisseur.
+- **Pas encore porté** depuis l'ancienne version Rust : la liste de suggestions de la barre d'adresse, la règle « tab-under » (redirection d'onglet par une pub) et le filtrage cosmétique. Le blocage est réseau seulement.
+- **Agent, actions et tests** : essayés avec un modèle scripté et des pages locales, pas encore avec un vrai fournisseur ni sur de vrais sites.
 - **Téléchargements refusés** en bloc : il n'y a pas encore de confirmation.
 - **Lecteurs vidéo** : Vidzy, Uqload, Filmoon et Dood sont testés et lisent ; **Voe ne démarre pas** (cause pas encore trouvée) et Dood peut demander une vérification Cloudflare.
 - **Distribution** : signature ad hoc, pas de notarisation, chiffrement des cookies désactivé (il déclencherait une demande de trousseau à chaque build).

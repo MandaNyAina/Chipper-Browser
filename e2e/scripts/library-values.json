@@ -1,0 +1,6 @@
+{
+  "toolCalls": [
+    [{ "id": "1", "name": "run_action", "args": { "id": "{ENTRY}", "values": { "to": "Bob" } } }]
+  ],
+  "text": "The message is dealt with."
+}

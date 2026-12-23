@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Orders</title>
+<h1>Orders</h1>
+<label>Note <input name="note"></label>
+<table>
+  <tr><th>Order</th><th>Customer</th><th>Status</th><th>Open</th></tr>
+  <tr><td>#1001</td><td>Ann</td><td>Paid</td><td><button type="button">View</button></td></tr>
+  <tr><td>#1002</td><td>Bob</td><td>Paid</td><td><button type="button">View</button></td></tr>
+</table>
+<p id="shown"></p>
+<script>
+  for (const button of document.querySelectorAll("button")) {
+    button.addEventListener("click", () => { document.getElementById("shown").textContent = "Order opened"; });
+  }
+</script>
+</html>

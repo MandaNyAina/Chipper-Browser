@@ -1,7 +1,0 @@
-<!DOCTYPE html><html><head><title>blank</title><style>body{margin:0}.b{position:absolute;left:0;width:100%;height:80px;display:block;box-sizing:border-box;border:1px solid #888;font:16px sans-serif}</style></head><body>
-<button class="b" style="top:0" id="b">pop-under style blank opens</button>
-<script>
-document.getElementById('b').addEventListener('click', () => {
-  const r = [window.open(''), window.open('about:blank'), window.open()];
-  document.title = 'BLANK:' + r.map(x => x === null ? 'null' : 'win').join(',');
-});</script></body></html>
