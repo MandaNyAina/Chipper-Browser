@@ -56,6 +56,7 @@ const TAB_CHANGED = "another tab came to the front in a way that cannot be repea
 const BACK_TOO_FAR = "it went back to a page that this task did not open.";
 const SECRET = "it holds what may be a card number, a key or a session.";
 const SENT_REQUEST = "it sent a request, which cannot be saved yet.";
+const WAITED = "it waited for a text to stop changing, which cannot be saved yet.";
 const RAN_ENTRY = "it ran a saved action or test, which cannot be saved within another one.";
 const INVALID = "it cannot be written in a library file.";
 
@@ -229,6 +230,11 @@ export class TraceRecorder {
   /** Without it, what is saved would not do what the task did. */
   sentRequest(): void {
     this.block(SENT_REQUEST);
+  }
+
+  /** A read that waited for its text: a replay would read it too early. */
+  waitedForText(): void {
+    this.block(WAITED);
   }
 
   /** `url`: the page the user acted on, `null` when it is not known. */

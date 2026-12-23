@@ -91,6 +91,11 @@ Closing a tab, the window or the app waits for that end, 5 s at most, only when 
 The page can read the address of such a request (its CSP events, its resource timings), so once an
 account was read the page that sends counts as much as the site that gets it.
 
+An answer is read piece by piece in the page and looked at every 250 ms (`src/shared/stream.ts`): it ends when the
+site closes it, at the marker that was given, after 3 s without anything new once it began (a part, told as
+such), or at its time. A page too busy to answer for a second starts that silence again. Stop, closing the
+tab or the window, and quitting abort it. A chat that shows no request is followed with `read` and `settled`.
+
 ## Ad engine: timing, cost and failure policy
 
 - Start: `ads.start()` reads the cache (a few ms) and runs in parallel with the other stores;

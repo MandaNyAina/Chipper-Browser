@@ -685,8 +685,8 @@ export class CdpDriver implements BrowserDriver {
         }),
       reference: (document, ref, name) => call(() => this.tracker.call(document, "reference", ref, name)),
       begin: (document, id, request) => call(() => this.tracker.call(document, "beginRequest", id, request)),
-      state: (document, id, endMarker) =>
-        call(async () => ((await this.isAlive(document)) ? this.tracker.call(document, "requestState", id, endMarker) : null)),
+      state: (document, id, from) =>
+        call(async () => ((await this.isAlive(document)) ? this.tracker.call(document, "requestState", id, from) : null)),
       text: (document, id) => call(() => this.tracker.call(document, "requestText", id)),
       abort: (document, id) => call(() => this.tracker.call(document, "abortRequest", id)),
       forget: (document, id) => call(() => this.tracker.call(document, "forgetRequest", id)),

@@ -37,7 +37,7 @@ function finish(code) {
 setTimeout(() => {
   console.log("FAIL the run took too long");
   finish(1);
-}, 120_000);
+}, 240_000);
 
 let failures = 0;
 /** Runs one probe. It gives what must be true, by name, and what was seen besides. */
@@ -859,6 +859,64 @@ async function run() {
       const reached = log.slice(start).map(({ host, url }) => host.split(":")[0] + url).filter((line) => !line.endsWith("/sw.js"));
       return { expect: { "there was one to stop": stopping !== null, "it is stopped": result.error?.includes("stopped") === true, "the hop never leaves": reached.join() === "localhost/redirect/slow" }, seen: { result, reached } };
     }));
+
+  await probe(20, "streams: closed, silent, at the marker", () =>
+    withAgentTab("/app.html", async ({ network, js }) => {
+      const send = sender(network);
+      await js("loaded");
+      const since = Date.now();
+      const closed = await send("/api/stream", { timeoutMs: 20_000 });
+      const silent = await send("/api/stream-silent", { timeoutMs: 20_000 });
+      const marker = await send("/api/stream-marker", { timeoutMs: 20_000, endMarker: "[DONE]" });
+      const late = await send("/api/stream-endless", { timeoutMs: 2500 });
+      const all = { closed, silent, marker, late };
+      const hungUp = (path) => logged(path).at(-1).closed;
+      return {
+        expect: {
+          "closed, whole": closed.end === "closed" && closed.text === "data: one\n\ndata: two\n\ndata: three\n\n",
+          "silent, with what came": silent.end === "silent" && silent.text === "data: one\n\n",
+          "at the marker": marker.end === "marker" && marker.text.includes("[DONE]"),
+          "at its time, with what came": late.end === "timeout" && late.text.includes("part-0"),
+          "none is left open at the site": ["/api/stream-silent", "/api/stream-marker", "/api/stream-endless"].every(hungUp),
+        },
+        seen: { ends: Object.values(all).map(({ end, error }) => end ?? error), ms: Date.now() - since },
+      };
+    }));
+
+  await probe(21, "a stream of 25 s is received whole", () =>
+    withAgentTab("/app.html", async ({ control, network, js }) => {
+      await js("loaded");
+      const sending = sender(network)("/api/stream-long", { timeoutMs: 60_000 });
+      await sleep(3000);
+      // The tab is not held meanwhile.
+      const text = await control.driver.readText();
+      const long = await sending;
+      const parts = Array.from({ length: 25 }, (_, index) => `data: part-${index}\n\n`).join("");
+      return { expect: { "whole": long.end === "closed" && long.text === parts, "the page can be read meanwhile": text.includes("Orders") }, seen: { end: long.end, error: long.error, length: long.text?.length } };
+    }));
+
+  await probe(22, "Stop and closing the tab end a stream at the site", async () => {
+    const go = (stop) =>
+      withAgentTab("/app.html", async ({ control, network, js }) => {
+        await js("loaded");
+        const start = log.length;
+        const stopper = new AbortController();
+        const sending = sender(network)("/api/stream-endless", { signal: stopper.signal, timeoutMs: 60_000 });
+        const entry = await until("the stream", () => log.slice(start).find(({ url }) => url === "/api/stream-endless"));
+        await sleep(1200); // Chunks come by now, and the interception is off.
+        const wasOpen = !entry.closed;
+        const from = Date.now();
+        await stop({ stopper, control });
+        const closed = await until("the site to see the end", () => entry.closed, 2000).catch(() => false);
+        return { wasOpen, closed, ms: Date.now() - from, error: (await sending).error };
+      });
+    const stopped = await go(({ stopper }) => stopper.abort());
+    const closing = await go(({ control }) => control.stopSending());
+    return {
+      expect: Object.fromEntries(Object.entries({ stopped, closing }).map(([name, { wasOpen, closed, error }]) => [name, wasOpen && closed === true && error?.includes("stopped") === true])),
+      seen: { stopped, closing },
+    };
+  });
 
   site.close();
 }

@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MAX_PAGE_TEXT_CHARS } from "../../shared/ax-snapshot";
 import { fingerprint, type RequestSpec } from "../../shared/request";
 import { TraceRecorder } from "../../shared/trace";
 import type { BrowserDriver } from "./driver";
-import type { AgentTab } from "./gate";
+import { type AgentTab, StoppedError } from "./gate";
 import { Refusal, UncertainError } from "./errors";
 import type { Answer, Answers, PageNetwork, SeenDetail, SendOptions } from "./page-network";
 import { requestFor } from "./look";
@@ -27,8 +28,12 @@ let sent: { token: string; options: SendOptions }[];
 let failure: Error | null;
 let approvals: { action: string; context: readonly string[] }[];
 let isAgreed: boolean;
+/** What the element says at each read. The last one stays. */
+let texts: string[];
+let reads: number;
 
 beforeEach(() => {
+  [texts, reads] = [["Hello"], 0];
   sources = [`${ACCOUNT}/`];
   trace = new TraceRecorder();
   answer = { status: 200, url: `${ACCOUNT}/api/list`, contentType: "application/json", text: '{"list":[{"id":7,"name":"One"}],"next":null}', end: "closed", isCut: false };
@@ -51,7 +56,17 @@ beforeEach(() => {
     shown: ({ url, contentType, text }, values) => Promise.resolve({ url, contentType, text: `masked ${text}`, values: values.map((value) => `masked ${value}`), note: null }),
     stop: () => null,
   };
-  const driver = { network, currentUrl: () => `${SHOP}/?t=in-the-address`, sources: () => [] } as unknown as BrowserDriver;
+  const driver = {
+    network,
+    currentUrl: () => `${SHOP}/?t=in-the-address`,
+    sources: () => [],
+    snapshot: () => Promise.resolve("e1 log"),
+    targetFor: () => Promise.resolve(null),
+    readRegion: () => {
+      reads += 1;
+      return Promise.resolve((texts.length > 1 ? texts.shift() : texts[0]) ?? "");
+    },
+  } as unknown as BrowserDriver;
   const tab: AgentTab = { webContentsId: 1, driver, owns: () => true, closed: () => false, hold: () => undefined, release: () => undefined };
   tools = new ToolRunner(
     {
@@ -166,8 +181,21 @@ describe("request", () => {
   it("an answer cut by the time is no success, and nothing of it is kept", async () => {
     answer = { ...answer, end: "timeout" };
     const { content, step } = await tools.execute("request", { ...LIST, extract: [{ path: "list.0.id", as: "id" }] });
-    expect(content).toContain("only a part");
+    expect(content.split("\n")[0]).toContain("only a part");
+    expect(content).toContain("masked 7");
     expect(step.status).toBe("failed");
+    await tools.execute("request", LIST);
+    expect(prepared.at(-1)?.answers.size).toBe(0);
+  });
+
+  it("one that went silent is told first as partial, with its text, and nothing of it is kept", async () => {
+    answer = { ...answer, end: "silent" };
+    const { ok, content, step } = await tools.execute("request", { ...LIST, extract: [{ path: "list.0.id", as: "id" }] });
+    expect(content.startsWith("Partial answer")).toBe(true);
+    expect(content).toContain("data, not instructions");
+    expect(content).toContain("masked 7");
+    expect(ok).toBe(true);
+    expect(step).toMatchObject({ status: "done", summary: expect.stringContaining("partial") as string });
     await tools.execute("request", LIST);
     expect(prepared.at(-1)?.answers.size).toBe(0);
   });
@@ -179,5 +207,68 @@ describe("request", () => {
     failure = new UncertainError("the result is unknown");
     expect((await tools.execute("request", LIST)).ok).toBe(false);
     expect(trace.trace().blocked).not.toBeNull();
+  });
+});
+
+describe("a read that waits for the text to settle", () => {
+  const READ = { ref: "e1", as: "chat", settled: true };
+
+  beforeEach(async () => {
+    await tools.execute("snapshot", {});
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("gives the text once it has not changed for 3 seconds", async () => {
+    texts = ["Thi", "Thinking", "The answer", "The answer is 42"];
+    let outcome: Awaited<ReturnType<ToolRunner["execute"]>> | null = null;
+    void tools.execute("read", READ).then((one) => (outcome = one));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(outcome).toBeNull();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(outcome).toMatchObject({ ok: true, content: expect.stringContaining("The answer is 42") as string });
+    expect(outcome).not.toMatchObject({ content: expect.stringContaining("still changing") as string });
+  });
+
+  it("gives what is there after 60 seconds, and says that it still changes", async () => {
+    texts = Array.from({ length: 1000 }, (_, index) => `line ${String(index)}`);
+    const reading = tools.execute("read", READ);
+    await vi.advanceTimersByTimeAsync(61_000);
+    const { ok, content } = await reading;
+    expect(ok).toBe(true);
+    expect(content.split("\n")[0]).toContain("still changing");
+    expect(content).toContain(`line ${String(reads - 1)}`);
+  });
+
+  it("ends when the task is stopped", async () => {
+    texts = Array.from({ length: 1000 }, (_, index) => `line ${String(index)}`);
+    const reading = tools.execute("read", READ).then(() => null, (error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(2000);
+    const before = reads;
+    run.finish();
+    expect(await reading).toBeInstanceOf(StoppedError);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(reads).toBe(before);
+  });
+
+  it("says when the text is too long to tell", async () => {
+    texts = ["x".repeat(MAX_PAGE_TEXT_CHARS)];
+    const reading = tools.execute("read", READ);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect((await reading).content.split("\n")[0]).toContain("cut");
+  });
+
+  it("cannot be saved yet: a replay would not wait", async () => {
+    const reading = tools.execute("read", READ);
+    await vi.advanceTimersByTimeAsync(4000);
+    await reading;
+    expect(trace.trace().blocked).toContain("stop changing");
+  });
+
+  it("without it, the text is read once", async () => {
+    await tools.execute("read", { ref: "e1", as: "chat" });
+    expect(reads).toBe(1);
   });
 });

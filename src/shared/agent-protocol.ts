@@ -72,8 +72,8 @@ export type AgentToMain =
 export type ToolCall =
   | { readonly name: "snapshot" | "read_text" | "go_back" | "screenshot" | "list_actions" | "list_requests" }
   | { readonly name: "open_url"; readonly url: string }
-  /** `as` names what is read, in a recorded action. */
-  | { readonly name: "read"; readonly ref: string; readonly as: string }
+  /** `as` names what is read, in a recorded action. `settled`: once its text no longer changes. */
+  | { readonly name: "read"; readonly ref: string; readonly as: string; readonly settled: boolean }
   | { readonly name: "expect"; readonly text: string }
   | { readonly name: "click"; readonly ref: string; readonly sensitive: boolean }
   | { readonly name: "type"; readonly ref: string; readonly text: string; readonly sensitive: boolean }
@@ -263,11 +263,11 @@ function required(args: Fields, key: string, max: number, multiline = false): st
   return value;
 }
 
-/** The model may mark an action as sensitive. Absent means it did not. */
-function sensitive(args: Fields): boolean {
-  const value = args.sensitive === undefined ? false : args.sensitive;
+/** Absent means `false`. */
+function flag(args: Fields, key: "sensitive" | "settled"): boolean {
+  const value = args[key] === undefined ? false : args[key];
   if (typeof value !== "boolean") {
-    throw new ProtocolError("field `sensitive` must be a boolean");
+    throw new ProtocolError(`field \`${key}\` must be a boolean`);
   }
   return value;
 }
@@ -344,22 +344,22 @@ export function parseToolArgs(name: ToolName, args: Record<string, unknown>): To
       onlyKeys(args, ["url"]);
       return { name, url: required(args, "url", MAX_URL_BYTES) };
     case "read": {
-      onlyKeys(args, ["ref", "as"]);
-      return { name, ref: required(args, "ref", MAX_REF_BYTES), as: label(args) };
+      onlyKeys(args, ["ref", "as", "settled"]);
+      return { name, ref: required(args, "ref", MAX_REF_BYTES), as: label(args), settled: flag(args, "settled") };
     }
     case "expect":
       onlyKeys(args, ["text"]);
       return { name, text: required(args, "text", MAX_EXPECTED_BYTES) };
     case "click":
       onlyKeys(args, ["ref", "sensitive"]);
-      return { name, ref: required(args, "ref", MAX_REF_BYTES), sensitive: sensitive(args) };
+      return { name, ref: required(args, "ref", MAX_REF_BYTES), sensitive: flag(args, "sensitive") };
     case "type":
       onlyKeys(args, ["ref", "text", "sensitive"]);
       return {
         name,
         ref: required(args, "ref", MAX_REF_BYTES),
         text: argument(args, "text", MAX_MESSAGE_BYTES, true),
-        sensitive: sensitive(args),
+        sensitive: flag(args, "sensitive"),
       };
     case "select":
       onlyKeys(args, ["ref", "value", "sensitive"]);
@@ -367,7 +367,7 @@ export function parseToolArgs(name: ToolName, args: Record<string, unknown>): To
         name,
         ref: required(args, "ref", MAX_REF_BYTES),
         value: argument(args, "value", MAX_MESSAGE_BYTES),
-        sensitive: sensitive(args),
+        sensitive: flag(args, "sensitive"),
       };
     case "press_key":
       onlyKeys(args, ["key"]);

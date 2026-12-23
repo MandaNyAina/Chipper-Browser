@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import type { RequestFacts } from "../../shared/agent-types";
 import { fingerprint, RequestError, type RequestRef, type RequestSpec, type ResolvedRequest, resolveRequest, sentPlace } from "../../shared/request";
 import { hopRefusal, isWrite, referenceUse } from "../../shared/request-policy";
+import { endOf, type StreamEnd } from "../../shared/stream";
 import { Refusal, UncertainError } from "./errors";
 import type { Frame } from "./frames";
 import type { RequestState } from "./page-library";
@@ -32,8 +33,7 @@ export interface Answer {
   readonly url: string;
   readonly contentType: string;
   readonly text: string;
-  /** How it ended. Only the first two are whole. */
-  readonly end: "closed" | "marker" | "silent" | "timeout";
+  readonly end: StreamEnd;
   /** It was longer than what is kept. */
   readonly isCut: boolean;
 }
@@ -64,8 +64,8 @@ export interface SenderPage {
   reference(document: Frame, ref: StoredRef, name: string): Promise<string | null>;
   /** `request`: the options of `fetch` and its `url`, as JSON. */
   begin(document: Frame, id: string, request: string): Promise<void>;
-  /** `null`: the document is gone, or has no such request. */
-  state(document: Frame, id: string, endMarker: string | null): Promise<RequestState | null>;
+  /** With the text after the first `from` characters, or without for `null`. Gives `null` when the document is gone, or has no such request. */
+  state(document: Frame, id: string, from: number | null): Promise<RequestState | null>;
   text(document: Frame, id: string): Promise<string>;
   abort(document: Frame, id: string): Promise<void>;
   forget(document: Frame, id: string): Promise<void>;
@@ -118,6 +118,10 @@ interface Initiator {
 const MAX_PREPARED = 20;
 const MAX_VALUE_CHARS = 8192;
 const POLL_MS = 100;
+/** Between two looks at an answer that comes. Each is an operation of its own, so a long one does not hold the tab. */
+const STREAM_POLL_MS = 250;
+/** A page that took so long to answer may have read nothing meanwhile: that was no silence of the site. */
+const BUSY_MS = 1000;
 /** Longest wait for who started an `OPTIONS`. */
 const INITIATOR_MS = 2000;
 const MAX_INITIATORS = 1000;
@@ -130,6 +134,7 @@ const NOTHING_SENT = "nothing was sent";
 const NO_PAGE = `there is no web page to send a request from: ${NOTHING_SENT}`;
 const PAGE_CHANGED = `the page changed: ${NOTHING_SENT}`;
 const STOPPED = "the request was stopped";
+const NO_ANSWER = "the page does not respond";
 const BLOCKED = {
   blocklist: `this address is on the user's blocklist: ${NOTHING_SENT}`,
   ads: `the ad blocker blocks this address: ${NOTHING_SENT}`,
@@ -494,43 +499,77 @@ class Flight {
       this.fail("the answer came from another site");
       return null;
     }
-    const last = await this.until((state) => state.isSettled || state.hasMarker, true);
+    const last = await this.streamed();
     if (last === null) {
-      return null;
-    }
-    if (last.isFailed && !last.hasMarker) {
-      this.fail("the answer was cut before its end");
       return null;
     }
     const text = await page.text(document, this.id);
     void page.forget(document, this.id).catch(() => undefined);
     this.end();
-    return { status, url, contentType, text, end: last.hasMarker ? "marker" : last.isSettled ? "closed" : "timeout", isCut: last.isCut };
+    return { status, url, contentType, text, ...last };
   }
 
-  /** Waits for the request to be in some state. `null`: it failed, or its time is over, unless `isEnough` lets that be the end. */
-  private async until(isDone: (state: RequestState) => boolean, isEnough = false): Promise<RequestState | null> {
+  /** Follows the answer until it is over. `null`: it failed, and `failure` says why. */
+  private async streamed(): Promise<Pick<Answer, "end" | "isCut"> | null> {
+    const { endMarker, timeoutMs } = this.options;
+    const startedAt = this.deadline - timeoutMs;
+    let length = 0;
+    let lastChunkAt: number | null = null;
     for (;;) {
-      // A page that is busy for a while is asked again.
-      const state = await this.deps.page.state(this.ready.document, this.id, this.options.endMarker).catch(() => undefined);
-      if (this.isStopped()) {
-        return null;
-      }
+      const askedAt = Date.now();
+      // From a little before what was looked at: the marker may have been cut there.
+      const state = await this.look(endMarker === null ? null : Math.max(0, length - endMarker.length + 1));
       if (state === null) {
-        this.isBroken = true;
-        this.fail("the page changed while the request was on its way");
         return null;
       }
+      const now = Date.now();
       if (state === undefined) {
-        this.isBroken = true;
-      } else if (isDone(state)) {
+        if (now >= this.deadline) {
+          this.fail(NO_ANSWER);
+          return null;
+        }
+        lastChunkAt = lastChunkAt === null ? null : now;
+      } else {
+        if (state.length > length || (lastChunkAt !== null && now - askedAt >= BUSY_MS)) {
+          lastChunkAt = now;
+        }
+        ({ length } = state);
+        const { isCut, isSettled, isFailed, tail } = state;
+        const end = endOf({ startedAt, lastChunkAt, isClosed: isSettled && !isFailed, tail }, { timeoutMs, endMarker }, now);
+        if (isFailed && end !== "marker") {
+          this.fail("the answer was cut before its end");
+          return null;
+        }
+        if (end !== null) {
+          return { end, isCut };
+        }
+      }
+      await this.awake(STREAM_POLL_MS);
+    }
+  }
+
+  /** Asks the page how far the request is. `undefined`: it is busy, and can be asked again. `null`: the request failed. */
+  private async look(from: number | null): Promise<RequestState | null | undefined> {
+    const state = await this.deps.page.state(this.ready.document, this.id, from).catch(() => undefined);
+    if (this.isStopped()) {
+      return null;
+    }
+    this.isBroken ||= state === undefined || state === null;
+    if (state === null) {
+      this.fail("the page changed while the request was on its way");
+    }
+    return state;
+  }
+
+  /** Waits for the request to be in some state. `null`: it failed, or its time is over. */
+  private async until(isDone: (state: RequestState) => boolean): Promise<RequestState | null> {
+    for (;;) {
+      const state = await this.look(null);
+      if (state === null || (state !== undefined && isDone(state))) {
         return state;
       }
       if (Date.now() >= this.deadline) {
-        if (state !== undefined && isEnough) {
-          return state;
-        }
-        this.fail(state === undefined ? "the page does not respond" : "the site did not answer in time");
+        this.fail(state === undefined ? NO_ANSWER : "the site did not answer in time");
         return null;
       }
       await this.awake(POLL_MS);

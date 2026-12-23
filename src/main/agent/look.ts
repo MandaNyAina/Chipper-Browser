@@ -127,7 +127,7 @@ export function actionOf(call: ToolCall): string {
     case "read_text":
       return "Read the page";
     case "read":
-      return `Read a part of the page as ${quoted(call.as)}`;
+      return `Read a part of the page as ${quoted(call.as)}${call.settled ? ", once it stops changing" : ""}`;
     case "expect":
       return `Check that the page shows ${quoted(call.text)}`;
     case "screenshot":

@@ -44,7 +44,10 @@ export interface RequestState {
   readonly isSettled: boolean;
   /** It ended without its whole answer. */
   readonly isFailed: boolean;
-  readonly hasMarker: boolean;
+  /** Characters of its text so far. */
+  readonly length: number;
+  /** Its text from the place asked for. */
+  readonly tail: string;
 }
 
 /* eslint-disable @typescript-eslint/explicit-module-boundary-types --
@@ -723,14 +726,14 @@ export function pageLibrary(shadowEvent: string) {
         });
     },
 
-    /** How far a request is, without its text. `null`: there is none of this id. */
-    requestState(id: string, endMarker: string | null): RequestState | null {
+    /** How far a request is, with its text after the first `from` characters, or without for `null`. `null`: there is none of this id. */
+    requestState(id: string, from: number | null): RequestState | null {
       const sent = requests.get(id);
       if (sent === undefined) {
         return null;
       }
       const { status, url, contentType, isCut, isSettled, isFailed, text } = sent;
-      return { status, url, contentType, isCut, isSettled, isFailed, hasMarker: endMarker !== null && text.includes(endMarker) };
+      return { status, url, contentType, isCut, isSettled, isFailed, length: text.length, tail: from === null ? "" : text.slice(from) };
     },
 
     requestText(id: string): string {

@@ -69,11 +69,11 @@ async function startSite() {
     };
     const json = (status, value) => send(status, "application/json", JSON.stringify(value));
     const redirect = (status, location) => send(status, "text/plain", "", { location });
-    const stream = (chunks, end) => {
+    const stream = (chunks, end, gap = CHUNK_GAP_MS) => {
       response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
       response.flushHeaders();
-      chunks.forEach((chunk, index) => after(CHUNK_GAP_MS * (index + 1), () => response.write(`data: ${chunk}\n\n`)));
-      if (end) after(CHUNK_GAP_MS * (chunks.length + 1), () => response.end());
+      chunks.forEach((chunk, index) => after(gap * (index + 1), () => response.write(`data: ${chunk}\n\n`)));
+      if (end) after(gap * (chunks.length + 1), () => response.end());
     };
 
     // The other origin lets the site read it, with credentials.
@@ -138,6 +138,13 @@ async function startSite() {
         return;
       case "/api/stream-marker":
         stream(["one", "two", "[DONE]"], false);
+        return;
+      case "/api/stream-long":
+        // Longer than one operation of the driver may take, 20 s.
+        stream(Array.from({ length: 25 }, (_, index) => `part-${index}`), true, 1000);
+        return;
+      case "/api/stream-endless":
+        stream(Array.from({ length: 300 }, (_, index) => `part-${index}`), false);
         return;
       case "/redirect/same":
         redirect(302, "/api/orders");

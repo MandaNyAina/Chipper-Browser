@@ -44,6 +44,8 @@ class FakeBrowser implements SenderDeps {
   request: (ResolvedRequest & { credentials: string }) | null = null;
   state: RequestState | null = null;
   text = '{"list":[1]}';
+  /** Times the page was asked how far the request is. */
+  polls = 0;
   sender!: RequestSender;
   private readonly waiting = new Map<string, { readonly url: string; readonly resume: () => void }>();
   private isOn = false;
@@ -96,11 +98,15 @@ class FakeBrowser implements SenderDeps {
       const [address = "", nonce = ""] = url.split("#");
       this.fragment = `#${nonce}`;
       this.request = { ...request, url: address };
-      this.state = { status: null, url: "", contentType: "", isCut: false, isSettled: false, isFailed: false, hasMarker: false };
+      this.state = { status: null, url: "", contentType: "", isCut: false, isSettled: false, isFailed: false, length: 0, tail: "" };
       this.go(address, request.method, null);
       return Promise.resolve();
     },
-    state: () => Promise.resolve(this.state),
+    state: (_document, _id, from) => {
+      this.polls += 1;
+      const text = this.state?.status === null ? "" : this.text;
+      return Promise.resolve(this.state === null ? null : { ...this.state, length: text.length, tail: from === null ? "" : text.slice(from) });
+    },
     text: () => Promise.resolve(this.text),
     abort: () => {
       this.log.push("abort");
@@ -285,12 +291,118 @@ describe("a read", () => {
     browser.answers = false;
     const marked = send({}, { endMarker: "[DONE]" });
     await vi.waitFor(() => { expect(browser.left).toHaveLength(1); });
-    browser.answer(API, { isSettled: false, hasMarker: true });
-    expect(await marked).toMatchObject({ end: "marker" });
+    browser.text = "data: one [DO";
+    browser.answer(API, { isSettled: false });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    browser.text += "NE]\n\n"; // Cut between two looks.
+    expect(await marked).toMatchObject({ end: "marker", text: "data: one [DONE]\n\n" });
+    browser.text = "data: one";
     const late = send({}, { timeoutMs: 300 });
     await vi.waitFor(() => { expect(browser.left).toHaveLength(2); });
     browser.answer(API, { isSettled: false });
-    expect(await late).toMatchObject({ end: "timeout", text: '{"list":[1]}' });
+    expect(await late).toMatchObject({ end: "timeout", text: "data: one" });
+  });
+});
+
+describe("a streamed answer", () => {
+  /** Starts one whose headers came. */
+  async function streaming(more: Partial<SendOptions> = {}): Promise<{ readonly answer: Promise<Answer>; readonly state: () => string }> {
+    vi.useFakeTimers();
+    browser.answers = false;
+    browser.text = "";
+    const answer = send({}, { timeoutMs: 60_000, ...more });
+    let state = "open";
+    answer.then(() => (state = "over"), () => (state = "failed"));
+    await vi.waitFor(() => { expect(browser.left).toHaveLength(1); });
+    browser.answer(API, { isSettled: false, contentType: "text/event-stream" });
+    return { answer, state: () => state };
+  }
+
+  it("is a part once the site is silent for 3 seconds, which starts at the first chunk", async () => {
+    const { answer, state } = await streaming();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(state()).toBe("open");
+    for (const chunk of ["one ", "two ", "three"]) {
+      browser.text += chunk;
+      await vi.advanceTimersByTimeAsync(2500);
+    }
+    expect(state()).toBe("open");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await answer).toMatchObject({ end: "silent", text: "one two three" });
+  });
+
+  it("is looked at every 250 ms, and the interception is off meanwhile", async () => {
+    const { answer } = await streaming();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(browser.isIntercepting).toBe(false);
+    const { polls } = browser;
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(browser.polls - polls).toBe(10);
+    stop.abort();
+    await failureOf(answer);
+  });
+
+  it("ends at its time while chunks still come, with what came", async () => {
+    const { answer } = await streaming({ timeoutMs: 10_000 });
+    for (let index = 0; index < 11; index++) {
+      browser.text += "x";
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(await answer).toMatchObject({ end: "timeout", text: expect.stringMatching(/^x{8,}/u) as string });
+  });
+
+  it("is not silent while the page is too busy to read it", async () => {
+    const { answer, state } = await streaming();
+    browser.text = "one";
+    await vi.advanceTimersByTimeAsync(1000);
+    const working = { ...browser.page };
+    Object.assign(browser.page, { state: () => new Promise((_resolve, reject) => setTimeout(() => { reject(new Error("no answer")); }, 5000)) });
+    await vi.advanceTimersByTimeAsync(5500);
+    Object.assign(browser.page, working);
+    await vi.advanceTimersByTimeAsync(5000); // The look under way ends, and the page reads again.
+    expect(state()).toBe("open");
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(await answer).toMatchObject({ end: "silent" });
+  });
+
+  it("Stop aborts it within one look", async () => {
+    const { answer } = await streaming();
+    browser.text = "one";
+    await vi.advanceTimersByTimeAsync(1000);
+    const failed = failureOf(answer);
+    const since = Date.now();
+    stop.abort();
+    await vi.waitFor(() => { expect(browser.log).toContain("abort"); });
+    expect(Date.now() - since).toBeLessThan(250);
+    await vi.advanceTimersByTimeAsync(200);
+    expect((await failed).message).toContain("stopped");
+  });
+
+  it("so does closing the tab", async () => {
+    const { answer } = await streaming();
+    const failed = failureOf(answer);
+    const stopping = sender.stop();
+    expect(stopping).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(200);
+    await stopping;
+    expect(browser.log).toContain("abort");
+    expect((await failed).message).toContain("stopped");
+  });
+
+  it("one that breaks is no part of an answer, unless its marker came", async () => {
+    const { answer } = await streaming({ endMarker: "[DONE]" });
+    browser.text = "one";
+    const failed = failureOf(answer);
+    browser.page.abort(FRAME, "").catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(500);
+    expect((await failed).message).toContain("cut before its end");
+    vi.useRealTimers();
+    browser.left.length = 0;
+    const marked = await streaming({ endMarker: "[DONE]" });
+    browser.text = "one [DONE]";
+    browser.page.abort(FRAME, "").catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await marked.answer).toMatchObject({ end: "marker" });
   });
 });
 
