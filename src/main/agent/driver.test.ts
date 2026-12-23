@@ -758,6 +758,8 @@ describe("CdpDriver", () => {
       add(5, "Delete");
       expect(await driver.rowCells(await found())).toEqual([{ column: "0", text: "Order 1", isUnique: true }]);
       expect(await driver.rowCells("e99")).toEqual([]);
+      port.active = 5;
+      expect(await driver.rowCells(null)).toEqual([{ column: "0", text: "Order 1", isUnique: true }]);
     });
   });
 

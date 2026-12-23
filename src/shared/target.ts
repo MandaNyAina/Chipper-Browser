@@ -336,7 +336,7 @@ function inRow(layout: Layout, alike: readonly AxNode[], row: string, column: st
 }
 
 /** Whether a text holds a card number: any 13 to 19 digits in a row with a valid check digit. */
-function holdsCard(text: string): boolean {
+export function holdsCard(text: string): boolean {
   return (text.match(/\d(?:[ -]?\d){12,}/gu) ?? []).some((run) => {
     const digits = Array.from(run.replace(/\D/gu, ""), Number);
     // From each last digit back, as the check digit is the last one.

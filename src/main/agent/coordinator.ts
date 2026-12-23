@@ -11,6 +11,7 @@ import { isAccountHost } from "../../shared/agent-config";
 import { ruleFor } from "../../shared/agent-policy";
 import type { AgentToMain, MainToAgent } from "../../shared/agent-protocol";
 import type { Amount, Conversation } from "../../shared/agent-types";
+import { newTabMemory, type Trace, TraceRecorder } from "../../shared/trace";
 import { type AgentFiles, AgentFilesError } from "../stores/agent-files";
 import type { AgentSettingsStore } from "../stores/agent-settings-store";
 import type { ApprovalStore } from "../stores/approval-store";
@@ -75,6 +76,10 @@ export class AgentCoordinator {
   private error: string | null = null;
   /** The tab of the shown conversation, until the user takes it over. */
   private tab: AgentTab | null = null;
+  /** What the latest task of the shown conversation did. */
+  private recorder = new TraceRecorder();
+  /** Of `tab`, for the next task of the conversation. */
+  private memory = newTabMemory();
   /** The last action and the last save of the runs before. Never rejects. */
   private previous: Promise<void> = Promise.resolve();
   private readonly known = new WeakSet<AgentLink>();
@@ -99,6 +104,11 @@ export class AgentCoordinator {
     };
   }
 
+  /** The steps of the latest task of the shown conversation, so far when it still runs. */
+  trace(): Trace {
+    return this.recorder.trace();
+  }
+
   /** Starts a task, in a new conversation or in a saved one. Settles once it runs. */
   async ask(prompt: string, conversationId: string | null): Promise<void> {
     if (this.run !== null) {
@@ -120,6 +130,7 @@ export class AgentCoordinator {
     );
     this.run = run;
     this.error = null;
+    this.recorder = new TraceRecorder();
     this.notify();
     try {
       await this.start(run, prompt);
@@ -194,14 +205,22 @@ export class AgentCoordinator {
 
   /** The user clicked or typed in this tab, or sent it somewhere. */
   userActed(webContentsId: number): void {
-    if (this.tab?.owns(webContentsId) !== true) {
+    const { run, tab } = this;
+    if (tab?.owns(webContentsId) !== true) {
       return;
     }
-    const { run } = this;
+    const url = tab.webContentsId === webContentsId && !tab.closed() ? tab.driver.currentUrl() : null;
     if (run?.started !== true) {
+      if (this.recorder.isActing) {
+        this.recorder.userActed(url, false); // Stopped, but its last action has not ended.
+      }
       this.dropTab(); // Between two tasks it becomes the user's: the next one opens its own.
-    } else if (run.asked === null && !run.isPaused()) {
-      // During a question the agent does nothing, and the user may be signing in as it asked.
+      return;
+    }
+    // During a question the agent does nothing, and the user may be signing in as it asked.
+    const wasAsked = run.asked !== null;
+    this.recorder.userActed(url, wasAsked);
+    if (!wasAsked && !run.isPaused()) {
       run.pause();
       this.notify();
     }
@@ -249,6 +268,7 @@ export class AgentCoordinator {
     }
     if (conversation.id !== this.conversation?.id) {
       this.dropTab(); // The tab belongs to the conversation left.
+      this.recorder = new TraceRecorder();
     }
     this.conversation = conversation;
     this.error = null;
@@ -268,6 +288,7 @@ export class AgentCoordinator {
   private dropTab(): void {
     const { tab } = this;
     this.tab = null;
+    this.memory = newTabMemory();
     if (tab !== null) {
       void this.previous.then(() => {
         tab.release();
@@ -293,6 +314,7 @@ export class AgentCoordinator {
     await this.deps.files.delete(id);
     if (this.run === null && this.conversation?.id === id) {
       this.dropTab();
+      this.recorder = new TraceRecorder();
       this.conversation = null;
       this.error = null;
       this.notify();
@@ -335,9 +357,11 @@ export class AgentCoordinator {
     if (config === null || !this.ready()) {
       throw new CoordinatorError(NOT_READY);
     }
+    this.recorder = new TraceRecorder(this.memory);
     run.tools = new ToolRunner(
       {
         ...this.deps,
+        trace: this.recorder,
         tab: () => this.tab,
         openTab: () => (this.tab = this.deps.openTab()),
       },

@@ -45,7 +45,7 @@ export interface Inspected {
 export interface BrowserDriver {
   currentUrl(): string;
   title(): string;
-  /** Fails when the request is blocked. */
+  /** Fails when the request is blocked: with a {@link Refusal} when the page before is still there for sure. */
   open(url: string): Promise<void>;
   snapshot(): Promise<string>;
   readText(): Promise<string>;
@@ -80,10 +80,10 @@ export interface BrowserDriver {
    */
   find(target: Target, timeoutMs: number): Promise<{ readonly ref: string } | "none" | "many">;
   /**
-   * The cells of the row of an element, each with the name of its column, for the user to choose
+   * The cells of the row of an element, the focused one for `null`, each with the name of its column, for the user to choose
    * what names the row. Empty: it is in no table row, or the row cannot be told.
    */
-  rowCells(ref: string): Promise<readonly RowCell[]>;
+  rowCells(ref: string | null): Promise<readonly RowCell[]>;
   /** The visible text of one element, without its secrets. Counts as a read for `sources`. */
   readRegion(ref: string): Promise<string>;
   /** Waits for a text to be shown, whatever its spaces and line breaks. Counts as a read. */
@@ -237,7 +237,7 @@ function sameLabel(name: string): string {
 }
 
 /** Refused before anything was done, and trying again changes nothing. */
-class Refusal extends Error {}
+export class Refusal extends Error {}
 
 /** The input was sent, and what it did is not known. */
 export class UncertainError extends Error {}
@@ -474,9 +474,9 @@ export class CdpDriver implements BrowserDriver {
     });
   }
 
-  rowCells(ref: string): Promise<readonly RowCell[]> {
+  rowCells(ref: string | null): Promise<readonly RowCell[]> {
     return this.looking(async () => {
-      const at = await this.locate(ref);
+      const at = ref === null ? await this.findFocused() : await this.locate(ref);
       return at === null
         ? []
         : this.settled(async () => {
@@ -716,7 +716,7 @@ export class CdpDriver implements BrowserDriver {
     const { currentIndex, entries } = await this.tracker.send<History>("Page.getNavigationHistory");
     const previous = entries[currentIndex - 1];
     if (previous === undefined || !/^https?:/iu.test(previous.url)) {
-      throw new Error("there is no page to go back to");
+      throw new Refusal("there is no page to go back to");
     }
     this.forget();
     const before = await this.shownDocument();

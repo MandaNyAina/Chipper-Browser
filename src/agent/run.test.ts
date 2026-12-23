@@ -173,7 +173,7 @@ describe("serveAgent", () => {
     await port.waitFor("done");
     expect([...model.offered].sort()).toEqual(
       [
-        "ask_user", "click", "go_back", "ls", "open_url", "press_key", "read_file", "read_text",
+        "ask_user", "click", "expect", "go_back", "ls", "open_url", "press_key", "read", "read_file", "read_text",
         "remember", "save_report", "screenshot", "scroll", "select", "snapshot", "type", "wait",
       ].sort(),
     );

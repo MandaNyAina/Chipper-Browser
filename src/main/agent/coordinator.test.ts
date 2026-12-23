@@ -5,11 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseProviderSettings } from "../../shared/agent-config";
 import type { AgentToMain, MainToAgent, ToolName } from "../../shared/agent-protocol";
 import type { ElementFacts } from "../../shared/agent-types";
+import type { LibraryStep, Target } from "../../shared/library";
+import type { RowCell } from "../../shared/target";
 import { AgentFiles } from "../stores/agent-files";
 import { AgentSettingsStore } from "../stores/agent-settings-store";
 import { ApprovalStore } from "../stores/approval-store";
 import { AgentCoordinator, type AgentLink, type AgentTab, type ApprovalRequest } from "./coordinator";
-import { type BrowserDriver, type Inspected, UncertainError } from "./driver";
+import { type BrowserDriver, type Inspected, Refusal, UncertainError } from "./driver";
 
 type Result = Extract<MainToAgent, { type: "tool-result" }>;
 
@@ -63,6 +65,12 @@ class FakeDriver implements BrowserDriver {
   focused: ElementFacts | null = null;
   readonly done: string[] = [];
   failure: Error | null = null;
+  /** No element can be told apart. */
+  isVague = false;
+  row: string | null = null;
+  cells: readonly RowCell[] = [];
+  /** Where `goBack` leads. */
+  previous: string | null = null;
   /** Runs inside every operation, before it does anything. */
   during: (operation: string) => void | Promise<void> = () => undefined;
   private readonly tokens = new Map<string, string>();
@@ -91,17 +99,23 @@ class FakeDriver implements BrowserDriver {
   sources(): readonly string[] {
     return [this.url, ...this.frames];
   }
-  targetFor(): Promise<null> {
-    return Promise.resolve(null);
+  async targetFor(ref: string | null): Promise<Target | null> {
+    await this.during("targetFor");
+    const element = ref === null ? this.focused : this.elements.get(ref);
+    if (element === null || element === undefined || this.isVague) {
+      return null;
+    }
+    const { role, name } = element;
+    return { role, name, within: [], frame: new URL(this.frameUrl ?? this.url).origin, ...(this.row === null ? {} : { row: this.row }) };
   }
   find(): Promise<"none"> {
     return Promise.resolve("none");
   }
-  rowCells(): Promise<[]> {
-    return Promise.resolve([]);
+  rowCells(): Promise<readonly RowCell[]> {
+    return Promise.resolve(this.cells);
   }
-  readRegion(): Promise<string> {
-    return Promise.resolve(this.text);
+  readRegion(ref: string): Promise<string> {
+    return this.elements.has(ref) ? Promise.resolve(this.text) : Promise.reject(new Error("this ref is stale"));
   }
   hasText(text: string): Promise<boolean> {
     return Promise.resolve(this.text.includes(text));
@@ -130,12 +144,14 @@ class FakeDriver implements BrowserDriver {
   async pressKey(key: string, token: string | null): Promise<void> {
     await this.act(`press ${key}`, () => this.focused ?? undefined, token);
   }
-  scroll(direction: "up" | "down"): Promise<void> {
+  async scroll(direction: "up" | "down"): Promise<void> {
+    await this.during("scroll");
     this.done.push(`scroll ${direction}`);
-    return Promise.resolve();
+    this.fail();
   }
   goBack(): Promise<void> {
     this.done.push("back");
+    this.url = this.previous ?? this.url;
     return Promise.resolve();
   }
   async screenshot(): Promise<string> {
@@ -1067,6 +1083,326 @@ describe("letting go of the agent's tab", () => {
     await agent.flush();
     await settle();
     expect(released).toEqual([1, 2]);
+  });
+});
+
+describe("the trace", () => {
+  const FIELD: ElementFacts = { ...BUTTON, role: "textbox", name: "Note", tag: "input", inputType: "text" };
+  const targetOf = ({ role, name }: ElementFacts): Target => ({ role, name, within: [], frame: SHOP });
+  const OPEN: LibraryStep = { do: "open", url: `${SHOP}/` };
+  const CLICK: LibraryStep = { do: "click", target: targetOf(TAB) };
+  const end = (): void => {
+    link.emit({ type: "done", runId: runId(), text: "ok" });
+  };
+  const id = (): string => agent.state().conversation?.id ?? "";
+  const answered = async (callId: string, choice: "once" | "no" = "once"): Promise<Result> => {
+    await agent.answer((await request()).id, choice, null);
+    return resultOf(callId);
+  };
+
+  beforeEach(() => {
+    driver.elements.set("e1", TAB);
+    driver.elements.set("e2", BUTTON);
+    driver.elements.set("e3", FIELD);
+  });
+
+  it("holds what was done, in order, and nothing else", async () => {
+    await start();
+    await call("click", { ref: "e1" });
+    await answered(send("click", { ref: "e2", sensitive: true }));
+    await call("type", { ref: "e3", text: "Hi {you}" });
+    await call("scroll", { direction: "down" });
+    driver.focused = TAB;
+    await call("press_key", { key: "ArrowDown" });
+    driver.focused = null;
+    await call("press_key", { key: "PageDown" });
+    await call("wait", { seconds: 0 });
+    await call("screenshot");
+    await call("save_report", { title: "AI", markdown: "# AI" });
+    await answered(send("remember", { note: "Likes tea" }));
+    await call("read_text");
+    await call("read", { ref: "e3", as: "note" });
+    await call("expect", { text: "Hello" });
+    driver.previous = `${SHOP}/`;
+    await call("go_back");
+    const { steps: recorded, blocked, needsUser, rowCells } = agent.trace();
+    expect(recorded).toEqual([
+      OPEN,
+      CLICK,
+      { do: "click", target: targetOf(BUTTON), sensitive: true },
+      { do: "type", target: targetOf(FIELD), text: "Hi {{you}}" },
+      { do: "scroll", direction: "down" },
+      { do: "press", target: targetOf(TAB), key: "ArrowDown" },
+      { do: "press", target: null, key: "PageDown" },
+      { do: "read", target: null, as: "page" },
+      { do: "read", target: targetOf(FIELD), as: "note" },
+      { do: "expect", text: "Hello" },
+      { do: "back" },
+    ]);
+    expect({ blocked, needsUser }).toEqual({ blocked: null, needsUser: false });
+    expect(rowCells).toHaveLength(recorded.length);
+  });
+
+  it("a choice in a list is recorded with its row and the cells to choose from", async () => {
+    driver.elements.set("e4", { ...BUTTON, role: "combobox", name: "Status", tag: "select", inputType: null });
+    driver.row = "#1 {{x}}";
+    driver.cells = [{ column: "Order", text: "#1 {x}", isUnique: true }];
+    await start();
+    const callId = send("select", { ref: "e4", value: "{Paid}" });
+    await until(() => agent.state().approval !== null || results().length > 0);
+    const { approval } = agent.state();
+    if (approval !== null) {
+      await agent.answer(approval.id, "once", null);
+    }
+    expect((await resultOf(callId)).ok).toBe(true);
+    expect(agent.trace().steps[1]).toMatchObject({ do: "select", value: "{{Paid}}", target: { row: "#1 {{x}}" } });
+    expect(agent.trace().rowCells[1]).toEqual(driver.cells);
+  });
+
+  it("what failed or was refused is not in it", async () => {
+    await start();
+    expect((await call("click", { ref: "e9" })).ok).toBe(false);
+    expect((await answered(send("click", { ref: "e2" }), "no")).ok).toBe(false);
+    driver.failure = new Error("covered");
+    expect((await call("click", { ref: "e1" })).ok).toBe(false);
+    expect((await call("expect", { text: "Goodbye" })).ok).toBe(false);
+    expect((await call("read", { ref: "e9", as: "x" })).ok).toBe(false);
+    expect((await call("open_url", { url: "http://127.0.0.1/" })).ok).toBe(false);
+    expect((await call("click", { ref: 1 })).ok).toBe(false);
+    expect(agent.trace()).toMatchObject({ steps: [OPEN], blocked: null });
+  });
+
+  it("the element is described before the action, as it was after the answer of the user", async () => {
+    await start();
+    driver.row = "Ann";
+    const callId = send("click", { ref: "e2" });
+    const asked = await request();
+    driver.row = "Bob";
+    driver.during = (operation) => {
+      if (operation === "act") {
+        driver.row = null;
+        driver.url = `${SHOP}/sent`;
+      }
+    };
+    await agent.answer(asked.id, "once", null);
+    await resultOf(callId);
+    expect(agent.trace().steps[1]).toMatchObject({ do: "click", target: { row: "Bob" } });
+  });
+
+  it.each(["click", "type", "press_key", "read"] as const)("%s on an element that cannot be described is done, and blocks", async (name) => {
+    await start();
+    driver.isVague = true;
+    driver.focused = TAB;
+    const args = { click: { ref: "e1" }, type: { ref: "e3", text: "a" }, press_key: { key: "Tab" }, read: { ref: "e3", as: "x" } }[name];
+    expect((await call(name, args)).ok).toBe(true);
+    expect(agent.trace()).toMatchObject({ steps: [OPEN], blocked: expect.stringContaining("Step 2: ") as string });
+  });
+
+  it("a description that fails, or fits another element, blocks but does not stop the action", async () => {
+    await start();
+    driver.during = (operation) => {
+      if (operation === "targetFor") {
+        throw new Error("the page is changing");
+      }
+    };
+    expect((await call("click", { ref: "e1" })).ok).toBe(true);
+    expect(agent.trace().blocked).toContain("Step 2: ");
+    end();
+
+    driver.during = () => undefined;
+    await start();
+    driver.focused = TAB;
+    driver.during = (operation) => {
+      driver.focused = operation === "targetFor" ? BUTTON : TAB;
+    };
+    expect((await call("press_key", { key: "Tab" })).ok).toBe(true);
+    expect(agent.trace().blocked).toContain("Step 2: ");
+  });
+
+  it("an unknown result blocks, also when it is a scroll", async () => {
+    await start();
+    driver.failure = new UncertainError("unknown");
+    await call("click", { ref: "e1" });
+    expect(agent.trace()).toMatchObject({ steps: [OPEN], blocked: expect.stringMatching(/^Step 2: .*may have been done/u) as string });
+    end();
+    await start();
+    driver.failure = new UncertainError("unknown");
+    await call("scroll", { direction: "up" });
+    expect(agent.trace().blocked).toMatch(/^Step 2: /u);
+  });
+
+  it("a page that failed to open blocks what is done on it, not the opening of another", async () => {
+    await start();
+    driver.failure = new Error("the page is still loading");
+    expect((await call("open_url", { url: `${SHOP}/slow` })).ok).toBe(false);
+    await call("open_url", { url: `${SHOP}/b` });
+    expect(agent.trace()).toMatchObject({ steps: [OPEN, { do: "open", url: `${SHOP}/b` }], blocked: null });
+    driver.failure = new Error("the page is still loading");
+    await call("open_url", { url: `${SHOP}/slow` });
+    await call("click", { ref: "e1" });
+    expect(agent.trace().blocked).toMatch(/^Step 3: /u);
+  });
+
+  it("an address that was refused changes nothing", async () => {
+    await start();
+    driver.failure = new Refusal("this site is on the user's blocklist");
+    expect((await call("open_url", { url: `${SHOP}/listed` })).ok).toBe(false);
+    await call("click", { ref: "e1" });
+    expect(agent.trace()).toMatchObject({ steps: [OPEN, CLICK], blocked: null });
+  });
+
+  it("the user's own input blocks, even once resumed", async () => {
+    await start();
+    agent.userActed(99);
+    expect(agent.trace().blocked).toBeNull();
+    agent.userActed(7);
+    agent.resume();
+    await call("click", { ref: "e1" });
+    expect(agent.trace()).toMatchObject({ steps: [OPEN], blocked: expect.stringMatching(/^Step 2: you /u) as string });
+  });
+
+  it("what the user does when asked does not block, and is noted", async () => {
+    await start();
+    const callId = send("ask_user", { question: "Please sign in" });
+    await until(() => agent.state().question !== null);
+    agent.userActed(7);
+    agent.reply(agent.state().question?.id ?? "", "done");
+    await resultOf(callId);
+    await call("click", { ref: "e1" });
+    expect(agent.trace()).toMatchObject({ steps: [OPEN, CLICK], blocked: null, needsUser: true });
+    agent.userActed(7);
+    expect(agent.trace().blocked).not.toBeNull();
+  });
+
+  it("calls sent together are recorded in the order they are done", async () => {
+    await start();
+    const ids = [send("click", { ref: "e2" }), send("scroll", { direction: "down" }), send("read_text")];
+    await settle();
+    expect(agent.trace().steps).toEqual([OPEN]);
+    await agent.answer((await request()).id, "once", null);
+    await resultOf(ids[2] ?? "");
+    expect(agent.trace().steps.map((step) => step.do)).toEqual(["open", "click", "scroll", "read"]);
+  });
+
+  it("follows a popup, and blocks when it is gone", async () => {
+    const opener = driver;
+    await start();
+    await call("click", { ref: "e1" });
+    driver = new FakeDriver();
+    driver.url = `${SHOP}/popup`;
+    driver.elements.set("e1", TAB);
+    expect((await call("read", { ref: "e1", as: "x" })).ok).toBe(false); // A ref of the other tab.
+    await call("snapshot");
+    await call("click", { ref: "e1" });
+    expect(agent.trace()).toMatchObject({ steps: [OPEN, CLICK, CLICK], blocked: null });
+    driver = opener;
+    await call("scroll", { direction: "down" });
+    expect(agent.trace().blocked).toMatch(/^Step 4: /u);
+  });
+
+  it("an action still under way after a stop blocks until it is known, and is then in it", async () => {
+    await start();
+    let land = (): void => undefined;
+    driver.during = (operation) => (operation === "act" ? new Promise<void>((resolve) => (land = resolve)) : undefined);
+    send("click", { ref: "e1" });
+    await settle();
+    agent.stop();
+    expect(agent.trace()).toMatchObject({ steps: [OPEN], blocked: expect.stringMatching(/^Step 2: /u) as string });
+    land();
+    await agent.flush();
+    expect(agent.trace()).toMatchObject({ steps: [OPEN, CLICK], blocked: null });
+  });
+
+  it("input of the user while a stopped action ends blocks", async () => {
+    await start();
+    let land = (): void => undefined;
+    driver.during = (operation) => (operation === "act" ? new Promise<void>((resolve) => (land = resolve)) : undefined);
+    send("click", { ref: "e1" });
+    await settle();
+    agent.stop();
+    agent.userActed(7);
+    land();
+    await agent.flush();
+    expect(agent.trace().blocked).not.toBeNull();
+  });
+
+  it("what the user does once the task has ended changes nothing", async () => {
+    await start();
+    end();
+    agent.userActed(7);
+    expect(agent.trace()).toMatchObject({ steps: [OPEN], blocked: null });
+  });
+
+  it("a follow-up is a trace of its own, from the page it starts on", async () => {
+    await start();
+    await call("click", { ref: "e1" });
+    driver.url = `${SHOP}/orders`; // Where the click led.
+    end();
+    await start(null, id());
+    expect(agent.trace()).toEqual({ steps: [], rowCells: [], blocked: null, needsUser: false });
+    await call("read_text");
+    expect(agent.trace()).toMatchObject({ steps: [{ do: "open", url: `${SHOP}/orders` }, { do: "read", target: null, as: "page" }], blocked: null });
+  });
+
+  it("a follow-up on a page left changed blocks, but not once it opens an address", async () => {
+    await start();
+    await call("type", { ref: "e3", text: "12" });
+    end();
+    await start(null, id());
+    await call("read_text");
+    expect(agent.trace()).toMatchObject({ steps: [], blocked: expect.stringMatching(/^Step 1: /u) as string });
+    end();
+    await start(SHOP, id());
+    await call("read_text");
+    expect(agent.trace()).toMatchObject({ steps: [OPEN, { do: "read" }], blocked: null });
+  });
+
+  it("a follow-up on a page the user used, asked or not, blocks", async () => {
+    await start();
+    group.push(20);
+    agent.userActed(7); // The tab behind: its page is not known.
+    agent.resume();
+    end();
+    await start(null, id());
+    await call("read_text");
+    expect(agent.trace().blocked).toMatch(/^Step 1: /u);
+  });
+
+  it("belongs to the conversation shown", async () => {
+    await start();
+    end();
+    const first = id();
+    await agent.open(first);
+    expect(agent.trace().steps).toEqual([OPEN]);
+    await start();
+    end();
+    await agent.open(first);
+    expect(agent.trace().steps).toEqual([]);
+    await start();
+    end();
+    await agent.deleteConversation(id());
+    expect(agent.trace().steps).toEqual([]);
+  });
+
+  it("a text is read or checked only where the agent may read, and marks the accounts", async () => {
+    await start();
+    driver.frames = [`${ACCOUNT}/embed`];
+    expect((await call("expect", { text: "Hello" })).ok).toBe(true);
+    expect((await saved())?.taintedOrigins).toEqual([ACCOUNT]);
+    driver.frames = ["http://localhost:8080/"];
+    for (const [name, args] of [["expect", { text: "Hello" }], ["read", { ref: "e1", as: "x" }]] as const) {
+      expect((await call(name, args)).ok).toBe(false);
+    }
+    expect(agent.trace().steps).toHaveLength(2);
+  });
+
+  it("is not in any file or message", async () => {
+    driver.cells = [{ column: "Client", text: "Ann-the-client", isUnique: true }];
+    driver.row = "Ann-the-client";
+    await start();
+    await call("click", { ref: "e1" });
+    expect(JSON.stringify(agent.trace())).toContain("Ann-the-client");
+    expect(JSON.stringify([link.sent, await saved()])).not.toContain("Ann-the-client");
   });
 });
 

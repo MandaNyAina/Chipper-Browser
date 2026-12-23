@@ -63,6 +63,7 @@ const SCRIPT = (site) => ({
     [{ id: "1", name: "open_url", args: { url: `${site}/main` } }],
     [{ id: "2", name: "snapshot", args: {} }],
     [{ id: "3", name: "click", args: { ref: "e4" } }],
+    [{ id: "4", name: "expect", args: { text: "Overview" } }],
   ],
   text: "All done",
 });
@@ -289,7 +290,19 @@ async function run() {
   check("the task ends", await until(() => !coordinator.state().running) && coordinator.state().error === null, coordinator.state());
   check("it was sent once", (await agentPage().executeJavaScript("hits.join()")) === "sent");
   const { steps, messages } = coordinator.state().conversation;
-  check("the steps are kept", steps.map(({ status }) => status).join() === "done,done,done" && messages.at(-1).text === "All done", steps);
+  check("the steps are kept", steps.map(({ status }) => status).join() === "done,done,done,done" && messages.at(-1).text === "All done", steps);
+  const trace = coordinator.trace();
+  check(
+    "what was done is recorded, to be done again",
+    trace.blocked === null &&
+      JSON.stringify(trace.steps) ===
+        JSON.stringify([
+          { do: "open", url: `${site}/main` },
+          { do: "click", target: { role: "button", name: "Send", within: [], frame: new URL(site).origin } },
+          { do: "expect", text: "Overview" },
+        ]),
+    trace,
+  );
 
   const firstTask = agentPage();
   await coordinator.ask("Again", null);

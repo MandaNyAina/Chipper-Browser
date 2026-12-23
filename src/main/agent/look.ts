@@ -93,6 +93,10 @@ export function actionOf(call: ToolCall): string {
       return "Look at the page";
     case "read_text":
       return "Read the page";
+    case "read":
+      return `Read a part of the page as ${quoted(call.as)}`;
+    case "expect":
+      return `Check that the page shows ${quoted(call.text)}`;
     case "screenshot":
       return "Take a picture of the page";
     case "scroll":

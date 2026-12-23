@@ -12,6 +12,8 @@ export const TOOL_NAMES = [
   "open_url",
   "snapshot",
   "read_text",
+  "read",
+  "expect",
   "click",
   "type",
   "select",
@@ -61,6 +63,9 @@ export type AgentToMain =
 export type ToolCall =
   | { readonly name: "snapshot" | "read_text" | "go_back" | "screenshot" }
   | { readonly name: "open_url"; readonly url: string }
+  /** `as` names what is read, in a recorded action. */
+  | { readonly name: "read"; readonly ref: string; readonly as: string }
+  | { readonly name: "expect"; readonly text: string }
   | { readonly name: "click"; readonly ref: string; readonly sensitive: boolean }
   | { readonly name: "type"; readonly ref: string; readonly text: string; readonly sensitive: boolean }
   | { readonly name: "select"; readonly ref: string; readonly value: string; readonly sensitive: boolean }
@@ -81,6 +86,8 @@ const MAX_URL_BYTES = 8192;
 const MAX_ID_CHARS = 200;
 const MAX_REF_BYTES = 64;
 const MAX_TITLE_BYTES = 200;
+const MAX_LABEL_BYTES = 100;
+const MAX_EXPECTED_BYTES = 1000;
 const MAX_WAIT_SECONDS = 10;
 
 /** A message or tool call that was refused. */
@@ -237,6 +244,17 @@ export function parseToolArgs(name: ToolName, args: Record<string, unknown>): To
     case "open_url":
       onlyKeys(args, ["url"]);
       return { name, url: required(args, "url", MAX_URL_BYTES) };
+    case "read": {
+      onlyKeys(args, ["ref", "as"]);
+      const as = required(args, "as", MAX_LABEL_BYTES);
+      if (as === "__proto__") {
+        throw new ProtocolError("field `as` is not a name"); // It would not stay a key in the record of reads.
+      }
+      return { name, ref: required(args, "ref", MAX_REF_BYTES), as };
+    }
+    case "expect":
+      onlyKeys(args, ["text"]);
+      return { name, text: required(args, "text", MAX_EXPECTED_BYTES) };
     case "click":
       onlyKeys(args, ["ref", "sensitive"]);
       return { name, ref: required(args, "ref", MAX_REF_BYTES), sensitive: sensitive(args) };

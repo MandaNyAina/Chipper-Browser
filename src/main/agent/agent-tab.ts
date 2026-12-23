@@ -1,7 +1,7 @@
 /** The agent's hold on a tab made for it: its driver, and which input in the tab is its own. */
 
 import type { WebContents } from "electron";
-import { type BrowserDriver, CdpDriver } from "./driver";
+import { type BrowserDriver, CdpDriver, Refusal } from "./driver";
 import { OwnInputs } from "./own-inputs";
 
 export interface AgentControl {
@@ -31,7 +31,7 @@ export function controlTab(contents: WebContents, isListed: (url: string) => boo
   const load = async (url: string): Promise<void> => {
     await ready;
     if (isListed(url)) {
-      throw new Error("this site is on the user's blocklist");
+      throw new Refusal("this site is on the user's blocklist");
     }
     await contents.loadURL(url);
   };
