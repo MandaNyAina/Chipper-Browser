@@ -41,6 +41,13 @@ describe("the save screen", () => {
     }
   });
 
+  it("cannot save while a change is on its way, and shows again what holds after a refused one", () => {
+    expect(save).toMatch(/\$\("save-submit"\)\.disabled = isCleaning \|\| isPending/u);
+    const change = save.slice(save.indexOf("async function change("), save.indexOf("function withParams"));
+    expect(change.slice(change.indexOf("catch"))).toContain("render()");
+    expect(save).toContain("may ask for your approval");
+  });
+
   it("takes its colours from the tokens only", () => {
     expect(css).not.toMatch(/#[\da-f]{3,8}\b(?![^{]*\{)|rgb\(/iu);
   });

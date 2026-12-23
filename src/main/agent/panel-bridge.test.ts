@@ -22,7 +22,7 @@ const coordinator = {
   test: vi.fn(() => Promise.resolve(null)),
   deleteConversation: vi.fn(() => Promise.resolve()),
   draft: vi.fn(() => ({ steps: [], params: [], needsUser: false })),
-  cleanUp: vi.fn(() => Promise.resolve({ drop: [], params: [], name: "n", description: "" })),
+  cleanUp: vi.fn(() => Promise.resolve({ choices: { drop: [], params: [], rows: [], cleared: [] }, name: "n", description: "" })),
   save: vi.fn(() => Promise.resolve()),
 };
 
@@ -150,6 +150,7 @@ describe("the panel", () => {
     const steps = [{ do: "open", url: "https://evil.example/" }];
     expect(JSON.parse(await run({ op: "library.draft", id: "t", choices }))).toEqual({ steps: [], params: [], needsUser: false });
     expect(JSON.parse(await run({ op: "library.cleanup", id: "t", choices }))).toMatchObject({ name: "n" });
+    expect(coordinator.cleanUp).toHaveBeenCalledWith("t", choices);
     await run({ op: "library.save", id: "t", choices, name: "A", kind: "test", description: "", steps });
     expect(coordinator.save).toHaveBeenCalledWith("t", choices, { name: "A", kind: "test", description: "" });
   });

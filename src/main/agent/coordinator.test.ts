@@ -1504,7 +1504,7 @@ describe("saving a task", () => {
       expect(agent.state().ended).toBeNull();
       expect(() => agent.draft("", NOTHING)).toThrow();
       await expect(agent.save("", NOTHING, LABELS)).rejects.toThrow();
-      await expect(agent.cleanUp("", [])).rejects.toThrow();
+      await expect(agent.cleanUp("", NOTHING)).rejects.toThrow();
     };
     await refused();
     await start();
@@ -1554,7 +1554,7 @@ describe("saving a task", () => {
   const cleanup = () => link.of("cleanup").at(-1);
   async function propose(proposal: Record<string, unknown>) {
     await run();
-    const answer = agent.cleanUp(endedId(), []);
+    const answer = agent.cleanUp(endedId(), NOTHING);
     await until(() => cleanup() !== undefined);
     link.emit({ type: "usage", runId: cleanup()?.runId ?? "", input: 5, output: 1 });
     link.emit({ type: "cleaned", runId: cleanup()?.runId ?? "", proposal });
@@ -1563,7 +1563,9 @@ describe("saving a task", () => {
 
   it("the model is given the steps, and its proposal is only a proposal", async () => {
     const proposal = { drop: [1], params: [{ step: 2, field: "text", part: "Hello", name: "greeting" }], name: "Greet", description: "Greets." };
-    expect(await propose(proposal)).toEqual(proposal);
+    expect(await propose(proposal)).toEqual({
+      choices: { ...NOTHING, drop: [1], params: proposal.params }, name: "Greet", description: "Greets.",
+    });
     expect(JSON.parse(cleanup()?.steps ?? "")).toHaveLength(3);
     expect(await entries()).toEqual([]);
     expect(agent.state()).toMatchObject({ running: false, conversation: { tokens: { input: 5, output: 1 } } });
@@ -1576,6 +1578,8 @@ describe("saving a task", () => {
     for (const bad of [
       { ...good, steps: [{ do: "open", url: "https://evil.example/" }] },
       { ...good, drop: [0] },
+      { ...good, drop: [2] },
+      { ...good, params: [{ step: 1, field: "row", part: "x", name: "x" }] },
       { ...good, params: [{ step: 2, field: "text", part: "Bye", name: "x" }] },
       { ...good, params: [{ step: 1, field: "name", part: "Overview", name: "x" }] },
     ]) {
@@ -1592,7 +1596,7 @@ describe("saving a task", () => {
       [() => { link.die(); }, "unexpectedly"],
     ] as const) {
       const before = link.of("cleanup").length;
-      const answer = agent.cleanUp(endedId(), []);
+      const answer = agent.cleanUp(endedId(), NOTHING);
       const refused = expect(answer).rejects.toThrow(message);
       await until(() => link.of("cleanup").length > before);
       fail();

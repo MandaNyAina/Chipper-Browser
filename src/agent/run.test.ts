@@ -3,6 +3,7 @@ import { AIMessage, type BaseMessage } from "@langchain/core/messages";
 import { BaseChatModel, type BindToolsInput } from "@langchain/core/language_models/chat_models";
 import type { ChatResult } from "@langchain/core/outputs";
 import { describe, expect, test } from "vitest";
+import { z } from "zod";
 import type { ProviderId } from "../shared/agent-config";
 import { type AgentToMain, type MainToAgent, parseAgentToMain, type RunConfig } from "../shared/agent-protocol";
 import { createModel } from "./model";
@@ -23,6 +24,8 @@ class ScriptedModel extends BaseChatModel {
   offered: string[] = [];
   /** What the offered tools say of themselves. */
   descriptions = "";
+  /** The values that the cleanup tool lets it name. */
+  fields: unknown = null;
   private turn = 0;
 
   constructor(private readonly turns: Turn[]) {
@@ -36,6 +39,11 @@ class ScriptedModel extends BaseChatModel {
   override bindTools(tools: BindToolsInput[]): this {
     this.offered = tools.map((t) => (t as { name: string }).name);
     this.descriptions = tools.map((t) => (t as { description: string }).description).join("\n");
+    const cleanup = tools.find((t) => (t as { name: string }).name === "propose_cleanup");
+    if (cleanup !== undefined) {
+      const schema = z.toJSONSchema((cleanup as { schema: z.ZodType }).schema) as unknown as { properties: { params: { items: { properties: { field: { enum: unknown } } } } } };
+      this.fields = schema.properties.params.items.properties.field.enum;
+    }
     return this;
   }
 
@@ -407,6 +415,12 @@ describe("cleanup message", () => {
     expect(model.seen[0]?.at(-1)?.text).toBe(steps);
     expect(port.of("tool-call")).toHaveLength(0);
     expect(port.of("usage")).toMatchObject([{ runId: "c", input: 10, output: 2 }]);
+  });
+
+  test("never speaks to the model of the text of a row", async () => {
+    const { port, model } = clean([[{ name: "propose_cleanup", args: {} }]]);
+    await port.waitFor("cleaned");
+    expect(model.fields).toEqual(["url", "text", "value"]);
   });
 
   test("is an error when the model does not use the tool", async () => {

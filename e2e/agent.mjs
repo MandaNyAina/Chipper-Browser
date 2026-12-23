@@ -195,10 +195,10 @@ const scenarios = {
     await approveAll();
     const page = await panel();
     await page.click("#save-test");
-    await until("the steps", async () => (await page.text("#save-steps")).includes("asks for your approval on every run"));
+    await until("the steps", async () => (await page.text("#save-steps")).includes("may ask for your approval on every run"));
     use("cleanup");
     await page.click("#save-clean");
-    await until("the cleanup", async () => (await page.text("#save-clean-status")).startsWith("1 step removed, 1 parameter made"));
+    await until("the cleanup", async () => (await page.text("#save-clean-status")).startsWith("1 step removed, 1 value made"));
     // The row by its order number, which becomes a parameter.
     await page.evaluate(`(() => { const e = document.querySelector("[data-key=row-3]"); e.value = "0"; e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
     await until("the row", async () => (await page.text("#save-steps li:nth-child(4)")).includes("Row: #1002"));

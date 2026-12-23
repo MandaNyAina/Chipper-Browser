@@ -12,7 +12,7 @@ import { isAccountHost } from "../../shared/agent-config";
 import { ruleFor } from "../../shared/agent-policy";
 import type { AgentToMain, MainToAgent } from "../../shared/agent-protocol";
 import type { Amount, Conversation } from "../../shared/agent-types";
-import { type Cleanup, parseCleanup, type SaveChoices } from "../../shared/cleanup";
+import { parseCleanup, type SaveChoices } from "../../shared/cleanup";
 import { LibraryError, type RunResult } from "../../shared/library";
 import { clipText } from "../../shared/text";
 import { newTabMemory, type Trace, TraceRecorder } from "../../shared/trace";
@@ -25,7 +25,7 @@ import { accountsOf, type AgentTab, StoppedError, TabClosedError } from "./gate"
 import { type ApprovalRequest, visible } from "./look";
 import { replay } from "./replay";
 import { Run } from "./run";
-import { checkCleanup, type Draft, draftOf, type EntryLabels, entryOf, stepsForModel } from "./saving";
+import { type Draft, draftOf, type EntryLabels, entryOf, mergeCleanup, stepsForModel } from "./saving";
 import { ToolRunner } from "./tool-runner";
 
 export type { ApprovalRequest } from "./look";
@@ -166,9 +166,12 @@ export class AgentCoordinator {
     await this.deps.library.add(entry);
   }
 
-  /** Asks the model which steps to leave out and which values to name. It is given the steps only. */
-  async cleanUp(id: string, rows: SaveChoices["rows"]): Promise<Cleanup> {
-    const steps = stepsForModel(this.endedTrace(id), rows);
+  /**
+   * Asks the model which steps to leave out and which values to name. It is given the steps left,
+   * without the text of their rows. Gives the user's choices with the model's added.
+   */
+  async cleanUp(id: string, choices: SaveChoices): Promise<{ choices: SaveChoices; name: string; description: string }> {
+    const steps = stepsForModel(this.endedTrace(id), choices);
     if (this.deps.settings.keyPending) {
       await this.deps.settings.unlock();
     }
@@ -191,8 +194,7 @@ export class AgentCoordinator {
     const trace = this.endedTrace(id);
     try {
       const cleanup = parseCleanup(answer.type === "cleaned" ? answer.proposal : null);
-      checkCleanup(trace, rows, cleanup);
-      return cleanup;
+      return { choices: mergeCleanup(trace, choices, cleanup), name: cleanup.name, description: cleanup.description };
     } catch (cause) {
       throw new CoordinatorError(BAD_CLEANUP, { cause });
     }

@@ -4,8 +4,8 @@
  * are those of the trace. Pure.
  */
 
-import { applyCleanup, opensThatAsk, type Params, type SaveChoices } from "../../shared/cleanup";
-import { type Entry, escapeTemplate, fill, LibraryError, type LibraryStep, type Target, templateParts } from "../../shared/library";
+import { applyCleanup, type Cleanup, opensThatAsk, type Params, type SaveChoices } from "../../shared/cleanup";
+import { type Entry, escapeTemplate, LibraryError, type LibraryStep, type Target, templateParts } from "../../shared/library";
 import type { RowCell } from "../../shared/target";
 import { holdsSecret, type Trace } from "../../shared/trace";
 import { visible } from "./look";
@@ -36,7 +36,7 @@ interface DraftStep {
   /** How the row is told: `chosen`, or as `recorded`, is a column; `null` is the whole row. */
   readonly row: { readonly recorded: string | null; readonly chosen: string | null; readonly columns: readonly { readonly column: string; readonly label: string; readonly text: string }[] } | null;
   readonly dropped: boolean;
-  /** Opening this address asks the user on every run. */
+  /** Opening this address may ask the user on every run. */
   readonly asks: boolean;
 }
 
@@ -48,6 +48,7 @@ export interface Draft {
 
 const NOT_A_ROW = "This column cannot tell the row.";
 const SECRET = "This may hold a card number or a key, which is never saved.";
+const NOT_FOR_MODEL = "A row or a check is for the user to change.";
 const TOO_LONG = "There is too much in these steps to clean them up with AI.";
 /** Of the steps sent to the model. */
 const MAX_MODEL_CHARS = 100_000;
@@ -190,16 +191,65 @@ export function draftOf(trace: Trace, choices: SaveChoices, accounts: readonly s
   };
 }
 
-/** The steps as JSON for the model, as they read: it names the texts to replace as it sees them. */
-export function stepsForModel(trace: Trace, rows: Rows): string {
-  const text = JSON.stringify(stepsWith(trace, rows).map((step, index) => ({ step: index, ...fill(step, {}) })));
+/** A template as the model reads it: a value that is already a parameter is only `{name}`. */
+function readable(template: string): string {
+  return templateParts(template)
+    .map(({ text, isParam }) => (isParam ? `{${text}}` : text))
+    .join("");
+}
+
+function elementOf({ role, name, within, frame, row }: Target): object {
+  return { role, name, within, frame, ...(row === undefined ? {} : { hasRow: true }) };
+}
+
+/** A step without the text of its row, which is what the page says and not what was done. */
+function forModel(step: LibraryStep): object {
+  const target = targetOf(step);
+  return {
+    ...step,
+    ...(target === null ? {} : { target: elementOf(target) }),
+    ...(step.do === "open" ? { url: readable(step.url) } : {}),
+    ...(step.do === "type" || step.do === "expect" ? { text: readable(step.text) } : {}),
+    ...(step.do === "select" ? { value: readable(step.value) } : {}),
+  };
+}
+
+/** The steps left by the user, as JSON for the model, with their numbers in the recording. */
+export function stepsForModel(trace: Trace, choices: SaveChoices): string {
+  const { steps } = build(trace, choices);
+  const kept = trace.steps.flatMap((_step, index) => (choices.drop.includes(index) ? [] : [index]));
+  const text = JSON.stringify(steps.map((step, at) => ({ step: kept[at], ...forModel(step) })));
   if (text.length > MAX_MODEL_CHARS) {
     throw new LibraryError(TOO_LONG);
   }
   return text;
 }
 
-/** Whether the model's proposal can be applied to these steps. Throws when it cannot. */
-export function checkCleanup(trace: Trace, rows: Rows, proposal: Pick<SaveChoices, "drop" | "params">): void {
-  build(trace, { ...proposal, rows, cleared: [] });
+/**
+ * The choices of the user, with what the model adds to them. The user's come first: what does not go
+ * with them is left out. Throws when the proposal does not fit the recorded steps, or goes further
+ * than a model may.
+ */
+export function mergeCleanup(trace: Trace, choices: SaveChoices, proposal: Pick<Cleanup, "drop" | "params">): SaveChoices {
+  if (proposal.params.some(({ field }) => field === "row") || proposal.drop.some((index) => trace.steps[index]?.do === "expect")) {
+    throw new LibraryError(NOT_FOR_MODEL);
+  }
+  applyCleanup(trace.steps, proposal);
+  const named = new Set(choices.params.map(({ step }) => step));
+  const drop = [...new Set([...choices.drop, ...proposal.drop.filter((index) => !named.has(index))])];
+  let merged: SaveChoices = { ...choices, drop };
+  build(trace, merged);
+  for (const param of proposal.params) {
+    const next = { ...merged, params: [...merged.params, param] };
+    try {
+      build(trace, next);
+      merged = next;
+    } catch (error) {
+      if (!(error instanceof LibraryError)) {
+        throw error;
+      }
+      // The user removed that step, or named that value otherwise.
+    }
+  }
+  return merged;
 }

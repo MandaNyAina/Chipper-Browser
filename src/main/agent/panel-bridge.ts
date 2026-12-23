@@ -159,7 +159,7 @@ export async function runAgentOp(op: AgentOp, deps: PanelDeps): Promise<string> 
     case "library.draft":
       return JSON.stringify(coordinator.draft(op.id, op.choices));
     case "library.cleanup":
-      return JSON.stringify(await coordinator.cleanUp(op.id, op.choices.rows));
+      return JSON.stringify(await coordinator.cleanUp(op.id, op.choices));
     case "library.save":
       await coordinator.save(op.id, op.choices, { name: op.name, kind: op.kind, description: op.description });
       return "";

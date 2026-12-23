@@ -30,6 +30,9 @@ export function createSaveView({ close }) {
   let draft = null;
   let isReady = false;
   let isCleaning = false;
+  /** A change is on its way: what is shown is not yet what would be saved. */
+  let isPending = false;
+  let isSaving = false;
   /** The value being made a parameter: `{ step, field }`. */
   let editing = null;
   /** What the user wrote is never replaced by what the model proposes. */
@@ -47,15 +50,37 @@ export function createSaveView({ close }) {
     $("save-clean-status").hidden = text === "";
   }
 
-  /** Shows what `next` would save. Throws, and changes nothing, when it cannot be applied. */
+  /**
+   * Asks what `next` would save. Throws, and changes nothing, when it cannot be applied. One at a
+   * time: each is made from the choices that hold, and the one before would be lost.
+   */
   async function apply(next) {
+    if (isPending) return false;
     const turn = ++latest;
     const { id } = task;
-    const result = await send({ op: "library.draft", id, choices: next });
-    if (turn !== latest || id !== task.id) return false;
-    choices = next;
-    draft = result;
-    return true;
+    isPending = true;
+    showReady();
+    try {
+      const result = await send({ op: "library.draft", id, choices: next });
+      if (turn !== latest || id !== task.id) return false;
+      choices = next;
+      draft = result;
+      return true;
+    } finally {
+      isPending = false;
+      showReady();
+    }
+  }
+
+  function focusOn(keys) {
+    for (const key of keys) {
+      const target = [...$("save-form").querySelectorAll("[data-key]")].find((one) => one.dataset.key === key);
+      if (target) {
+        target.focus();
+        return;
+      }
+    }
+    $("save-h").focus();
   }
 
   /** The same, telling why when it cannot. `keys`: what gets the focus, the first there is. */
@@ -65,16 +90,12 @@ export function createSaveView({ close }) {
       showProblem("");
       editing = null;
       render();
-      for (const key of keys) {
-        const target = [...$("save-form").querySelectorAll("[data-key]")].find((one) => one.dataset.key === key);
-        if (target) {
-          target.focus();
-          return;
-        }
-      }
-      $("save-h").focus();
+      focusOn(keys);
     } catch (error) {
       showProblem(error.message);
+      // The control that was used shows what was refused: back to what holds.
+      render();
+      focusOn(keys);
     }
   }
 
@@ -124,9 +145,12 @@ export function createSaveView({ close }) {
     const box = node("div", "param-editor");
     const part = node("textarea", "field");
     part.rows = 2;
-    part.value = value.part;
+    part.value = editing.part ?? value.part;
+    part.addEventListener("input", () => (editing.part = part.value));
     const name = node("input", "field");
     name.maxLength = 64;
+    name.value = editing.name ?? "";
+    name.addEventListener("input", () => (editing.name = name.value));
     name.placeholder = "order-number";
     const problem = node("p", "problem");
     problem.setAttribute("role", "alert");
@@ -185,7 +209,7 @@ export function createSaveView({ close }) {
         item.append(line);
       }
       if (step.row) item.append(rowChoice(step, index));
-      if (step.asks) item.append(node("p", "note", "Opening this address asks for your approval on every run."));
+      if (step.asks) item.append(node("p", "note", "Opening this address may ask for your approval on every run."));
       for (const value of step.values) {
         if (value.part === null) continue;
         if (editing?.step === index && editing.field === value.field) {
@@ -255,11 +279,11 @@ export function createSaveView({ close }) {
     $("save-clean").setAttribute("aria-disabled", String(isCleaning));
     $("save-clean").textContent = isCleaning ? "Cleaning up…" : "Clean up with AI";
     $("save-steps").inert = $("save-params-block").inert = isCleaning;
-    $("save-submit").disabled = isCleaning;
+    $("save-submit").disabled = isCleaning || isPending || isSaving;
   }
 
   async function cleanUp() {
-    if (isCleaning) return;
+    if (isCleaning || isPending) return;
     const { id } = task;
     isCleaning = true;
     showProblem("");
@@ -268,15 +292,15 @@ export function createSaveView({ close }) {
     try {
       const proposal = await send({ op: "library.cleanup", id, choices });
       if (id !== task.id) return;
-      const { drop, params } = proposal;
-      if (!(await apply({ ...choices, drop, params, cleared: [] }))) return;
+      const before = choices;
+      if (!(await apply(proposal.choices))) return;
       editing = null;
       for (const key of ["name", "description"]) {
         if (!written.has(key) && proposal[key].trim() !== "") $("save-" + key).value = proposal[key];
       }
       render();
       const count = (number, one) => `${number} ${one}${number === 1 ? "" : "s"}`;
-      showCleanStatus(`${count(drop.length, "step")} removed, ${count(draft.params.length, "parameter")} made. Check them before you save.`);
+      showCleanStatus(`${count(choices.drop.length - before.drop.length, "step")} removed, ${count(choices.params.length - before.params.length, "value")} made a parameter. Check them before you save.`);
     } catch (error) {
       if (id === task.id) showProblem(error.message);
     } finally {
@@ -286,13 +310,14 @@ export function createSaveView({ close }) {
   }
 
   async function save() {
-    if (isCleaning || $("save-submit").disabled) return;
+    if (isCleaning || isPending || isSaving) return;
     if (editing) {
       showProblem("Add the parameter you started, or cancel it.");
       return;
     }
     const kind = $("save-form").elements.kind.value;
-    $("save-submit").disabled = true;
+    isSaving = true;
+    showReady();
     try {
       await send({ op: "library.save", id: task.id, choices, name: $("save-name").value, kind, description: $("save-description").value });
       showProblem("");
@@ -300,7 +325,8 @@ export function createSaveView({ close }) {
     } catch (error) {
       showProblem(error.message);
     } finally {
-      $("save-submit").disabled = false;
+      isSaving = false;
+      showReady();
     }
   }
 

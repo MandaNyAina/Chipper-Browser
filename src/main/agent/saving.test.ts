@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SaveChoices } from "../../shared/cleanup";
 import { LibraryError, type LibraryStep, type Target } from "../../shared/library";
 import type { Trace } from "../../shared/trace";
-import { draftOf, entryOf, stepsForModel } from "./saving";
+import { draftOf, entryOf, mergeCleanup, stepsForModel } from "./saving";
 
 const SHOP = "https://shop.example";
 const ROW: Target = { role: "button", name: "Edit", within: ["Orders"], frame: SHOP, row: "#1 {{x}} Ann Paid" };
@@ -115,10 +115,69 @@ describe("draftOf", () => {
 });
 
 describe("stepsForModel", () => {
-  it("gives the steps as they read, numbered, without the other cells of a row", () => {
-    const text = stepsForModel(TRACE, []);
-    expect(JSON.parse(text)).toMatchObject([{ step: 0, do: "open" }, { step: 1, target: { row: "#1 {x} Ann Paid" } }, { step: 2, text: "Hi {you}" }, { step: 3 }]);
-    expect(text).not.toContain("4111");
-    expect(stepsForModel(TRACE, [{ step: 1, column: "Order" }])).not.toContain("Paid");
+  it("gives the steps as they read, numbered, and no text of a row", () => {
+    const text = stepsForModel(TRACE, choose());
+    expect(JSON.parse(text)).toEqual([
+      { step: 0, do: "open", url: `${SHOP}/orders?q=shoes` },
+      { step: 1, do: "click", target: { role: "button", name: "Edit", within: ["Orders"], frame: SHOP, hasRow: true }, sensitive: true },
+      { step: 2, do: "type", target: { role: "textbox", name: "Note", within: [], frame: SHOP }, text: "Hi {you}" },
+      { step: 3, do: "expect", text: "Saved" },
+    ]);
+    const chosen = stepsForModel(TRACE, choose({ rows: [{ step: 1, column: "Order" }], params: [{ step: 1, field: "row", part: "#1", name: "order" }] }));
+    for (const hidden of ["Ann", "Paid", "#1", "4111", "Order\""]) {
+      expect(text, hidden).not.toContain(hidden);
+      expect(chosen, hidden).not.toContain(hidden);
+    }
+  });
+
+  it("leaves out what the user removed, with the numbers of the recording, and the values already named", () => {
+    const params = [{ step: 3, field: "text", part: "Saved", name: "result" }];
+    const text = stepsForModel(TRACE, choose({ drop: [2], params }));
+    expect((JSON.parse(text) as { step: number }[]).map(({ step }) => step)).toEqual([0, 1, 3]);
+    expect(JSON.parse(text)).toContainEqual({ step: 3, do: "expect", text: "{result}" });
+    for (const hidden of ["Hi", "Saved"]) {
+      expect(text, hidden).not.toContain(hidden);
+    }
+  });
+});
+
+describe("mergeCleanup", () => {
+  const propose = (more: object = {}) => ({ drop: [], params: [], name: "n", description: "", ...more });
+  const word = { step: 2, field: "text", part: "Hi", name: "word" };
+
+  it("a step the user removed stays removed, with those the model removes", () => {
+    expect(mergeCleanup(TRACE, choose({ drop: [2] }), propose({ drop: [1] })).drop).toEqual([2, 1]);
+    expect(mergeCleanup(TRACE, choose({ drop: [2] }), propose({ drop: [2] })).drop).toEqual([2]);
+    expect(mergeCleanup(TRACE, choose({ drop: [2] }), propose({ params: [word] }))).toMatchObject({ drop: [2], params: [] });
+  });
+
+  it("the parameters of the user stay, first, and what the model wants in their place is ignored", () => {
+    const mine = choose({ params: [word] });
+    const shoes = { step: 0, field: "url", part: "shoes", name: "search" };
+    const merged = mergeCleanup(TRACE, mine, propose({ params: [{ ...word, name: "greeting" }, shoes] }));
+    expect(merged).toEqual(choose({ params: [word, shoes] }));
+    expect(mergeCleanup(TRACE, mine, propose({ params: [{ ...shoes, name: "word" }] }))).toEqual(mine);
+    expect(mergeCleanup(TRACE, mine, propose({ drop: [1, 2] }))).toEqual(choose({ drop: [1], params: [word] }));
+  });
+
+  it("a default that the user cleared stays cleared", () => {
+    const mine = choose({ params: [word], cleared: ["word"] });
+    expect(mergeCleanup(TRACE, mine, propose({ drop: [1] }))).toEqual({ ...mine, drop: [1] });
+  });
+
+  it("the column and the parameter of a row stay", () => {
+    const mine = choose({ rows: [{ step: 1, column: "Order" }], params: [{ step: 1, field: "row", part: "#1 {x}", name: "order" }] });
+    const merged = mergeCleanup(TRACE, mine, propose({ params: [word] }));
+    expect(merged).toEqual({ ...mine, params: [...mine.params, word] });
+    expect(entryOf(TRACE, merged, NAMED).steps[1]).toMatchObject({ target: { row: "{order}", column: "Order" } });
+  });
+
+  it("refuses the whole of a proposal that names a row, removes a check or does not fit the recording", () => {
+    for (const bad of [
+      { params: [{ step: 1, field: "row", part: "Ann", name: "client" }] }, { drop: [3] }, { drop: [0] }, { drop: [9] }, { drop: [1, 1] },
+      { params: [{ ...word, part: "Bye" }] }, { params: [word, { ...word, step: 1, field: "name" }] },
+    ]) {
+      expect(() => mergeCleanup(TRACE, choose(), propose(bad)), JSON.stringify(bad)).toThrow(LibraryError);
+    }
   });
 });
