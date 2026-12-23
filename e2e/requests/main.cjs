@@ -124,20 +124,25 @@ async function run() {
           return result.value;
         };
       },
-      /** Pauses every request; `isAllowed` says whether one goes on. */
+      /** Pauses every request; `isAllowed` says whether one goes on, or is held (`"hold"`). */
       intercept: async (isAllowed = () => true) => {
         const pauses = [];
-        const off = tab.on((method, params) => {
+        const off = tab.on(async (method, params) => {
           if (method !== "Fetch.requestPaused") return;
           const pause = {
+            requestId: params.requestId, postData: params.request.postData,
             method: params.request.method, url: params.request.url, fragment: params.request.urlFragment ?? null,
             networkId: params.networkId ?? null, isRedirect: params.redirectedRequestId !== undefined, logSize: log.length,
           };
           pauses.push(pause);
-          const done = isAllowed(pause)
-            ? send("Fetch.continueRequest", { requestId: params.requestId })
-            : send("Fetch.failRequest", { requestId: params.requestId, errorReason: "BlockedByClient" });
-          done.catch((error) => (pause.error = error.message));
+          try {
+            const verdict = await isAllowed(pause);
+            if (verdict === "hold") return;
+            if (verdict) await send("Fetch.continueRequest", { requestId: params.requestId });
+            else await send("Fetch.failRequest", { requestId: params.requestId, errorReason: "BlockedByClient" });
+          } catch (error) {
+            pause.error = error.message;
+          }
         });
         await send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
         const stop = async () => {
@@ -171,6 +176,8 @@ async function run() {
     withTab("/app.html", async (tab) => {
       await tab.js("loaded");
       await tab.js("window.calls = 0; const real = window.fetch; window.fetch = (...all) => { calls += 1; return real(...all); }; 0");
+      await tab.js("fetch('/api/echo?patched').then(() => 0)");
+      const callsByPage = await tab.js("calls");
       const world = await tab.world();
       const answer = await world(pageFetch, "/api/orders", post());
       const [entry] = logged("/api/orders").filter(({ method }) => method === "POST");
@@ -179,7 +186,9 @@ async function run() {
           "accepted by the site": answer.status === 201,
           "the site's Origin": entry?.headers.origin === home,
           "the HttpOnly cookie": entry?.headers.cookie?.includes(SESSION) === true,
-          "the page's fetch is not called": (await tab.js("calls")) === 0,
+          "sent as same-origin": entry?.headers["sec-fetch-site"] === "same-origin",
+          "the page's own call counts": callsByPage === 1,
+          "ours does not": (await tab.js("calls")) === 1,
         },
         seen: { status: answer.status, origin: entry?.headers.origin, site: entry?.headers["sec-fetch-site"] },
       };
@@ -188,15 +197,18 @@ async function run() {
   await probe(2, "the page's CSP", () =>
     withTab("/csp.html", async (tab) => {
       await tab.js("window.violations = []; document.addEventListener('securitypolicyviolation', (event) => violations.push(event.blockedURI)); 0");
-      const before = logged("/api/echo").length;
-      const answer = await (await tab.world())(pageFetch, "/api/echo", {});
-      const fromPage = await tab.js(`(${pageFetch})("/api/echo", {})`);
+      const fromPage = await tab.js(`(${pageFetch})("/api/echo?csp=page", {})`);
+      const answer = await (await tab.world())(pageFetch, "/api/echo?csp=world", {});
+      await sleep(200);
+      const violations = await tab.js("violations");
       return {
         expect: {
           "the page itself is refused": fromPage.error !== undefined,
-          "the isolated world is refused too": answer.error !== undefined && logged("/api/echo").length === before,
+          "the isolated world is refused too": answer.error === "TypeError: Failed to fetch",
+          "nothing leaves": !log.some(({ url }) => url.includes("csp=")),
+          "the page is told of ours, with its address": violations.includes(`${home}/api/echo?csp=world`),
         },
-        seen: { answer, violations: await tab.js("violations") },
+        seen: { answer, violations },
       };
     }));
 
@@ -208,18 +220,19 @@ async function run() {
       await stop();
       const [sent] = tab.sent("/api/echo");
       const entry = log.find(({ url }) => url.startsWith("/api/echo?probe=3"));
+      const timings = await tab.js(`performance.getEntriesByType("resource").map(({ name }) => name)`);
       return {
         expect: {
           "in Network.requestWillBeSent": sent?.request.urlFragment === NONCE,
           "in Fetch.requestPaused": pauses[0]?.fragment === NONCE,
           "the same networkId": pauses[0]?.networkId === sent?.requestId,
           "never at the site": entry !== undefined && !JSON.stringify(log).includes(NONCE.slice(1)),
+          "not in the protocol's url": [sent?.request.url, pauses[0]?.url].every((url) => url === `${home}/api/echo?probe=3`),
+          "not in the answer's url": answer.url === `${home}/api/echo?probe=3`,
+          "webRequest sees it": filtered.includes(`${home}/api/echo?probe=3${NONCE}`),
+          "the page's timings do not": timings.length > 0 && !timings.some((name) => name.includes(NONCE)),
         },
-        seen: {
-          urlHasIt: sent?.request.url.includes(NONCE), answerUrlHasIt: answer.url.includes(NONCE),
-          webRequestHasIt: filtered.some((url) => url.includes(NONCE)),
-          pageTimingHasIt: await tab.js(`performance.getEntriesByType("resource").some(({ name }) => name.includes("${NONCE}"))`),
-        },
+        seen: { pageTimingHasTheAddress: timings.includes(`${home}/api/echo?probe=3`) },
       };
     }));
 
@@ -282,6 +295,7 @@ async function run() {
       await tab.js("loaded");
       const { pauses, stop } = await tab.intercept();
       const start = log.length;
+      const filteredBefore = filtered.length;
       const results = await tab.js(`(async () => {
         const loads = (tag, address) => new Promise((resolve) => {
           const element = document.createElement(tag);
@@ -291,6 +305,11 @@ async function run() {
           document.body.append(element);
         });
         const get = (address) => fetch(address).then(({ status }) => status, () => "refused");
+        const refusals = async (address) => {
+          let count = 0;
+          for (let index = 0; index < 10; index += 1) count += (await get(address)) === "refused" ? 1 : 0;
+          return count;
+        };
         const xhr = new Promise((resolve) => {
           const request = new XMLHttpRequest();
           request.onloadend = () => resolve(request.status);
@@ -301,21 +320,37 @@ async function run() {
           fetch: await get("/api/echo?fetch"), xhr: await xhr, script: await loads("script", "/asset.js"),
           frame: await loads("iframe", "/login.html"), otherFrame: await loads("iframe", "${other}/login.html"),
           many: (await Promise.all(Array.from({ length: 30 }, (_, index) => get("/api/echo?many=" + index)))).filter((status) => status === 200).length,
-          blocked: await get("/blocked"), blockedHop: await get("/redirect/blocked"),
+          cross: await fetch("${other}/api/echo?cross", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).then(({ status }) => status, () => "refused"),
+          blocked: await refusals("/blocked"), blockedHop: await refusals("/redirect/blocked"),
         };
       })()`);
       await tab.contents.loadURL(`${home}/login.html?away`);
       await stop();
-      const reached = log.slice(start).map(({ url }) => url);
+      const reached = log.slice(start).map(({ method, host, url }) => `${method} http://${host}${url}`);
+      const paused = pauses.map(({ method, url }) => `${method} ${url}`);
+      // A frame fires `load` for an error page too: only the site's log says it was fetched.
+      const wanted = [
+        ...["/api/echo?fetch", "/api/echo?xhr", "/asset.js", "/login.html", "/redirect/blocked", "/login.html?away"].map((path) => `GET ${home}${path}`),
+        ...Array.from({ length: 30 }, (_, index) => `GET ${home}/api/echo?many=${index}`),
+        `GET ${other}/login.html`, `OPTIONS ${other}/api/echo?cross`, `POST ${other}/api/echo?cross`,
+      ];
+      // The first address of a chain only: `/redirect/blocked` itself is not blocked.
+      const blockedPauses = pauses.filter(({ url }) => new URL(url).pathname === "/blocked");
       return {
         expect: {
-          "all go through": results.fetch === 200 && results.xhr === 200 && results.script === "load" && results.frame === "load" && results.otherFrame === "load" && results.many === 30,
+          "all go through": results.fetch === 200 && results.xhr === 200 && results.script === "load" && results.frame === "load" && results.otherFrame === "load" && results.many === 30 && results.cross === 200,
+          "each reaches the site, frames of both hosts too": wanted.every((line) => reached.includes(line)),
+          "each is paused": wanted.every((line) => paused.includes(line)),
+          "each pause has a networkId": pauses.every(({ networkId }) => networkId !== null),
+          "the filter saw both blocked ones": filtered.slice(filteredBefore).filter((url) => url === `${home}/blocked`).length === 20,
+          "one blocked from the start never pauses": !blockedPauses.some(({ isRedirect }) => !isRedirect),
           "a navigation too": tab.contents.getURL().endsWith("?away"),
-          "blocked ones stay blocked": results.blocked === "refused" && results.blockedHop === "refused" && !reached.includes("/blocked"),
+          "blocked ones stay blocked": results.blocked === 10 && results.blockedHop === 10 && !reached.includes(`GET ${home}/blocked`),
         },
         seen: {
-          ...results, pauses: pauses.length, errors: pauses.filter(({ error }) => error).map(({ error }) => error),
-          blockedPauses: pauses.filter(({ url }) => url.endsWith("/blocked")).map(({ isRedirect }) => (isRedirect ? "hop" : "direct")),
+          ...results, pauses: pauses.length, blockedHopPauses: blockedPauses.length, errors: pauses.filter(({ error }) => error).map(({ error }) => error),
+          notReached: wanted.filter((line) => !reached.includes(line)), notPaused: wanted.filter((line) => !paused.includes(line)),
+          withoutNetworkId: pauses.filter(({ networkId }) => networkId === null).map(({ method, url }) => `${method} ${url}`),
         },
       };
     }));
@@ -327,7 +362,7 @@ async function run() {
       const go = async (name, isAllowed) => {
         const start = log.length;
         const { pauses, stop } = await tab.intercept(isAllowed);
-        const answer = await world(pageFetch, `${other}/api/echo?${name}${NONCE}`, post({ credentials: "include" }));
+        const answer = await world(pageFetch, `${other}/api/echo?${name}${NONCE}`, post({ credentials: "include", cache: "no-store" }));
         await sleep(200);
         await stop();
         return {
@@ -342,6 +377,9 @@ async function run() {
         expect: {
           "goes through once continued": through.result === 200 && through.reached.join() === "OPTIONS,POST",
           "the preflight pauses first, with the nonce": through.pauses.map(({ method, fragment }) => method + fragment).join() === `OPTIONS${NONCE},POST${NONCE}`,
+          "each with a networkId of its own": through.pauses[0]?.sameId === true && through.pauses[1]?.sameId === false,
+          "the request pauses once its preflight was answered": through.pauses[0]?.arrivedBefore.length === 0 && through.pauses[1]?.arrivedBefore.join() === "OPTIONS",
+          "no-store adds no header to the preflight": log.find(({ method, url }) => method === "OPTIONS" && url === "/api/echo?through")?.headers["access-control-request-headers"] === "content-type,x-csrf-token",
           "a refused POST never leaves, its preflight did": refused.reached.join() === "OPTIONS",
           "a refused preflight stops both": noOptions.reached.length === 0,
         },
@@ -349,7 +387,7 @@ async function run() {
       };
     }));
 
-  await probe(7, "bypassing the service worker for one send", () =>
+  await probe(7, "the service worker and the isolated world", () =>
     withTab("/sw.html", async (tab) => {
       await tab.js("ready");
       await tab.contents.loadURL(`${home}/sw.html`);
@@ -365,6 +403,16 @@ async function run() {
       await stop();
       await tab.send("Network.setBypassServiceWorker", { bypass: false });
       const pageAfter = await fromPage("page-after");
+
+      // No bypass, with interception: a hop and a request to another origin must not reach the worker either.
+      const start = log.length;
+      const plain = await tab.intercept();
+      const hop = await world(pageFetch, `/redirect/same${NONCE}`, withToken());
+      const cross = await world(pageFetch, `${other}/api/echo?sw=cross${NONCE}`, post());
+      const ours = log.slice(start).map(({ method, url }) => `${method} ${url}`);
+      await tab.js(`fetch("${other}/api/echo?sw=page-cross").then(() => 0)`);
+      await plain.stop();
+      const workerLog = (await tab.js("fetch('/worker-log').then((answer) => answer.json())")).map((line) => line.replace(home, "").replace(other, "other"));
       const reached = log.filter(({ url }) => url.startsWith("/api/echo?sw=")).map(({ url }) => url.split("sw=")[1]);
       return {
         expect: {
@@ -373,9 +421,15 @@ async function run() {
           "our request reaches the site": during.status === 200 && during.text !== "from-worker" && reached.includes("during"),
           "it is paused": pauses.some(({ fragment }) => fragment === NONCE),
           "the bypass takes the worker from the page too": pageDuring !== "from-worker" && reached.includes("page-during"),
+          "a redirect of ours goes to the site": hop.status === 200 && hop.text.includes("orders"),
+          "a POST of ours to another origin too": cross.status === 200 && cross.text !== "from-worker",
+          "all of it at the site": ours.join() === "GET /redirect/same,GET /api/orders,OPTIONS /api/echo?sw=cross,POST /api/echo?sw=cross",
+          "all of it paused": plain.pauses.filter(({ fragment }) => fragment === NONCE).length === 4,
+          "the worker got the page's requests and none of ours":
+            workerLog.filter((line) => !line.includes("/sw.html")).join() === "GET /api/echo?sw=page-before,GET /api/echo?sw=page-after,GET other/api/echo?sw=page-cross",
           "the worker answers the page again after": pageAfter === "from-worker" && !reached.includes("page-after"),
         },
-        seen: { reached },
+        seen: { reached, workerLog },
       };
     }));
 
@@ -409,16 +463,18 @@ async function run() {
         }
       }
       const [lateId] = [...ids].find(([, name]) => name === "same9");
+      const askedLate = await ask(lateId);
       const count = (list) => list.filter((size) => size === 100_000).length;
       return {
         expect: {
           "a body": plain.small === 1000,
           "a body just under the limit": plain.near === 2 * MIB - 1000,
-          "over the limit it is refused": typeof plain.over === "string",
+          "over the limit it is refused": plain.over === "Request content was evicted from inspector cache",
+          "and asked after the page left": askedLate === "No resource with given identifier found",
           "kept when the page leaves for its own site": count(leaving.same) === 10,
           "kept when it leaves for another": count(leaving.other) === 10,
         },
-        seen: { over: plain.over, same: count(leaving.same), other: count(leaving.other), lost: [...leaving.same, ...leaving.other].find((size) => size !== 100_000), askedLate: await ask(lateId) },
+        seen: { over: plain.over, askedLate, lost: [...leaving.same, ...leaving.other].filter((size) => size !== 100_000) },
       };
     }));
 
@@ -432,6 +488,14 @@ async function run() {
         form: (() => { const form = new FormData(); form.append("field", "form-value"); form.append("file", new File(["file-body"], "a.txt")); return form; })(),
       }; 0`);
       const seen = {};
+      // What a sender can compare while its request is paused.
+      const atPause = {};
+      const { stop } = await tab.intercept(async (pause) => {
+        const name = pause.url.split("post=")[1];
+        const asked = await tab.send("Network.getRequestPostData", { requestId: pause.networkId }).then(({ postData }) => postData, (error) => error.message);
+        atPause[name] = { data: pause.postData, asked };
+        return true;
+      });
       for (const name of ["small", "large", "blob", "form", "capped"]) {
         if (name === "capped") {
           await tab.send("Network.enable", { ...BUFFERS, maxPostDataSize: 65_536 });
@@ -443,14 +507,19 @@ async function run() {
         const asked = await tab.send("Network.getRequestPostData", { requestId: sent.requestId }).then(({ postData }) => postData, (error) => error);
         seen[name] = {
           told: sent.request.hasPostData === true, inEvent: sent.request.postData === entry.body,
+          pausedHasIt: atPause[name].data === entry.body, askedAtPause: atPause[name].asked === entry.body,
           asked: typeof asked === "string" ? (asked === entry.body ? "whole" : `differs: ${asked.length} of ${entry.body.length}`) : asked.message,
         };
       }
+      await stop();
       return {
         expect: {
-          "text is in the event, whatever its size": seen.small.inEvent && seen.large.inEvent,
+          "text of 300,000 characters is in the event": seen.small.inEvent && seen.large.inEvent,
           "a blob, a form with a file and a body over maxPostDataSize are not": ["blob", "form", "capped"].every((name) => seen[name].told && !seen[name].inEvent),
           "and are whole when asked": ["blob", "form", "capped"].every((name) => seen[name].asked === "whole"),
+          "Fetch.requestPaused has the same text": seen.small.pausedHasIt && seen.large.pausedHasIt,
+          "and what the event leaves out": ["blob", "form", "capped"].every((name) => seen[name].pausedHasIt),
+          "a body can be asked during the pause": Object.values(seen).every(({ askedAtPause }) => askedAtPause),
         },
         seen,
       };
@@ -519,14 +588,75 @@ async function run() {
       const names = ({ cookies }) => cookies.map(({ name, httpOnly }) => `${name}${httpOnly ? " (HttpOnly)" : ""}`).sort();
       const page = await tab.send("Network.getCookies");
       const api = await tab.send("Network.getCookies", { urls: [`${home}/app.html`, `${home}/api/orders`] });
+      const all = await session.defaultSession.cookies.get({});
       return {
         expect: {
+          "a cookie of another path is missing by default": !page.cookies.some(({ name }) => name === "scoped"),
+          "session.cookies.get({}) has them all": [["session", SESSION], ["scoped", SCOPED]].every(([name, value]) => all.some((cookie) => cookie.name === name && cookie.value === value && cookie.httpOnly)),
           "the HttpOnly value": page.cookies.some(({ name, value, httpOnly }) => name === "session" && value === SESSION && httpOnly),
           "a cookie of another path, when its address is given": api.cookies.some(({ value }) => value === SCOPED),
         },
-        seen: { page: names(page), withAddresses: names(api) },
+        seen: { page: names(page), withAddresses: names(api), session: names({ cookies: all }) },
       };
     }));
+
+  await probe(12, "stopping while a request is paused", async () => {
+    /** Starts a fetch that can be aborted, and says how it ended. */
+    const begin = (url) => {
+      const job = { abort: new AbortController(), end: null };
+      globalThis.job = job;
+      job.settled = fetch(url, { signal: job.abort.signal }).then(({ status }) => (job.end = status), (error) => (job.end = error.name));
+    };
+    const abort = async () => {
+      globalThis.job.abort.abort();
+      await globalThis.job.settled;
+      return globalThis.job.end;
+    };
+    /** One send, `leave`d once `isReady`; what the other origin got after it. */
+    const go = (path, holds, isReady, leave) =>
+      withTab("/app.html", async (tab) => {
+        await tab.js("loaded");
+        const world = await tab.world();
+        const start = log.length;
+        let isStopping = false;
+        const { pauses, stop } = await tab.intercept((pause) => (isStopping ? false : holds(pause) ? "hold" : true));
+        await world(begin, path + NONCE);
+        await until("the moment to stop", () => isReady(pauses, log.slice(start)));
+        const end = await leave({
+          stop,
+          detach: () => tab.contents.debugger.detach(),
+          // The order the sender must keep: refuse what is held, abort, wait for the end, then disable.
+          safely: async () => {
+            isStopping = true;
+            for (const { requestId } of pauses.filter(holds)) await tab.send("Fetch.failRequest", { requestId, errorReason: "Aborted" });
+            const ended = await world(abort);
+            await stop();
+            return ended;
+          },
+        });
+        await sleep(700);
+        if (!tab.contents.debugger.isAttached()) tab.contents.debugger.attach("1.3");
+        const reached = log.slice(start);
+        return { end, site: reached.filter(({ host }) => host.startsWith("localhost")).length, away: reached.filter(({ host }) => host.startsWith("127.")).length };
+      });
+    const isHop = ({ isRedirect }) => isRedirect;
+    const hopHeld = (pauses) => pauses.some(isHop);
+    const disabled = await go("/redirect/other", isHop, hopHeld, ({ stop }) => stop());
+    const detached = await go("/redirect/other", isHop, hopHeld, ({ detach }) => detach());
+    const onHop = await go("/redirect/other", isHop, hopHeld, ({ safely }) => safely());
+    const onFirst = await go("/redirect/other", () => true, (pauses) => pauses.length === 1, ({ safely }) => safely());
+    const beforeHop = await go("/redirect/slow", isHop, (_pauses, reached) => reached.length === 1, ({ safely }) => safely());
+    return {
+      expect: {
+        "Fetch.disable alone lets the held hop leave": disabled.away === 1,
+        "so does detaching": detached.away === 1,
+        "refused, aborted, then disabled: it never leaves": onHop.away === 0 && onHop.site === 1 && typeof onHop.end === "string",
+        "nor does a first request": onFirst.away === 0 && onFirst.site === 0,
+        "nor a hop that was still to come": beforeHop.away === 0 && beforeHop.site === 1 && beforeHop.end === "AbortError",
+      },
+      seen: { disabled, detached, onHop, onFirst, beforeHop },
+    };
+  });
 
   site.close();
 }

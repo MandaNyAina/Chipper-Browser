@@ -100,7 +100,8 @@ Mes choix pour le reste :
 - **Références** structurées (`{"ref":"meta","name":"csrf-token"}`) et non `{{…}}`, déjà pris par
   l'échappement. `header` vient de la dernière requête correspondante de la page ; absente, échec clair.
 - **Redirections et service worker** : chaque saut est contrôlé par l'interception `Fetch` du protocole de
-  débogage, le service worker est contourné. Une écriture qui échoue après envoi est incertaine.
+  débogage. Le service worker ne reçoit pas les requêtes du monde isolé : rien à contourner. Une
+  écriture qui échoue après envoi est incertaine.
 - **Observation** : un enregistreur borné, en mémoire, dans le processus principal (les tampons réseau sont
   aujourd'hui à 0). Les workers ne sont pas couverts. La liste comme le détail marquent les comptes.
 - **Flux** : suivis hors de la limite de 20 s par opération, arrêtables par Stop. Seuls un flux fermé ou un

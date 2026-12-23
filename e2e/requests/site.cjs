@@ -28,11 +28,19 @@ const SW_PAGE = html(`<h1>Worker</h1><script>
   window.ready = navigator.serviceWorker.register("/sw.js", { scope: "/sw.html" }).then(() => navigator.serviceWorker.ready).then(() => true);
 </script>`);
 
+/** Its log is the answer to `/worker-log`, which is not in it. */
 const WORKER = `
+  const seen = [];
   self.addEventListener("install", () => self.skipWaiting());
   self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
   self.addEventListener("fetch", (event) => {
-    if (new URL(event.request.url).pathname.startsWith("/api/")) event.respondWith(new Response("from-worker"));
+    const { pathname } = new URL(event.request.url);
+    if (pathname === "/worker-log") {
+      event.respondWith(Response.json(seen));
+      return;
+    }
+    seen.push(event.request.method + " " + event.request.url);
+    if (pathname.startsWith("/api/")) event.respondWith(new Response("from-worker"));
   });`;
 
 /**
@@ -139,6 +147,9 @@ async function startSite() {
         return;
       case "/redirect/fragment":
         redirect(302, `http://127.0.0.1:${port}/api/orders#other`);
+        return;
+      case "/redirect/slow":
+        after(CHUNK_GAP_MS, () => redirect(302, `http://127.0.0.1:${port}/api/orders`));
         return;
       case "/redirect/307":
         redirect(307, "/api/orders");
