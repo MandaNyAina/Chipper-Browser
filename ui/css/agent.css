@@ -324,6 +324,14 @@ h2 {
   font-weight: var(--w-semibold);
 }
 
+.request .tick {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  color: var(--p-muted);
+  font-size: 12px;
+}
+
 .card .warning {
   padding: var(--s-2);
   border-radius: var(--r-sm);
@@ -356,11 +364,6 @@ h2 {
 .amount input.value {
   width: 96px;
   text-align: right;
-}
-
-.amount input.currency {
-  width: 64px;
-  text-transform: uppercase;
 }
 
 .actions {

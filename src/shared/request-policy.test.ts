@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decide, ruleFor } from "./agent-policy";
+import { decide } from "./agent-policy";
 import type { ActionFacts, RequestFacts } from "./agent-types";
 import { fingerprint, parseRequest } from "./request";
 import { endOfChange, hopRefusal, mayChange, referenceUse } from "./request-policy";
@@ -12,8 +12,8 @@ function facts(request: object, more: Partial<RequestFacts> = {}, rest: Partial<
   const spec = parseRequest({ method: "GET", url: `${API}/list`, ...request });
   return {
     kind: "request", pageUrl: PAGE, targetUrl: spec.url, element: null, key: null, visitedOrigins: ["https://shop.example.com"], taintedOrigins: [], accounts: [],
-    modelFlaggedSensitive: false, total: null, totalUnknown: false, allowLoopback: false,
-    request: { spec, fingerprint: fingerprint(spec), wasSeen: true, unseen: [], ...more },
+    modelFlaggedSensitive: false, total: null, totalUnknown: false, input: null, place: "alone", allowLoopback: false,
+    request: { spec, fingerprint: fingerprint(spec), wasSeen: true, unseen: [], answers: "", ...more },
     ...rest,
   };
 }
@@ -73,11 +73,6 @@ describe("a request", () => {
     ] as const).map(([name, body]) => [`a write is no purchase by ${name}`, facts({ method: "POST", body }), ask("write")] as const),
   ] as const)("%s", (_name, given, expected) => {
     expect(decide(given)).toEqual(expected);
-  });
-
-  it("no rule covers one yet", () => {
-    expect(ruleFor(facts({ method: "POST" }), "write", null)).toBeNull();
-    expect(ruleFor(facts({}, { wasSeen: false }), "unseen-request", null)).toBeNull();
   });
 });
 

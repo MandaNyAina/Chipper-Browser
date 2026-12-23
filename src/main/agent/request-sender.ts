@@ -10,7 +10,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { RequestFacts } from "../../shared/agent-types";
-import { fingerprint, isSignInAddress, RequestError, type RequestRef, type RequestSpec, type ResolvedRequest, resolveRequest, sentPlace } from "../../shared/request";
+import { digest, fingerprint, isSignInAddress, RequestError, type RequestRef, type RequestSpec, type ResolvedRequest, resolveRequest, sentPlace } from "../../shared/request";
 import { endOfChange, hopRefusal, mayChange, referenceUse } from "../../shared/request-policy";
 import { BUSY_MS, endOf, type StreamEnd } from "../../shared/stream";
 import { Connecting } from "./connecting";
@@ -18,6 +18,12 @@ import { NetworkError, Refusal, SignInRedirect, UncertainError } from "./errors"
 import type { Frame } from "./frames";
 import type { RequestState } from "./page-library";
 import { OWN_FRAGMENT, type RequestRecorder } from "./request-recorder";
+
+/** What a request takes from earlier answers, as the policy knows it: not the values. */
+function answersIn(spec: RequestSpec, values: ReadonlyMap<string, string> | null): string {
+  const taken = spec.holes.flatMap((hole) => ("value" in hole && hole.value.ref === "answer" ? [[hole.at, values?.get(hole.at) ?? null]] : []));
+  return taken.length === 0 ? "" : digest(taken);
+}
 
 /** A request that was looked at, and may be sent once with its token from that very document. */
 export interface Prepared {
@@ -194,7 +200,7 @@ export class RequestSender {
     if (this.prepared.size > MAX_PREPARED && oldest !== undefined) {
       this.prepared.delete(oldest);
     }
-    return { token, documentUrl, pageText, facts: { spec, fingerprint: fingerprint(spec), wasSeen: this.deps.recorder.hasSent(spec), unseen } };
+    return { token, documentUrl, pageText, facts: { spec, fingerprint: fingerprint(spec), wasSeen: this.deps.recorder.hasSent(spec), unseen, answers: answersIn(spec, values) } };
   }
 
   /**

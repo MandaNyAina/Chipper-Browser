@@ -184,7 +184,7 @@ const AGENT_OPS: readonly (readonly [ReturnType<typeof audience>, Record<string,
   ["toolbar", { op: "agent.toggle" }],
   ["agent-panel", { op: "agent.state" }],
   ["agent-panel", { op: "agent.ask", text: "buy it", conversationId: null }],
-  ["agent-panel", { op: "agent.answer", requestId: ID, choice: "once", maxAmount: null }],
+  ["agent-panel", { op: "agent.answer", requestId: ID, choice: "once", maxAmount: null, variable: [] }],
   ["agent-panel", { op: "agent.reply", requestId: ID, text: "yes" }],
   ["agent-panel", { op: "agent.stop" }],
   ["agent-panel", { op: "agent.resume" }],
@@ -253,6 +253,16 @@ describe("agent ops", () => {
     expect(answer({ value: 12.5, currency: "EUR" })).toMatchObject({ maxAmount: { value: 12.5, currency: "EUR" } });
     for (const bad of [{ value: -1, currency: "EUR" }, { value: 0, currency: "EUR" }, { value: "1", currency: "EUR" }, { value: 1, currency: "eur" }, 5, []]) {
       expect(() => answer(bad), JSON.stringify(bad)).toThrow(BridgeError);
+    }
+  });
+
+  it("the fields that may change are at most 50 places, and none when not told", () => {
+    const answer = (variable: unknown) => ok({ op: "agent.answer", requestId: ID, choice: "always", maxAmount: null, variable });
+    expect(answer(["/body/note", "/query/0"])).toMatchObject({ variable: ["/body/note", "/query/0"] });
+    expect(answer(undefined)).toMatchObject({ variable: [] });
+    expect(answer(Array.from({ length: 50 }, (_, index) => `/body/${String(index)}`))).toBeDefined();
+    for (const bad of [null, "/body/a", { 0: "/body/a" }, [1], ["/body/\n"], [`/body/${"x".repeat(500)}`], Array.from({ length: 51 }, (_, index) => `/body/${String(index)}`)]) {
+      expect(() => answer(bad), JSON.stringify(bad).slice(0, 60)).toThrow(BridgeError);
     }
   });
 

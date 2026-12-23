@@ -9,10 +9,10 @@
  */
 
 import { randomUUID } from "node:crypto";
-import type { ElementFacts } from "../../shared/agent-types";
+import type { ElementFacts, ElementPlace } from "../../shared/agent-types";
 import { type AxNode, type AxRef, buildSnapshot, isInteractive, MAX_PAGE_TEXT_CHARS, nameOf, propertyOf, roleOf } from "../../shared/ax-snapshot";
 import { fill, type Target } from "../../shared/library";
-import { matches, type RowCell, rowCells, shownText, targetOf } from "../../shared/target";
+import { matches, placeFor, type RowCell, rowCells, shownText, targetOf } from "../../shared/target";
 import { clipText, plainWords } from "../../shared/text";
 import { Refusal, UncertainError } from "./errors";
 import { type DebuggerPort, type Frame, FrameTracker, type Handle, PageTimeoutError } from "./frames";
@@ -29,6 +29,8 @@ export interface Inspected {
   readonly element: ElementFacts;
   /** Where it is in its document, and which of its lookalikes it is: `120,340 (1 of 2)`. */
   readonly position: string;
+  /** What tells it from its lookalikes, those of a later visit included: its row in a list. */
+  readonly place: ElementPlace;
   /**
    * The text of the whole page, frames included, to read a total from. `null` when it could not be
    * read whole, or would hold a secret: a total may be in what is missing, which is not the same as
@@ -1095,6 +1097,7 @@ export class CdpDriver implements BrowserDriver {
     if (dom === null) {
       return null;
     }
+    const target = await this.targetAt(at);
     const node = trees.nodes.find((one) => one.sessionId === at.frame.sessionId && one.backendDOMNodeId === at.backendNodeId && one.ignored !== true);
     const role = node === undefined ? "" : roleOf(node);
     const name = node === undefined ? "" : nameOf(node);
@@ -1110,13 +1113,10 @@ export class CdpDriver implements BrowserDriver {
     if (this.tokens.size > MAX_TOKENS && oldest !== undefined) {
       this.tokens.delete(oldest);
     }
+    const unique = complete && trees.complete && node !== undefined && twins.length === 1;
     return {
-      element: {
-        role,
-        name: redactor(scan.fields.values(), HIDDEN_NAME)(name),
-        ...dom,
-        unique: complete && trees.complete && node !== undefined && twins.length === 1,
-      },
+      element: { role, name: redactor(scan.fields.values(), HIDDEN_NAME)(name), ...dom, unique },
+      place: placeFor(target, unique, node === undefined ? null : pageText, [index, twins.length]),
       position: `${place} (${String(index)} of ${String(twins.length)})`,
       pageText,
       frameUrl,

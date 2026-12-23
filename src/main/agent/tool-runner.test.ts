@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_PAGE_TEXT_CHARS } from "../../shared/ax-snapshot";
+import type { ApprovalRule } from "../../shared/agent-types";
+import { ruleFor } from "../../shared/approval-rule";
 import { fingerprint, type RequestSpec } from "../../shared/request";
 import { TraceRecorder } from "../../shared/trace";
 import type { BrowserDriver } from "./driver";
@@ -31,6 +33,7 @@ let isSecret: () => Promise<boolean>;
 let written: string[];
 let cut: { text?: boolean; value?: boolean };
 let approvals: ApprovalRequest[];
+let rules: ApprovalRule[];
 let doubts: boolean[];
 /** Runs while the user looks at the card. */
 let duringCard: () => void;
@@ -49,6 +52,7 @@ beforeEach(() => {
   trace = new TraceRecorder();
   answer = { status: 200, url: `${ACCOUNT}/api/list`, contentType: "application/json", text: '{"list":[{"id":7,"name":"One"}],"next":null}', end: "closed", isCut: false };
   [wasSeen, isAgreed, failure, prepared, sent, approvals] = [true, true, null, [], [], []];
+  rules = [];
   [doubts, duringCard, documentUrl, isTabClosed] = [[], () => undefined, `${ACCOUNT}/`, false];
   [isSecret, written, cut] = [() => Promise.resolve(false), [], {}];
   run = new Run(null, () => true, () => undefined);
@@ -60,7 +64,7 @@ beforeEach(() => {
     prepare: (spec, answers) => {
       prepared.push({ spec, answers: new Map(answers) });
       const unseen = spec.holes.flatMap((hole) => ("value" in hole && !wasSeen ? [{ at: hole.at, value: hole.value }] : []));
-      return Promise.resolve({ token: `t${String(prepared.length)}`, documentUrl, pageText: "", facts: { spec, fingerprint: fingerprint(spec), wasSeen, unseen } });
+      return Promise.resolve({ token: `t${String(prepared.length)}`, documentUrl, pageText: "", facts: { spec, fingerprint: fingerprint(spec), wasSeen, unseen, answers: "" } });
     },
     send: (token, options) => {
       sent.push({ token, options });
@@ -90,7 +94,7 @@ beforeEach(() => {
   tools = new ToolRunner(
     {
       settings: { view: () => ({ accounts: ["admin.example.com"], lockedReason: null }) as never },
-      approvals: { list: () => [] },
+      approvals: { list: () => rules },
       files: { appendMemory: vi.fn(), saveReport: vi.fn() },
       allowLoopback: false,
       trace,
@@ -167,8 +171,8 @@ describe("request", () => {
     expect(approvals[0]?.request).toEqual({
       method: "GET", address: LIST.url, operation: null,
       fields: [
-        { at: "/headers/accept", label: "accept", value: '"a/b"', isRef: false },
-        { at: "/headers/x-t", label: "x-t", value: "from the page: meta csrf", isRef: true },
+        { at: "/headers/accept", label: "accept", value: '"a/b"', isRef: false, canVary: false, isInAddress: false },
+        { at: "/headers/x-t", label: "x-t", value: "from the page: meta csrf", isRef: true, canVary: false, isInAddress: false },
       ],
     });
     expect(context).toMatch(/not seen sending meta .csrf. to https:\/\/admin\.example\.com/u);
@@ -351,7 +355,7 @@ describe("a write", () => {
     expect(ok).toBe(true);
     expect(content).toContain("Status 201");
     expect(step).toMatchObject({ status: "done", summary: expect.stringContaining("status 201") as string });
-    expect(approvals).toMatchObject([{ reason: "write", canRemember: false }]);
+    expect(approvals).toMatchObject([{ reason: "write", canRemember: true }]);
     expect(sent.map(({ token }) => token)).toEqual(["t1"]);
     expect(recorded()).toMatchObject([{ request: { method } }]);
     expect(trace.trace().blocked).toBeNull();
@@ -378,6 +382,7 @@ describe("a write", () => {
     expect(shown).toEqual([
       ["x-csrf-token", "from the page: meta csrf-token", true],
       ["content-type", '"application/json"', false],
+      ["a", '"1"', false],
       ["query", '"mutation Rename { rename { id } }"', false],
       ["/a.b/0", "true", false],
       ["/a.b/1", '"true"', false],
@@ -456,6 +461,48 @@ describe("a write", () => {
     answer = { ...answer, status: 200, text: '{"errors":[{"message":"no"}]}' };
     await tools.execute("request", { ...ORDER, body: { type: "json", value: { query: "mutation { a }" } } });
     expect(trace.trace().blocked).toContain("may have been done");
+  });
+
+  describe("with an Always that lets `note` change", () => {
+    const withNote = (note: string): Record<string, unknown> => ({ ...ORDER, body: { type: "json", value: { note, count: 1 } } });
+    beforeEach(() => {
+      vi.spyOn(run, "approve").mockImplementation((call, look, reason, mayBeDone) => {
+        approvals.push(requestFor("a", call, look, reason, { rulesWork: true, mayBeDone, within: null }));
+        const rule = ruleFor(look.facts, reason, null, ["/body/note"]);
+        rules = rule === null ? [] : [rule];
+        return Promise.resolve(true);
+      });
+    });
+
+    it("another note is sent unasked, and nothing else is", async () => {
+      await tools.execute("request", withNote("a"));
+      expect((await tools.execute("request", withNote("b"))).ok).toBe(true);
+      expect(approvals).toHaveLength(1);
+      await tools.execute("request", { ...withNote("b"), method: "DELETE" });
+      await tools.execute("request", { ...withNote("b"), url: `${ACCOUNT}/api/notes/1` });
+      expect(approvals).toHaveLength(3);
+    });
+
+    it.each([503, 422])("a doubtful write (%s) is not sent again unasked in the same run, with another note either", async (status) => {
+      answer = { ...answer, status };
+      await tools.execute("request", withNote("a"));
+      await tools.execute("request", withNote("a"));
+      await tools.execute("request", withNote("b"));
+      expect(approvals).toHaveLength(3);
+      run.doubted.length = 0; // The next run.
+      await tools.execute("request", withNote("a"));
+      expect(approvals).toHaveLength(3);
+      expect(sent).toHaveLength(4);
+    });
+  });
+
+  it("the card tells which fields may change, and what Always covers", async () => {
+    await tools.execute("request", { ...ORDER, url: `${ACCOUNT}/api/notes?lang=en`, headers: { "x-a": "1" } });
+    const [card] = approvals;
+    expect(card?.request?.fields.map(({ at, canVary, isInAddress }) => [at, canVary, isInAddress])).toEqual([
+      ["/headers/x-a", false, false], ["/headers/content-type", false, false], ["/query/0", true, true], ["/body/note", true, false], ["/body/count", true, false],
+    ]);
+    expect(card?.covers[0]).toBe("“Always” covers this exact request. Only the fields you tick may change.");
   });
 
   it("one that was not sent can be saved without it, and asks with no doubt", async () => {

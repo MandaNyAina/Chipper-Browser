@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { searchUrl } from "./address";
-import { decide, ruleAllows, ruleFor } from "./agent-policy";
-import type { ActionFacts, AskReason, ElementFacts } from "./agent-types";
+import { decide } from "./agent-policy";
+import type { ActionFacts, ElementFacts } from "./agent-types";
 
 const SHOP = "https://admin.shopify.com";
 const BLOG = "https://blog.example.com";
@@ -36,6 +36,8 @@ function facts(over: Partial<ActionFacts> = {}): ActionFacts {
     total: null,
     totalUnknown: false,
     request: null,
+    input: null,
+    place: "alone",
     allowLoopback: false,
     ...over,
   };
@@ -307,7 +309,6 @@ describe("decide: the truth table", () => {
       expect(verdict(link(`${BLOG}/a`, {}, name))).toBe("ask unknown-control");
       expect(verdict(button(name, {}, { role: "tab" }))).toBe("ask unknown-control");
       expect(verdict(field({}, { name }))).toBe("ask unknown-control");
-      expect(ruleFor(button(name), "unknown-control", null)).toBeNull();
     },
   );
 
@@ -334,174 +335,5 @@ describe("decide: the truth table", () => {
     }
     expect(verdict(open("http://10.0.0.1/", { allowLoopback: true }))).toBe("deny forbidden-target");
     expect(verdict(open("file:///x", { allowLoopback: true }))).toBe("deny forbidden-target");
-  });
-});
-
-describe("remembered rules", () => {
-  const ask = (f: ActionFacts): AskReason => {
-    const d = decide(f);
-    if (d.verdict !== "ask") {
-      throw new Error("expected a question");
-    }
-    return d.reason;
-  };
-  const allows = (granted: ActionFacts, now: ActionFacts): boolean => {
-    const rule = ruleFor(granted, ask(granted), granted.total);
-    if (rule === null) {
-      throw new Error("expected a rule");
-    }
-    return ruleAllows(rule, now, ask(now));
-  };
-  const save = button("Save", { pageUrl: `${SHOP}/products/1` });
-  const buy = button("Buy", { total: { value: 50, currency: "EUR" } });
-
-  it("describes the action", () => {
-    expect(ruleFor(save, "write", { value: 1, currency: "EUR" })).toMatchObject({
-      kind: "click", reason: "write", origin: SHOP, path: "/products/1", role: "button", name: "Save", maxAmount: null,
-    });
-  });
-
-  it("matches the same action", () => {
-    expect(allows(save, save)).toBe(true);
-    expect(allows(link(`${BLOG}/a/logout`), link(`${BLOG}/a/logout`))).toBe(true);
-    expect(allows(open(`${BLOG}/logout`), open(`${BLOG}/logout`))).toBe(true);
-  });
-
-  it("a rule does not match a renamed button", () => {
-    expect(allows(save, button("Save and publish", { pageUrl: `${SHOP}/products/1` }))).toBe(false);
-  });
-
-  it.each<[string, ActionFacts]>([
-    ["path", button("Save", { pageUrl: `${SHOP}/products/2` })],
-    ["query", button("Save", { pageUrl: `${SHOP}/products/1?id=2` })],
-    ["fragment", button("Save", { pageUrl: `${SHOP}/products/1#/2` })],
-    ["origin", button("Save", { pageUrl: `${BLOG}/products/1` })],
-    ["role", button("Save", { pageUrl: `${SHOP}/products/1` }, { role: "menuitem" })],
-    ["kind", press("Enter", { name: "Save" }, { pageUrl: `${SHOP}/products/1` })],
-    ["reason", { ...save, taintedOrigins: [BLOG] }],
-  ])("a rule does not match another %s", (_name, now) => {
-    expect(allows(save, now)).toBe(false);
-  });
-
-  it("a link's rule follows its address, not its label", () => {
-    expect(allows(link(`${BLOG}/a/logout`, {}, "Delete"), link(`${BLOG}/account/close`, {}, "Delete"))).toBe(false);
-  });
-
-  it("a rule never lifts a refusal or a reason the policy did not give", () => {
-    const rule = ruleFor(save, "write", null);
-    if (rule === null) {
-      throw new Error("expected a rule");
-    }
-    expect(ruleAllows(rule, button("Save", { pageUrl: `${SHOP}/products/1` }, { secret: true }), "write")).toBe(false);
-    expect(ruleAllows(rule, { ...save, taintedOrigins: [BLOG] }, "write")).toBe(false);
-    expect(ruleAllows({ ...rule, reason: "leaves-account" }, { ...save, taintedOrigins: [BLOG] }, "leaves-account")).toBe(false);
-  });
-
-  it.each<[string, ActionFacts]>([
-    ["leaving an account", open(`${BLOG}/`, { taintedOrigins: [SHOP] })],
-    ["a composed address", open(`${BLOG}/?a=1`)],
-    ["the memory", facts({ kind: "remember" })],
-    ["a purchase without a maximum", button("Buy")],
-    ["an element without a name", button(" ")],
-    ["no element", facts()],
-    ["another site's action link", link("https://other.example.com/logout")],
-    ["a key other than Enter", press(" ", element({ name: "Go" }))],
-    ["a very long name", button(`Save ${"x".repeat(5000)}`)],
-  ])("cannot remember %s", (_name, f) => {
-    expect(ruleFor(f, ask(f), f.total)).toBeNull();
-  });
-
-  it.each<[string, ActionFacts]>([
-    ["a page whose total could not be read", { ...save, totalUnknown: true }],
-    ["a page showing a total", { ...save, total: { value: 5, currency: "EUR" } }],
-    ["a checkout page", button("Continue", { pageUrl: `${BLOG}/checkout/2` })],
-    ["a payment page", button("Continue", { pageUrl: `${BLOG}/a?step=payment` })],
-    ["an order page", button("Continue", { pageUrl: `${BLOG}/order/1` })],
-    ["a French order page", button("Continuer", { pageUrl: `${BLOG}/#/commande` })],
-    ["a French payment page", button("Continuer", { pageUrl: `${BLOG}/paiement` })],
-    ...["/payments/new", "/orders/new", "/draft_orders/new", "/orders/1/payments", "/payments", "/orders?step=payment", "/orders/1#checkout"].map(
-      (path): [string, ActionFacts] => [`the account page ${path}`, button("Continue", { pageUrl: SHOP + path })],
-    ),
-    ...["Send payments", "Capture payments", "Export orders", "Delete posts", "Exporter les commandes", "capturePayments"].map(
-      (name): [string, ActionFacts] => [`the account button ${name}`, button(name, { pageUrl: `${SHOP}/home` })],
-    ),
-    ...["https://pay.example.com/a", "https://checkout.example.com/a", "https://payment.example.com/", `${BLOG}/cart`, `${BLOG}/fr/cart/2`, `${BLOG}/panier`].map(
-      (pageUrl): [string, ActionFacts] => [pageUrl, button("Continue", { pageUrl })],
-    ),
-    ["a drop-down", field({ kind: "select" }, { tag: "select", role: "combobox" })],
-    ["one of several equal buttons", button("Save", {}, { unique: false })],
-    ["a control whose href is not followed as a link", link(`${BLOG}/x`, { element: element({ tag: "a", href: `${BLOG}/x` }) })],
-  ])("Always is not offered for %s, and an old rule does not apply", (_name, f) => {
-    const reason = ask(f);
-    expect(ruleFor(f, reason, f.total)).toBeNull();
-    const url = new URL(f.pageUrl ?? "");
-    const rule = {
-      id: "1", kind: f.kind, reason, origin: url.origin, path: url.pathname + url.search + url.hash,
-      role: f.element?.role ?? "", name: f.element?.name ?? "", maxAmount: null, createdAt: "",
-    };
-    expect(ruleAllows(rule, f, reason)).toBe(false);
-  });
-
-  it("a purchase of one of several equal buttons is not remembered", () => {
-    expect(ruleFor({ ...buy, element: element({ name: "Buy", unique: false }) }, "purchase", buy.total)).toBeNull();
-  });
-
-  it("a sorted list, or an account's orders, can still have rules", () => {
-    const sorted = button("Export", { pageUrl: `${BLOG}/list?order=title` });
-    const orders = button("Export", { pageUrl: `${SHOP}/orders/1` });
-    expect(allows(sorted, sorted)).toBe(true);
-    expect(allows(orders, orders)).toBe(true);
-    const list = button("Export", { pageUrl: `${SHOP}/store/x/orders?order=title` });
-    expect(allows(list, list)).toBe(true);
-  });
-
-  it("a link's or an address's own target can also be a payment page", () => {
-    for (const f of [open(`${SHOP}/payments/1/confirm`, onShop), link(`${SHOP}/payments/1/confirm`, onShop)]) {
-      expect(ask(f)).toBe("write");
-      expect(ruleFor(f, "write", null)).toBeNull();
-    }
-  });
-
-  it("refuses a maximum that is not an amount", () => {
-    for (const value of [NaN, Infinity, -1, 0]) {
-      expect(ruleFor(buy, "purchase", { value, currency: "EUR" })).toBeNull();
-    }
-    expect(ruleFor(buy, "purchase", { value: 5, currency: "" })).toBeNull();
-  });
-
-  it("no rule without a maximum is made or used on a page whose total could not be read", () => {
-    const steps: readonly [ActionFacts, AskReason][] = [
-      [button("Continue", {}, SUBMIT), "form-submit"],
-      [button("Continue"), "unknown-control"],
-      [button("Confirm"), "write"],
-    ];
-    for (const [step, reason] of steps) {
-      const rule = ruleFor(step, reason, null);
-      if (rule === null) {
-        throw new Error("expected a rule");
-      }
-      const unread = { ...step, totalUnknown: true };
-      expect(ruleAllows(rule, step, reason)).toBe(true);
-      expect(ruleAllows(rule, unread, reason)).toBe(false);
-      expect(ruleFor(unread, reason, null)).toBeNull();
-    }
-  });
-
-  it("an unreadable total changes no decision", () => {
-    for (const f of [button("Buy"), button("Save"), button("Go", {}, SUBMIT), button("Go"), link(`${BLOG}/a`), open(`${BLOG}/a`), field()]) {
-      expect(decide({ ...f, totalUnknown: true })).toEqual(decide(f));
-    }
-  });
-
-  it("a purchase rule asks when the total is higher, unreadable or in another currency", () => {
-    expect(allows(buy, buy)).toBe(true);
-    expect(allows(buy, { ...buy, total: { value: 49.99, currency: "EUR" } })).toBe(true);
-    expect(allows(buy, { ...buy, total: { value: 50.01, currency: "EUR" } })).toBe(false);
-    expect(allows(buy, { ...buy, total: null })).toBe(false);
-    expect(allows(buy, { ...buy, totalUnknown: true })).toBe(false);
-    expect(allows(buy, { ...buy, total: null, totalUnknown: true })).toBe(false);
-    expect(allows(buy, { ...buy, total: { value: 50, currency: "USD" } })).toBe(false);
-    expect(allows(buy, { ...buy, total: { value: NaN, currency: "EUR" } })).toBe(false);
-    expect(allows(buy, { ...buy, total: { value: -5, currency: "EUR" } })).toBe(false);
   });
 });

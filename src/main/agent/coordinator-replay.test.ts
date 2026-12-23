@@ -43,7 +43,7 @@ function tabOf(id: number): AgentTab {
   let url = "about:blank";
   const inspected: Inspected = {
     element: { role: "button", name: "Send", tag: "button", inputType: "button", href: null, inForm: false, searchField: false, secret: false, expandable: false, unique: true },
-    position: "1,1 (1 of 1)", pageText: "", frameUrl: `${SHOP}/`, token: "t",
+    position: "1,1 (1 of 1)", place: "alone", pageText: "", frameUrl: `${SHOP}/`, token: "t",
   };
   const driver: Partial<BrowserDriver> = {
     currentUrl: () => url,
@@ -214,7 +214,7 @@ it("an unknown result of a replay is known to the agent, and the other way round
   isLost = true;
   const first = agent.run(id, {});
   await until(() => agent.state().approval !== null);
-  await agent.answer(agent.state().approval?.id ?? "", "always", null);
+  await agent.answer(agent.state().approval?.id ?? "", "once", null);
   expect((await first).reason).toContain("may have been done");
   const doubted = "Click again: it may already have been done, check first";
 

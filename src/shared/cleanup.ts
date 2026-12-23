@@ -218,7 +218,7 @@ export function stepsThatAsk(steps: readonly LibraryStep[], params: Params, acco
     pageUrl: null, element: null, key: null,
     visitedOrigins: visited,
     taintedOrigins: [...visited, ...answered].filter((one) => isAccountHost(new URL(one).hostname, accounts)),
-    accounts, modelFlaggedSensitive: false, total: null, totalUnknown: true, request: null, allowLoopback: true,
+    accounts, modelFlaggedSensitive: false, total: null, totalUnknown: true, request: null, input: null, place: "alone", allowLoopback: true,
   });
   return steps.flatMap((step, index) => {
     if (step.do === "request") {
@@ -226,7 +226,7 @@ export function stepsThatAsk(steps: readonly LibraryStep[], params: Params, acco
       const { verdict } = decide({
         ...factsOf(), kind: "request", pageUrl: page, targetUrl: spec.url,
         // At best: the page may not send it, or not yet, and then the user is asked too.
-        request: { spec, fingerprint: "", wasSeen: true, unseen: [] },
+        request: { spec, fingerprint: "", wasSeen: true, unseen: [], answers: "" },
       });
       answered.push(new URL(spec.url).origin);
       return verdict === "ask" ? [index] : [];

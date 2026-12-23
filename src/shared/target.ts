@@ -6,8 +6,10 @@
  * whole, is not described. Nothing here guesses: the caller refuses zero or several matches.
  */
 
+import type { ElementPlace } from "./agent-types";
 import { type AxNode, nameOf, roleOf } from "./ax-snapshot";
 import { escapeTemplate, MAX_WITHIN, type Target } from "./library";
+import { digest } from "./request";
 
 /** Longest name, zone or row that is described. Never cut: two cut texts could be equal. */
 const MAX_PART_CHARS = 1000;
@@ -423,6 +425,31 @@ export function targetOf(nodes: readonly AxNode[], node: AxNode): Target | null 
     return null;
   }
   return { ...target, ...(row === undefined ? {} : { row: escapeTemplate(row) }), ...(column === undefined ? {} : { column }) };
+}
+
+/** `text` between quotes it cannot close. */
+function quoted(text: string): string {
+  return `"${text.replace(/["\\]/gu, "\\$&")}"`;
+}
+
+/**
+ * What an approval that lasts must know of an element besides its name. `target`: its description, when it fits it
+ * alone. A row counts even when the element is alone in its list: tomorrow another one may be. Without a
+ * description, all that is left is its rank (`among`: which one of how many) in a page that shows the same text.
+ */
+export function placeFor(target: Target | null, isUnique: boolean, pageText: string | null, among: readonly [index: number, count: number]): ElementPlace {
+  if (target !== null) {
+    const { within, frame, row, column } = target;
+    if (isUnique && row === undefined) {
+      return "alone";
+    }
+    const zone = within.length === 0 ? "with this exact name" : `within ${within.map(quoted).join(", ")}`;
+    const text = row === undefined ? zone : `in the row ${quoted(row)}`;
+    return { key: digest({ within, frame, row: row ?? null, column: column ?? null }), text };
+  }
+  return pageText === null
+    ? "unknown"
+    : { key: digest([...among, pageText]), text: `at this place (${String(among[0])} of ${String(among[1])}), while the page shows this same text` };
 }
 
 /** Every element that `target`, with its templates filled, may describe. Only one alone may be acted on. */

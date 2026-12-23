@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ruleFor } from "../../shared/agent-policy";
+import { ruleFor } from "../../shared/approval-rule";
 import type { ApprovalRule, ElementFacts } from "../../shared/agent-types";
 import { MAX_PAGE_TEXT_CHARS } from "../../shared/ax-snapshot";
 import { type Entry, entryVersion, type LibraryStep, parseEntry, type RunResult, type Target } from "../../shared/library";
@@ -56,7 +56,7 @@ class FakeSite implements PageNetwork {
     const token = `t${String(this.prepared.length)}`;
     this.tokens.set(token, spec);
     const unseen = spec.holes.flatMap((hole) => ("value" in hole && this.unseen ? [{ at: hole.at, value: hole.value }] : []));
-    return Promise.resolve({ token, documentUrl: front.url, pageText: "", facts: { spec, fingerprint: fingerprint(spec), wasSeen: this.wasSeen, unseen } });
+    return Promise.resolve({ token, documentUrl: front.url, pageText: "", facts: { spec, fingerprint: fingerprint(spec), wasSeen: this.wasSeen, unseen, answers: "" } });
   }
   send(token: string, options: SendOptions): Promise<Answer> {
     const spec = this.tokens.get(token);
@@ -190,7 +190,7 @@ class FakeDriver implements BrowserDriver {
     const token = `t${String((this.count += 1))}`;
     this.tokens.set(token, JSON.stringify(element));
     const index = this.elements.indexOf(element);
-    return { element, position: `${String(index)} (1 of 1)`, pageText: "", frameUrl: this.url, token };
+    return { element, position: `${String(index)} (1 of 1)`, place: "alone", pageText: "", frameUrl: this.url, token };
   }
   private async act(what: string, element: () => ElementFacts | undefined, token: string | null): Promise<void> {
     await this.during("act");
@@ -490,7 +490,7 @@ describe("the approval gate", () => {
     ["an element looked for", { do: "click", target: targetOf(TAB, ACCOUNT) }, (): void => undefined],
   ] as [string, LibraryStep, () => void][])("after reading a listed account, opening another site asks: %s", async (_name, step) => {
     const result = begin([{ do: "open", url: `${ACCOUNT}/` }, step, OPEN]);
-    expect((await asked()).request).toMatchObject({ reason: "leaves-account", site: SHOP, canRemember: false });
+    expect((await asked()).request).toMatchObject({ reason: "leaves-account", site: SHOP, canRemember: true });
     expect(driver.done).not.toContain(`open ${SHOP}/`);
     run.approval?.settle(false);
     expect(await ended(result)).toMatchObject({ status: "refused", step: 3 });
@@ -512,7 +512,7 @@ describe("the approval gate", () => {
     await ended(result);
   });
 
-  it("an unknown result fails, is not tried again, and no rule lifts the next question", async () => {
+  it("an unknown result fails and is not tried again, and a rule lifts the question of the next run", async () => {
     const first = begin([OPEN, CLICK_SEND]);
     const pending = await asked();
     const { facts, reason } = pending;
@@ -527,11 +527,8 @@ describe("the approval gate", () => {
     expect(driver.done).toEqual(["click"]);
     run = newRun();
     driver.during = () => undefined;
-    const second = again([OPEN, CLICK_SEND]);
-    expect((await asked()).request.action).toContain("may already have been done");
-    run.finish();
-    await ended(second);
-    expect(driver.done.filter((one) => one === "click")).toHaveLength(1);
+    expect((await ended(again([OPEN, CLICK_SEND]))).status).toBe("passed");
+    expect(driver.done.filter((one) => one === "click")).toHaveLength(2);
   });
 });
 

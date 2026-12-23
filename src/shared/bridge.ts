@@ -8,10 +8,11 @@
  */
 
 import type { ProviderSecrets } from "./agent-config";
-import { isMaxAmount } from "./agent-policy";
+import { isMaxAmount, MAX_VARIABLE } from "./approval-rule";
 import type { Amount } from "./agent-types";
 import { MAX_DESCRIPTION_CHARS, parseChoices, type SaveChoices } from "./cleanup";
 import { isParamName, LibraryError, MAX_PARAMS } from "./library";
+import { MAX_POINTER_BYTES } from "./request";
 import { parseMode, parseTarget, validateText, HomeError, type HomeMode, type HomeTarget } from "./home";
 
 /** Longest accepted address-bar input / URL, in bytes. */
@@ -72,6 +73,8 @@ export type Op =
       readonly requestId: string;
       readonly choice: "once" | "always" | "no";
       readonly maxAmount: Amount | null;
+      /** The fields of a request that "Always" leaves free, as JSON Pointers. Empty for any other action. */
+      readonly variable: readonly string[];
     }
   | { readonly op: "agent.reply"; readonly requestId: string; readonly text: string }
   | { readonly op: "agent.open" | "agent.delete"; readonly id: string }
@@ -283,6 +286,7 @@ function build(op: string, fields: Fields): Op {
         requestId: plainText(fields, "requestId", MAX_FIELD_BYTES),
         choice: choice(fields),
         maxAmount: maxAmount(fields),
+        variable: variable(fields),
       };
     case "agent.reply":
       return { op, requestId: plainText(fields, "requestId", MAX_FIELD_BYTES), text: typedText(fields, "text") };
@@ -488,6 +492,17 @@ function maxAmount(fields: Fields): Amount | null {
     throw new BridgeError("field `maxAmount` is not an amount");
   }
   return { value, currency };
+}
+
+function variable(fields: Fields): readonly string[] {
+  const { variable: raw } = fields;
+  if (raw === undefined) {
+    return [];
+  }
+  if (!Array.isArray(raw) || raw.length > MAX_VARIABLE) {
+    throw new BridgeError(`field \`variable\` is not a list of at most ${String(MAX_VARIABLE)}`);
+  }
+  return (raw as readonly unknown[]).map((at) => plainText({ variable: at }, "variable", MAX_POINTER_BYTES));
 }
 
 function tabId(fields: Fields): number {

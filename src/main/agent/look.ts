@@ -5,11 +5,13 @@
  * whole, with what cannot be seen made visible.
  */
 
-import { decide, ruleFor } from "../../shared/agent-policy";
+import { decide } from "../../shared/agent-policy";
 import type { ToolCall } from "../../shared/agent-protocol";
 import type { ActionFacts, ActionKind, Amount, AskReason, Step } from "../../shared/agent-types";
+import { coverLines, needsMaximum, ruleFor } from "../../shared/approval-rule";
 import type { Entry } from "../../shared/library";
-import { bodyType, fieldsOf, operationOf, type RequestField, type RequestRef, type RequestSpec } from "../../shared/request";
+import { bodyType, fieldsOf, type RequestField, type RequestRef, variableFields } from "../../shared/request";
+import { operationText } from "../../shared/request-policy";
 import { clipText } from "../../shared/text";
 import { holdsSecret } from "../../shared/trace";
 import type { BrowserDriver, Inspected } from "./driver";
@@ -33,7 +35,12 @@ export interface ApprovalRequest {
   readonly action: string;
   readonly site: string;
   readonly label: string;
+  /** "Always" can be answered. */
   readonly canRemember: boolean;
+  /** It then needs the most that may be paid. */
+  readonly needsMaximum: boolean;
+  /** What it would cover. */
+  readonly covers: readonly string[];
   readonly total: Amount | null;
   /** What the user should know of a request, and what the action is part of when a task runs an entry. A line each. */
   readonly context: readonly string[];
@@ -47,7 +54,15 @@ export interface RequestCard {
   /** The GraphQL operation it runs. */
   readonly operation: string | null;
   /** Its headers and its body. A text is between quotes, so that it cannot pass for a reference. */
-  readonly fields: readonly { readonly at: string; readonly label: string; readonly value: string; readonly isRef: boolean }[];
+  readonly fields: readonly {
+    readonly at: string;
+    readonly label: string;
+    readonly value: string;
+    readonly isRef: boolean;
+    /** "Always" may leave its value free. Those of the address are only listed for that. */
+    readonly canVary: boolean;
+    readonly isInAddress: boolean;
+  }[];
 }
 
 /** An entry that a task runs, as far as it is. The user only sees the action they are asked about. */
@@ -192,17 +207,6 @@ function isRef(value: unknown): value is RequestRef {
   return typeof value === "object" && value !== null && "ref" in value;
 }
 
-function operationText(spec: RequestSpec): string | null {
-  const operation = operationOf(spec);
-  if (operation === "batch") {
-    return "several GraphQL operations";
-  }
-  if (operation === "opaque") {
-    return "a GraphQL operation that cannot be told";
-  }
-  return operation === null ? null : `${operation.type} ${operation.name ?? "(no name)"}`;
-}
-
 /** On one line: a name must not write others on the card. A JSON key with a dot is told by its place, as `a.b` is also `b` in `a`. */
 function fieldLabel({ at, label }: RequestField, isJson: boolean): string {
   const place = at.replace(/^\/body/u, "");
@@ -223,8 +227,10 @@ function requestCard({ request }: ActionFacts): RequestCard | null {
     return null;
   }
   const { spec } = request;
+  const variable = new Set(variableFields(spec).map(({ at }) => at));
+  const isInAddress = ({ at }: RequestField): boolean => /^\/(?:path|query)\//u.test(at);
   // The address is told whole already.
-  const all = fieldsOf(spec).filter(({ at }) => !/^\/(?:path|query)\//u.test(at));
+  const all = fieldsOf(spec).filter((field) => !isInAddress(field) || variable.has(field.at));
   // Sent too, though nobody wrote it.
   const type: RequestField[] = spec.body === null || "content-type" in spec.headers ? [] : [{ at: "/headers/content-type", label: "content-type", value: bodyType(spec.body) }];
   const isHeader = ({ at }: RequestField): boolean => at.startsWith("/headers/");
@@ -233,7 +239,7 @@ function requestCard({ request }: ActionFacts): RequestCard | null {
     method: spec.method,
     address: visible(spec.url),
     operation: operationText(spec),
-    fields: fields.map((field) => ({ at: field.at, label: fieldLabel(field, spec.body?.type === "json"), value: fieldText(field.value), isRef: isRef(field.value) })),
+    fields: fields.map((field) => ({ at: field.at, label: fieldLabel(field, spec.body?.type === "json"), value: fieldText(field.value), isRef: isRef(field.value), canVary: variable.has(field.at), isInAddress: isInAddress(field) })),
   };
 }
 
@@ -253,9 +259,9 @@ function requestLines({ request, pageUrl }: ActionFacts): string[] {
   ];
 }
 
-/** Whether "Always" may be offered. For a purchase the user still has to give a maximum. */
+/** Whether "Always" may be offered: for any action, unless nothing tells its element from others. */
 function canRemember(facts: ActionFacts, reason: AskReason): boolean {
-  return ruleFor(facts, reason, reason === "purchase" ? ANY_AMOUNT : null) !== null;
+  return ruleFor(facts, reason, ANY_AMOUNT) !== null;
 }
 
 /** What a request depends on besides the page. */
@@ -277,6 +283,8 @@ export function requestFor(id: string, call: Action, look: Look, reason: AskReas
     site: siteOf(look) ?? "",
     label: labelOf(call, look),
     canRemember: rulesWork && canRemember(look.facts, reason),
+    needsMaximum: needsMaximum(look.facts, reason),
+    covers: coverLines(look.facts, reason).map(visible),
     total: look.facts.total,
     context: [...requestLines(look.facts), ...(within === null ? [] : contextOf(within))],
     request: requestCard(look.facts),

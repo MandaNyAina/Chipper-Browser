@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AxNode } from "./ax-snapshot";
 import { fill, type Target } from "./library";
-import { matches, rowCells, showsCard, targetOf } from "./target";
+import { matches, placeFor, rowCells, showsCard, targetOf } from "./target";
 
 const SITE = "https://shop.example";
 
@@ -386,5 +386,32 @@ describe("showsCard", () => {
   // Ordinary in the answer of an API: hiding it for them would hide most answers.
   it.each(["1766488800000", "0.4111111111111111", "2026-01-01 2026-02-02", "41111111111111112222222", "4111111111111112"])("not %s", (text) => {
     expect(showsCard(text)).toBe(false);
+  });
+});
+
+describe("what an approval that lasts knows of an element", () => {
+  const target = { role: "button", name: "Delete", within: ["Notes"], frame: "https://a.example" };
+
+  it("a name that is alone, in no row, is enough", () => {
+    expect(placeFor(target, true, "text", [1, 1])).toBe("alone");
+  });
+
+  it("a name that others spell in another way is told as such", () => {
+    expect(placeFor({ ...target, within: [] }, false, "text", [1, 2])).toMatchObject({ text: "with this exact name" });
+  });
+
+  it("its row counts, also when it is alone in its list", () => {
+    const place = (row: string, isUnique: boolean): unknown => placeFor({ ...target, row }, isUnique, "text", [1, 2]);
+    expect(place('Al"ice', true)).toEqual(place('Al"ice', false));
+    expect(place('Al"ice', true)).toMatchObject({ text: 'in the row "Al\\"ice"' });
+    expect(place("Bob", true)).not.toEqual(place("Alice", true));
+  });
+
+  it("one that no description fits is known by its rank in a page that shows the same text", () => {
+    const place = (text: string | null, rank = 1): unknown => placeFor(null, false, text, [rank, 2]);
+    expect(place("a")).toEqual(place("a"));
+    expect(place("a")).not.toEqual(place("b"));
+    expect(place("a")).not.toEqual(place("a", 2));
+    expect(place(null)).toBe("unknown");
   });
 });

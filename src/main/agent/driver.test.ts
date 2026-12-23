@@ -542,7 +542,7 @@ describe("CdpDriver", () => {
     expect(inspected?.element.name).not.toContain("Buy");
     const facts = {
       kind: "click", pageUrl: "https://main.example/", targetUrl: null, element: inspected?.element ?? null, key: null, visitedOrigins: [],
-      taintedOrigins: [], accounts: [], modelFlaggedSensitive: false, total: null, totalUnknown: true, request: null, allowLoopback: false,
+      taintedOrigins: [], accounts: [], modelFlaggedSensitive: false, total: null, totalUnknown: true, request: null, input: null, place: "alone", allowLoopback: false,
     } as const;
     expect(decide(facts).verdict).toBe("ask");
   });
@@ -639,6 +639,21 @@ describe("CdpDriver", () => {
     frame.elements.clear();
     port.failing.add("s1:Page.getFrameTree");
     expect(await driver.inspect("e1")).toMatchObject({ element: { unique: false }, pageText: null });
+  });
+
+  it("tells an element from its lookalikes, or that nothing does", async () => {
+    add(5, "Publish");
+    await driver.snapshot();
+    expect((await driver.inspect("e1"))?.place).toBe("alone");
+    port.main.text = "One";
+    add(8, "Publish");
+    const first = (await driver.inspect("e1"))?.place;
+    expect(first).toMatchObject({ text: expect.stringContaining("1 of 2") as string });
+    port.main.text = "Two";
+    expect((await driver.inspect("e1"))?.place).not.toEqual(first);
+    port.addChild("s1", { frameId: "ad", text: "", elements: new Map(), hit: null });
+    port.failing.add("s1:Page.getFrameTree");
+    expect((await driver.inspect("e1"))?.place).toBe("unknown");
   });
 
   it("types text without any key press", async () => {

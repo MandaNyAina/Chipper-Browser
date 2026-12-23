@@ -73,6 +73,16 @@ function settingsState({ settings, approvals }: PanelDeps): string {
       name: visible(rule.name),
       address: visible(`${rule.origin}${rule.path}`),
       maxAmount: rule.maxAmount,
+      covers: visible(rule.covers),
+      request:
+        rule.request === null
+          ? null
+          : {
+              method: rule.request.method,
+              address: visible(rule.request.address),
+              operation: rule.request.operation === null ? null : visible(rule.request.operation),
+              labels: rule.request.labels.map(visible),
+            },
       createdAt: rule.createdAt,
     })),
   });
@@ -133,7 +143,7 @@ export async function runAgentOp(op: AgentOp, deps: PanelDeps): Promise<string> 
       await coordinator.ask(op.text, op.conversationId);
       return "";
     case "agent.answer":
-      await coordinator.answer(op.requestId, op.choice, op.maxAmount);
+      await coordinator.answer(op.requestId, op.choice, op.maxAmount, op.variable);
       return "";
     case "agent.reply":
       coordinator.reply(op.requestId, op.text);

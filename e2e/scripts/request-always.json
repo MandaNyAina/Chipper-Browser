@@ -1,0 +1,9 @@
+{
+  "toolCalls": [
+    [{"id": "1", "name": "open_url", "args": {"url": "{SITE}/form.html"}}],
+    [{"id": "2", "name": "request", "args": {"method": "POST", "url": "{SITE}/api/notes?lang=en", "body": {"type": "json", "value": {"note": "first note", "count": 1}}}}],
+    [{"id": "3", "name": "request", "args": {"method": "POST", "url": "{SITE}/api/notes?lang=en", "body": {"type": "json", "value": {"note": "second note", "count": 1}}}}],
+    [{"id": "4", "name": "request", "args": {"method": "POST", "url": "{SITE}/api/notes?lang=en", "body": {"type": "json", "value": {"note": "second note", "count": 2}}}}]
+  ],
+  "text": "The notes are kept."
+}

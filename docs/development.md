@@ -113,8 +113,26 @@ its body says so. Nothing tries one again:
 - None of this is promised by Electron: probe 24 must pass at each upgrade.
 - "Nothing was sent" is only said when it was never let go and the interception held all along. 408, 5xx, no answer,
   an answer that is cut or silent, a failure after a redirect: it may have been done. Any other 4xx is the refusal of
-  the site. After each of these, no remembered approval covers the same request.
+  the site. After each of these, an "Always" does not cover the same request again in that run; a later run does not ask.
 - The approval is for one request in one document: a page loaded again or left while the card is shown sends nothing.
+
+### "Always"
+
+Any question can be answered with "Always" (the user's choice): payments, deletions, texts to type and notes included.
+What keeps this safe is that a rule (`src/shared/approval-rule.ts`) covers the very action that was approved:
+
+- What its fields do not tell is in a SHA-256 (`pin`): the text typed, the value chosen, the note, the key, a script in an
+  href, the row of a list. No such value is written to `approvals.json`. An element in a row always has its row in the
+  rule, even alone in its list. One that no description fits is known by its rank and the whole text of the page.
+  When not even that can be read, nothing would say what the rule covers: "Always" is not offered.
+- A request is its fingerprint. Only values of the query or of a JSON or form body may change, and only those the user
+  ticked, found again in the main process. A batch, an operation that cannot be told and a text are fixed whole.
+  A value from an earlier answer is fixed too: the model chose what its name stands for. The page's origin counts.
+- A maximum is needed when a total can be read, and compared each time. A rule given without one only holds while
+  no total can be read. What leaves an account is allowed for the accounts read when it was granted.
+- A rule is for one reason: the same action asked for another one asks once more.
+- In one run (`RunControl.doubted`, shared with the entries a task runs) nothing with an unknown or refused result is
+  done again unasked, nor the same request with another value in a field that may change.
 
 ### Saved requests
 

@@ -9,16 +9,10 @@
 
 import { searchUrl } from "./address";
 import { isAccountHost } from "./agent-config";
-import type { ActionFacts, Amount, ApprovalRule, AskReason, Decision, ElementFacts } from "./agent-types";
+import type { ActionFacts, AskReason, Decision, ElementFacts } from "./agent-types";
 import { isPublicIconHost } from "./favicon";
 import { decideRequest } from "./request-policy";
 import { plainWords } from "./text";
-
-/** Longest name, role or path a rule may hold. */
-export const MAX_RULE_CHARS = 2048;
-
-/** Reasons a rule may lift. The others protect against leaks and always ask. */
-export const REMEMBERABLE_REASONS: ReadonlySet<AskReason> = new Set<AskReason>(["purchase", "write", "form-submit", "unknown-control"]);
 
 // Matched against words without accents, plurals included. The French forms cover "Payer", "Payez"
 // and "Paye". Not "pays": in French it is the country field of every address form.
@@ -125,7 +119,7 @@ function withoutHash(url: URL): string {
 }
 
 /** Where an action leads. */
-interface Destination {
+export interface Destination {
   readonly page: URL | null;
   /** The addresses the element or the model names; none for a script or a fragment. */
   readonly links: readonly URL[];
@@ -137,7 +131,7 @@ interface Destination {
 }
 
 /** `null` when the action leads, or happens, somewhere forbidden. */
-function destinationOf(facts: ActionFacts): Destination | null {
+export function destinationOf(facts: ActionFacts): Destination | null {
   const page = facts.pageUrl === null ? null : parseUrl(facts.pageUrl);
   const allowed = (url: URL | null): url is URL => url !== null && isAllowedTarget(url, facts.allowLoopback);
   if (facts.kind === "open_url") {
@@ -406,9 +400,7 @@ export function decide(facts: ActionFacts): Decision {
   }
 }
 
-type RuleTarget = Pick<ApprovalRule, "kind" | "reason" | "origin" | "path" | "role" | "name">;
-
-/** Whether an address is where people pay: a rule without a maximum must not work there. */
+/** Whether an address is where people pay: what is done there may pay. */
 function isPaymentAddress(url: URL, facts: ActionFacts): boolean {
   const place = new URL(url);
   if (isAccountPage(url, facts)) {
@@ -418,7 +410,7 @@ function isPaymentAddress(url: URL, facts: ActionFacts): boolean {
 }
 
 /** Whether an action other than a named purchase may still pay: "Continue" on a checkout. */
-function mayPay(facts: ActionFacts, { page, links }: Destination): boolean {
+export function mayPay(facts: ActionFacts, { page, links }: Destination): boolean {
   const label = facts.element?.name ?? "";
   return (
     facts.total !== null ||
@@ -427,88 +419,4 @@ function mayPay(facts: ActionFacts, { page, links }: Destination): boolean {
     readings(label).some((words) => words.some((word) => ACCOUNT_LISTS.has(word))) ||
     [page, ...links].some((url) => url !== null && isPaymentAddress(url, facts))
   );
-}
-
-/** What a rule for this action is about, or `null` when no rule may cover it. */
-function ruleTarget(facts: ActionFacts, reason: AskReason): RuleTarget | null {
-  const decision = decide(facts);
-  // Decided again here, so a rule can never lift a refusal or another reason.
-  if (decision.verdict !== "ask" || decision.reason !== reason || !REMEMBERABLE_REASONS.has(reason)) {
-    return null;
-  }
-  const destination = destinationOf(facts);
-  const { kind, element } = facts;
-  if (destination === null || kind === "request" || kind === "select" || kind === "type" || (kind === "press_key" && facts.key !== "Enter")) {
-    return null; // A rule does not say which value, text, key or request it is about.
-  }
-  const { page, links, follows } = destination;
-  if (reason !== "purchase" && mayPay(facts, destination)) {
-    return null; // This rule would have no maximum.
-  }
-  if (links.length > 0 && !follows) {
-    return null; // The rule could not say where the control's href leads.
-  }
-  const place = links[0] ?? page;
-  if (place === null || links.some((url) => url.href !== place.href)) {
-    return null;
-  }
-  if (kind !== "open_url") {
-    // The user must have seen what the rule covers: one element, with a readable name. A link to
-    // another site would make the rule work from any page that copies the link.
-    if (element === null || !element.unique || element.name.trim() === "" || isDisguised(element.name) || page?.origin !== place.origin) {
-      return null;
-    }
-  }
-  const path = place.pathname + place.search + place.hash;
-  const role = element?.role ?? "";
-  const name = element?.name ?? "";
-  if ([path, role, name].some((text) => text.length > MAX_RULE_CHARS)) {
-    return null;
-  }
-  return { kind, reason, origin: place.origin, path, role, name };
-}
-
-/** Whether `amount` can be a purchase's maximum. */
-export function isMaxAmount(amount: Amount): boolean {
-  return Number.isFinite(amount.value) && amount.value > 0 && /^[A-Z]{3}$/u.test(amount.currency);
-}
-
-/** The rule "Always" creates for this action, or `null` when it must keep asking. */
-export function ruleFor(facts: ActionFacts, reason: AskReason, maxAmount: Amount | null): ApprovalRule | null {
-  const target = ruleTarget(facts, reason);
-  if (target === null) {
-    return null;
-  }
-  const isPurchase = reason === "purchase";
-  if (isPurchase && (maxAmount === null || !isMaxAmount(maxAmount))) {
-    return null;
-  }
-  return {
-    id: globalThis.crypto.randomUUID(),
-    ...target,
-    maxAmount: isPurchase ? maxAmount : null,
-    createdAt: new Date().toISOString(),
-  };
-}
-
-/** Whether `rule` lifts the question `reason` for this action. */
-export function ruleAllows(rule: ApprovalRule, facts: ActionFacts, reason: AskReason): boolean {
-  const target = ruleTarget(facts, reason);
-  if (target === null || !isSameAction(rule, target)) {
-    return false;
-  }
-  if (reason !== "purchase") {
-    return true;
-  }
-  const { maxAmount } = rule;
-  const { total } = facts;
-  if (maxAmount === null || total === null || facts.totalUnknown) {
-    return false;
-  }
-  return total.currency === maxAmount.currency && total.value >= 0 && total.value <= maxAmount.value;
-}
-
-/** Whether two rules, or a rule and an action, are about the same thing. */
-export function isSameAction(a: RuleTarget, b: RuleTarget): boolean {
-  return a.kind === b.kind && a.reason === b.reason && a.origin === b.origin && a.path === b.path && a.role === b.role && a.name === b.name;
 }

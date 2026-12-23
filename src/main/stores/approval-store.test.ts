@@ -14,9 +14,22 @@ const save: ApprovalRule = {
   role: "button",
   name: "Save",
   maxAmount: null,
+  accounts: [],
+  pin: null,
+  covers: "",
+  request: null,
   createdAt: "2026-12-22T10:00:00.000Z",
 };
 const buy: ApprovalRule = { ...save, id: "2", reason: "purchase", name: "Buy", maxAmount: { value: 50, currency: "EUR" } };
+
+const HASH = "0123456789abcdef".repeat(4);
+const send: ApprovalRule = {
+  ...save, id: "4", kind: "request", path: "", role: "", name: "",
+  request: { method: "POST", address: "https://api.shopify.com/a?b=", operation: "mutation A", variable: ["/query/0", "/body/note"], labels: ["b", "note"], fingerprint: HASH },
+};
+const typed: ApprovalRule = { ...save, id: "5", kind: "type", role: "textbox", name: "City", pin: HASH, covers: "Typing" };
+const leave: ApprovalRule = { ...save, id: "6", kind: "open_url", reason: "leaves-account", role: "", name: "", accounts: ["https://a.example"] };
+const note: ApprovalRule = { ...save, id: "7", kind: "remember", reason: "memory", origin: "", path: "", role: "", name: "", pin: HASH };
 
 let root: string;
 let dir: string;
@@ -53,6 +66,31 @@ describe("ApprovalStore", () => {
     expect((await stat(dir)).mode & 0o777).toBe(0o700);
   });
 
+  it("keeps a rule of every kind, a purchase without a maximum included", async () => {
+    const store = await open();
+    const all = [send, typed, leave, note, { ...buy, maxAmount: null }];
+    for (const rule of all) {
+      await store.add(rule);
+    }
+    expect((await open()).list()).toEqual(all);
+  });
+
+  it("an old file, which knows nothing of requests, still loads", async () => {
+    const { id, kind, reason, origin, path, role, name, maxAmount, createdAt } = save;
+    await seed(JSON.stringify([{ id, kind, reason, origin, path, role, name, maxAmount, createdAt }]));
+    const store = await open();
+    expect(store.lockedReason).toBeNull();
+    expect(store.list()).toEqual([save]);
+  });
+
+  it("the same request with other fields that may change is another rule", async () => {
+    const store = await open();
+    await store.add(send);
+    await store.add({ ...send, id: "8" });
+    await store.add({ ...send, id: "9", request: send.request && { ...send.request, variable: [], labels: [], fingerprint: HASH.replaceAll("0", "1") } });
+    expect(store.list().map(({ id }) => id)).toEqual(["8", "9"]);
+  });
+
   it("revokes a rule", async () => {
     const store = await open();
     await store.add(save);
@@ -78,14 +116,23 @@ describe("ApprovalStore", () => {
   it.each([
     ["broken JSON", "{"],
     ["another shape", "{}"],
-    ["a rule that lifts the leak protection", JSON.stringify([{ ...save, reason: "leaves-account" }])],
+    ["a rule that lifts the leak protection for no account", JSON.stringify([{ ...save, reason: "leaves-account" }])],
+    ["accounts for another reason", JSON.stringify([{ ...save, accounts: ["https://a.example"] }])],
     ["a composed address rule", JSON.stringify([{ ...save, reason: "composed-url" }])],
     ["a memory rule", JSON.stringify([{ ...save, kind: "remember" }])],
     ["a typing rule", JSON.stringify([{ ...save, kind: "type" }])],
     ["a drop-down rule", JSON.stringify([{ ...save, kind: "select" }])],
-    ["a purchase without a maximum", JSON.stringify([{ ...buy, maxAmount: null }])],
+    ["a purchase that does not tell its maximum", JSON.stringify([{ ...buy, maxAmount: undefined }])],
+    ["a note without its hash", JSON.stringify([{ ...note, pin: null }])],
+    ["a hash that is none", JSON.stringify([{ ...typed, pin: "0" }])],
+    ["a request without its part", JSON.stringify([{ ...send, request: null }])],
+    ["a request part on a click", JSON.stringify([{ ...save, request: send.request }])],
+    ["a request with an unknown method", JSON.stringify([{ ...send, request: { ...send.request, method: "TRACE" } }])],
+    ["a request without its fingerprint", JSON.stringify([{ ...send, request: { ...send.request, fingerprint: undefined } }])],
+    ["a header that may change", JSON.stringify([{ ...send, request: { ...send.request, variable: ["/headers/x", "/body/a"] } }])],
+    ["fields that are not all named", JSON.stringify([{ ...send, request: { ...send.request, labels: [] } }])],
+    ["a request reason on a click", JSON.stringify([{ ...save, reason: "unseen-request" }])],
     ["a purchase with a text maximum", JSON.stringify([{ ...buy, maxAmount: { value: "50", currency: "EUR" } }])],
-    ["a maximum on another reason", JSON.stringify([{ ...save, maxAmount: buy.maxAmount }])],
     ["an origin with a path", JSON.stringify([{ ...save, origin: "https://a.com/x" }])],
     ["an inherited name as a kind", JSON.stringify([{ ...save, kind: "toString" }])],
     ["one bad rule among good ones", JSON.stringify([save, { ...buy, name: 1 }])],

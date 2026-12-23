@@ -9,6 +9,8 @@ const read = (file: string): string => readFileSync(join(ui, file), "utf8");
 class FakeNode {
   className = "";
   textContent = "";
+  type = "";
+  checked = false;
   readonly children: FakeNode[] = [];
   constructor(readonly tag: string) {}
   append(...nodes: FakeNode[]): void {
@@ -23,9 +25,9 @@ interface Shown {
   readonly method: string;
   readonly address: string;
   readonly operation: string | null;
-  readonly fields: readonly { at: string; label: string; value: string; isRef: boolean }[];
+  readonly fields: readonly { at: string; label: string; value: string; isRef: boolean; canVary?: boolean; isInAddress?: boolean }[];
 }
-let partsOf: (request: Shown) => FakeNode[];
+let partsOf: (request: Shown, ticks?: { at: string; box: FakeNode }[] | null) => FakeNode[];
 beforeEach(async () => {
   vi.stubGlobal("document", { createElement: (tag: string) => new FakeNode(tag) });
   ({ requestParts: partsOf } = (await import(join(ui, "js/request-card.js"))) as { requestParts: typeof partsOf });
@@ -47,12 +49,37 @@ it("shows every field whole, as text, and tells a reference from a value", () =>
   expect(classOf(long)).not.toContain("ref");
 });
 
+it("offers a box, not ticked, for each field that may change, and only when Always is offered", () => {
+  const request: Shown = {
+    method: "POST", address: "https://a.example/?q=1", operation: null,
+    fields: [
+      { at: "/headers/x-a", label: "x-a", value: "1", isRef: false, canVary: false, isInAddress: false },
+      { at: "/query/0", label: "q", value: "1", isRef: false, canVary: true, isInAddress: true },
+      { at: "/body/note", label: "note", value: "a", isRef: false, canVary: true, isInAddress: false },
+    ],
+  };
+  const ticks: { at: string; box: FakeNode }[] = [];
+  const nodes = partsOf(request, ticks).flatMap((one) => one.all());
+  expect(ticks.map(({ at, box }) => [at, box.type, box.checked])).toEqual([["/query/0", "checkbox", false], ["/body/note", "checkbox", false]]);
+  expect(nodes.filter(({ tag }) => tag === "input")).toHaveLength(2);
+  const without = partsOf(request, null).flatMap((one) => one.all());
+  expect(without.filter(({ tag }) => tag === "input")).toEqual([]);
+  expect(without.map(({ textContent }) => textContent)).not.toContain("q"); // The address tells it.
+});
+
+it("the panel sends the ticked fields with Always, and says what it covers", () => {
+  const script = read("js/agent.js");
+  expect(script).toContain("approval.covers");
+  expect(script).toContain('choice === "always" ? ticks.filter(({ box }) => box.checked).map(({ at }) => at) : []');
+  expect(read("js/settings.js")).toContain("rule.request");
+});
+
 it("shows nothing for a request without parts", () => {
   expect(partsOf({ method: "GET", address: "https://a.example/", operation: null, fields: [] })).toEqual([]);
 });
 
 it("the card is in the panel, in what scrolls, and starts at its top", () => {
-  expect(read("js/agent.js")).toContain("requestParts(approval.request)");
+  expect(read("js/agent.js")).toContain("requestParts(approval.request, ");
   expect(read("js/agent.js")).toContain('$("dock").scrollTop = 0');
   expect(read("agent.html")).toContain('<div id="dock" class="dock">');
   const css = read("css/agent.css");

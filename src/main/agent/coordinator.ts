@@ -9,9 +9,9 @@
  */
 
 import { isAccountHost } from "../../shared/agent-config";
-import { ruleFor } from "../../shared/agent-policy";
 import type { AgentToMain, MainToAgent } from "../../shared/agent-protocol";
 import type { Amount, Conversation } from "../../shared/agent-types";
+import { isMaxAmount, ruleFor } from "../../shared/approval-rule";
 import type { SaveChoices } from "../../shared/cleanup";
 import { LibraryError, type RunResult } from "../../shared/library";
 import { clipText } from "../../shared/text";
@@ -280,9 +280,10 @@ export class AgentCoordinator {
 
   /**
    * The user's answer. An unknown id, such as that of a request thrown away, does nothing. Throws
-   * when an "Always" cannot be granted: the request then still waits.
+   * when an "Always" cannot be granted: the request then still waits. `variable`: the fields of a request that it
+   * leaves free, checked here again.
    */
-  async answer(requestId: string, choice: "once" | "always" | "no", maxAmount: Amount | null): Promise<void> {
+  async answer(requestId: string, choice: "once" | "always" | "no", maxAmount: Amount | null, variable: readonly string[] = []): Promise<void> {
     const { current: run } = this;
     const pending = run?.approval ?? null;
     if (run === null || pending?.request.id !== requestId) {
@@ -296,9 +297,15 @@ export class AgentCoordinator {
       return;
     }
     const { facts, reason, request } = pending;
-    const rule = request.canRemember ? ruleFor(facts, reason, maxAmount) : null;
+    if (!request.canRemember) {
+      throw new CoordinatorError("This action must be approved each time.");
+    }
+    if (request.needsMaximum && (maxAmount === null || !isMaxAmount(maxAmount))) {
+      throw new CoordinatorError("Enter a maximum amount and its currency.");
+    }
+    const rule = ruleFor(facts, reason, maxAmount, variable);
     if (rule === null) {
-      throw new CoordinatorError(request.canRemember ? "Enter a maximum amount and its currency." : "This action must be approved each time.");
+      throw new CoordinatorError("One of these fields cannot change.");
     }
     const { total } = request;
     if (total !== null && rule.maxAmount !== null && (total.currency !== rule.maxAmount.currency || total.value > rule.maxAmount.value)) {

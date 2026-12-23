@@ -931,6 +931,7 @@ async function run() {
     conversation: { visitedOrigins: [], taintedOrigins: [] },
     signal: new AbortController().signal,
     takeovers: [],
+    doubted: [],
     isPaused: () => false,
     resumed: () => Promise.resolve(),
     throwIfOver: () => undefined,

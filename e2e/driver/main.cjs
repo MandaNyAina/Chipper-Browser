@@ -338,6 +338,8 @@ async function run() {
   check("two forms are told apart", recorded.shipping?.within[0] === "Shipping" && recorded.shipping.row === undefined, recorded.shipping);
   check("a frame of another site is described", recorded.framed?.frame.startsWith("http://b.test"), recorded.framed);
   check("only a row header stands for its row", recorded.client?.row === "Ann Smith" && recorded.client.column === "0" && recorded.member?.row === "Dan Lee 9 days ago", [recorded.client, recorded.member]);
+  const places = [await inspect("Delete", 0), await inspect("Delete", 1), await inspect("Publish"), await inspect("Remove", 0)].map(({ place }) => place);
+  check("an approval that lasts knows the row", places[0].text === 'in the row "Order 1 {{vip}}"' && places[0].key !== places[1].key && places[2] === "alone" && places[3].text.includes("Ann Smith"), places);
   found = await driver.rowCells(named("Delete", 1));
   check("the cells of a row have the names of their columns", JSON.stringify(found) === JSON.stringify([{ column: "Order", text: "Order 12", isUnique: true }]), found);
   found = await driver.readRegion(ref("\"Clients\""));

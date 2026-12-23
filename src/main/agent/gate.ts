@@ -6,9 +6,10 @@
  */
 
 import { isAccountHost } from "../../shared/agent-config";
-import { decide, ruleAllows } from "../../shared/agent-policy";
+import { decide } from "../../shared/agent-policy";
 import type { ActionFacts, ActionKind, AskReason, Conversation } from "../../shared/agent-types";
 import { readTotal } from "../../shared/amount";
+import { coversRequest, ruleAllows } from "../../shared/approval-rule";
 import { clipText } from "../../shared/text";
 import { AgentFilesError } from "../stores/agent-files";
 import type { AgentSettingsStore } from "../stores/agent-settings-store";
@@ -73,6 +74,8 @@ export interface RunControl {
   readonly signal: AbortSignal;
   /** Each time the user was seen using the tab. */
   readonly takeovers: readonly Takeover[];
+  /** What was done in this run, by the task or an entry it ran, with an unknown result or a refusal of the site. */
+  readonly doubted: ActionFacts[];
   isPaused(): boolean;
   /** Settles once the user is not using the tab. */
   resumed(): Promise<void>;
@@ -103,7 +106,7 @@ export class Gate {
   constructor(
     private readonly deps: GateDeps,
     private readonly run: RunControl,
-    /** Actions with an unknown result: a remembered approval must not do them twice. */
+    /** Actions with an unknown result, of earlier runs too: the user is told when asked again. */
     private readonly uncertain = new Set<string>(),
   ) {}
 
@@ -111,7 +114,12 @@ export class Gate {
    * Lets an action through, or throws. Gives back the look it was allowed on: its token is the one
    * to act with, so that what is done is what was decided on, or what the user approved.
    */
-  async pass(call: Action, saw: (look: Look) => void, look: () => Promise<Look>): Promise<Look> {
+  async pass(call: Action, saw: (look: Look) => void, lookAtPage: () => Promise<Look>): Promise<Look> {
+    // Put here, so that no caller can leave out what a rule must know.
+    const look = async (): Promise<Look> => {
+      const seen = await lookAtPage();
+      return { ...seen, facts: { ...seen.facts, input: inputOf(call) } };
+    };
     let now = await this.undisturbed(look);
     for (;;) {
       saw(now);
@@ -158,8 +166,9 @@ export class Gate {
     }
   }
 
-  /** What was done may not have ended: from now on the user is asked before it is done again. */
+  /** What was done may not have ended: in this run, the user is asked before it is done again. */
   doubt(look: Pick<Look, "facts">): void {
+    this.run.doubted.push(look.facts);
     this.uncertain.add(identityOf(look));
   }
 
@@ -226,6 +235,7 @@ export class Gate {
       pageUrl: inspected?.frameUrl ?? driver.currentUrl(),
       targetUrl: inspected?.element.href ?? null,
       element: inspected?.element ?? null,
+      place: inspected?.place ?? "unknown",
       ...readTotal(inspected?.pageText ?? null),
     });
     return { facts, inspected, driver };
@@ -246,6 +256,8 @@ export class Gate {
       targetUrl: null,
       element: null,
       key: null,
+      input: null,
+      place: "unknown",
       visitedOrigins,
       taintedOrigins,
       accounts: this.deps.accounts(),
@@ -284,7 +296,12 @@ export class Gate {
   }
 
   private isRemembered(look: Look, reason: AskReason): boolean {
-    return !this.uncertain.has(identityOf(look)) && this.deps.approvals.list().some((rule) => ruleAllows(rule, look.facts, reason));
+    const { doubted } = this.run;
+    // Never sent again by itself in one run, whatever was granted. Another value of a field that may change is the same request.
+    return (
+      !doubted.some((facts) => identityOf({ facts }) === identityOf(look)) &&
+      this.deps.approvals.list().some((rule) => ruleAllows(rule, look.facts, reason) && !doubted.some((facts) => coversRequest(rule, facts)))
+    );
   }
 
   private isForbidden(url: string): boolean {
@@ -313,6 +330,20 @@ export function messageOf(error: unknown): string {
     return "the action failed";
   }
   return clipText(error.message, MAX_ERROR_CHARS);
+}
+
+/** What the call puts in the page or in the notes. */
+function inputOf(call: Action): string | null {
+  switch (call.name) {
+    case "type":
+      return call.text;
+    case "select":
+      return call.value;
+    case "remember":
+      return call.note;
+    default:
+      return null;
+  }
 }
 
 /** What makes two actions the same one to the user. */

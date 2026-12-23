@@ -18,6 +18,10 @@ type JsonObject = Readonly<Record<string, Json>>;
 const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
 export type Method = (typeof METHODS)[number];
 
+export function isMethod(value: unknown): value is Method {
+  return (METHODS as readonly unknown[]).includes(value);
+}
+
 const REFS = ["cookie", "meta", "local", "session", "header", "answer"] as const;
 export interface RequestRef {
   readonly ref: (typeof REFS)[number];
@@ -794,6 +798,47 @@ function canonical(json: Json): string {
   return JSON.stringify(json);
 }
 
+/** Longest place that may be named as variable. A longer one stays fixed. */
+export const MAX_POINTER_BYTES = 500;
+/** Fields that are looked at: a page or a model decides how many there are. */
+const MAX_VARIABLE_FIELDS = 500;
+
+/**
+ * The values that the user may let change in an "Always" rule: those of the address's query and of a JSON or form
+ * body. Never one that chooses the method or the operation. None when the operation cannot be told, or
+ * there are several: any value may then be what chooses it.
+ */
+export function variableFields(spec: RequestSpec): readonly RequestField[] {
+  const operation = operationOf(spec);
+  if (operation === "batch" || operation === "opaque") {
+    return [];
+  }
+  const holes = new Set(spec.holes.map(({ at }) => at));
+  const roots = spec.body?.type === "text" ? ["query"] : ["query", "body"];
+  return fieldsOf(spec)
+    .filter(({ at }) => roots.includes(at.split("/", 2)[1] ?? ""))
+    .slice(0, MAX_VARIABLE_FIELDS)
+    .filter(({ at, value }) => {
+      const place = placeOf(at);
+      const isValue = value !== null && typeof value !== "object";
+      const canBeNamed = Buffer.byteLength(at) <= MAX_POINTER_BYTES && !/\p{Cc}/u.test(at);
+      return isValue && canBeNamed && !holes.has(at) && place !== null && !choosesMethod(spec, place) && !choosesOperation(spec, place);
+    });
+}
+
+/** The address with nothing in place of those of its values that may change. */
+export function addressWithout(spec: RequestSpec, variable: readonly string[]): string {
+  return variable.reduce((left, at) => {
+    const place = placeOf(at);
+    return place?.in === "query" ? withValue(left, place, "") : left;
+  }, spec).url;
+}
+
+/** SHA-256 of a value, the same whatever the order of its keys. */
+export function digest(json: Json): string {
+  return createHash("sha256").update(canonical(json)).digest("hex");
+}
+
 /**
  * SHA-256 of the exact request. The fields in `variable`, as pointers, count by their place and
  * type, as a hole does, not by their value. Only a value of the query, or of a JSON or form body,
@@ -823,7 +868,7 @@ export function fingerprint(spec: RequestSpec, variable: readonly string[] = [])
   }
   const { method, url, headers, body } = fixed;
   const places = [...holes].sort(([a], [b]) => compare(a, b));
-  return createHash("sha256").update(canonical([1, method, url, headers, body, places])).digest("hex");
+  return digest([1, method, url, headers, body, places]);
 }
 
 // --- GraphQL ---

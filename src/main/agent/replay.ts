@@ -20,7 +20,7 @@ import { readUntilStill, SETTLE_MS } from "./settled";
 export interface ReplayDeps extends GateDeps {
   /** Its conversation says which sites were visited, and which accounts were read. */
   readonly run: RunControl;
-  /** Actions of earlier replays with an unknown result: no remembered approval lets them through. */
+  /** Actions of earlier replays with an unknown result: the user is told when asked again. */
   readonly uncertain?: Set<string>;
   /** Opens the tab that `tab` gives from then on. */
   openTab(): AgentTab;

@@ -122,12 +122,21 @@ describe("settings", () => {
   it("a granted approval is listed and can be revoked", async () => {
     await deps.approvals.add({
       id: "r1", kind: "click", reason: "write", origin: "https://a.example", path: "/x",
-      role: "button", name: "Send\u202e", maxAmount: null, createdAt: "2026-01-01",
+      role: "button", name: "Send\u202e", maxAmount: null, createdAt: "2026-01-01", accounts: [], pin: null, covers: "It\u202e", request: null,
     });
     const listed = JSON.parse(await run({ op: "settings.get" })) as { rules: { id: string; name: string }[] };
-    expect(listed.rules).toEqual([expect.objectContaining({ id: "r1", name: "Send\ufffd" })]);
+    expect(listed.rules).toEqual([expect.objectContaining({ id: "r1", name: "Send\ufffd", covers: "It\ufffd", request: null })]);
     expect(JSON.parse(await run({ op: "settings.revoke", id: "r1" }))).toMatchObject({ rules: [] });
   });
+});
+
+it("a rule for a request is listed with its method, address, operation and the fields that may change", async () => {
+  await deps.approvals.add({
+    id: "r2", kind: "request", reason: "write", origin: "https://a.example", path: "", role: "", name: "", maxAmount: null, createdAt: "2026-01-01", accounts: [], pin: null,
+    covers: "", request: { method: "POST", address: "https://a.example/api", operation: "mutation A", variable: ["/body/n\u202e"], labels: ["n\u202e"], fingerprint: "a".repeat(64) },
+  });
+  const listed = JSON.parse(await run({ op: "settings.get" })) as { rules: unknown[] };
+  expect(listed.rules).toEqual([expect.objectContaining({ request: { method: "POST", address: "https://a.example/api", operation: "mutation A", labels: ["n\ufffd"] } })]);
 });
 
 describe("the panel", () => {
@@ -146,9 +155,9 @@ describe("the panel", () => {
 
   it("hands a request and an answer to the coordinator", async () => {
     await run({ op: "agent.ask", text: "hi", conversationId: null });
-    await run({ op: "agent.answer", requestId: "r", choice: "no", maxAmount: null });
+    await run({ op: "agent.answer", requestId: "r", choice: "no", maxAmount: null, variable: ["/body/a"] });
     expect(coordinator.ask).toHaveBeenCalledWith("hi", null);
-    expect(coordinator.answer).toHaveBeenCalledWith("r", "no", null);
+    expect(coordinator.answer).toHaveBeenCalledWith("r", "no", null, ["/body/a"]);
   });
 
   it("saves a task from the choices of the user, never from steps sent by the page", async () => {

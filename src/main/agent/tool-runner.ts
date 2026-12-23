@@ -29,7 +29,7 @@ export interface ToolDeps {
   readonly approvals: Pick<ApprovalStore, "list">;
   readonly files: Pick<AgentFiles, "appendMemory" | "saveReport">;
   readonly allowLoopback: boolean;
-  /** Actions of earlier runs with an unknown result: no remembered approval lets them through. */
+  /** Actions of earlier runs with an unknown result: the user is told when asked again. */
   readonly uncertain?: Set<string>;
   /** Told of everything that was done. */
   readonly trace: TraceRecorder;
@@ -490,7 +490,7 @@ export class ToolRunner {
     }
   }
 
-  /** What was sent may have been done: it cannot be saved, and no approval given before covers it again. */
+  /** What was sent may have been done: it cannot be saved, and is not sent again unasked in this run. */
   private doubted(look: Look, page: Page, error: unknown): UncertainError {
     const { trace } = this.deps;
     this.gate.doubt(look);

@@ -36,6 +36,23 @@ function namedIn(spec: RequestSpec, page: URL | null, accounts: readonly string[
   return named ?? (isMutation ? "write" : null);
 }
 
+/** Whether a request may pay, whatever else is asked about it. */
+export function isPurchase({ request, pageUrl, accounts }: ActionFacts): boolean {
+  return request !== null && namedIn(request.spec, parsed(pageUrl), accounts) === "purchase";
+}
+
+/** The GraphQL operation of a request, for the user. `null`: it is not GraphQL. */
+export function operationText(spec: RequestSpec): string | null {
+  const operation = operationOf(spec);
+  if (operation === "batch") {
+    return "several GraphQL operations";
+  }
+  if (operation === "opaque") {
+    return "a GraphQL operation that cannot be told";
+  }
+  return operation === null ? null : `${operation.type} ${operation.name ?? "(no name)"}`;
+}
+
 /** Whether a request may change something at the site: by its method, or by what its address names. */
 export function mayChange(spec: RequestSpec, pageUrl: string | null, accounts: readonly string[]): boolean {
   return isWrite(spec.method) || namedIn(spec, parsed(pageUrl), accounts) !== null;

@@ -1080,6 +1080,16 @@ describe("references", () => {
     expect((await prepare(request, answers)).facts.unseen).toHaveLength(1);
   });
 
+  it("the policy knows whether an answer sent back is another one, and never its value", async () => {
+    const request = { headers: { "x-id": "" }, holes: [at("/headers/x-id", { ref: "answer", name: "id" })] };
+    const answersOf = async (value: string): Promise<string> => (await prepare(request, new Map([["id", { value, origin: SITE }]]))).facts.answers;
+    const first = await answersOf("order-12345");
+    expect(first).toMatch(/^[0-9a-f]{64}$/u);
+    expect(await answersOf("order-12345")).toBe(first);
+    expect(await answersOf("order-12346")).not.toBe(first);
+    expect((await prepare({})).facts.answers).toBe("");
+  });
+
   it("an error never holds a resolved value", async () => {
     const messages: string[] = [];
     const fails = async (work: () => Promise<unknown>): Promise<void> => {

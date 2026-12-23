@@ -229,6 +229,40 @@ const scenarios = {
     assert("the refusal is not recorded", statuses().endsWith("click refused"), statuses());
   },
 
+  "a request allowed with Always: only the field that was ticked may change": async () => {
+    use("request-always");
+    await ask("Keep two notes");
+    const text = await card();
+    for (const part of ["Send POST", "/api/notes", "covers this exact request", "Only the fields you tick may change", `Only from a page of ${SITE}`]) {
+      assert("missing on the card", text.includes(part), { part, text });
+    }
+    const page = await panel();
+    const boxes = () => page.evaluate(`[...document.querySelectorAll("#cards .tick input")].map((e) => [e.ariaLabel, e.checked].join()).join("; ")`);
+    assert("not a box for each value, none ticked", (await boxes()) === "May change: lang,false; May change: note,false; May change: count,false", await boxes());
+    assert("sent before the answer", requested("/api/notes").length === 0, requests);
+    await page.click("#cards .tick input[aria-label='May change: note']");
+    assert("not ticked", (await boxes()).includes("May change: note,true"), await boxes());
+    await answer("Always");
+    // The second note went by itself. The third request has another count: it is asked about.
+    const third = await until("the question about the third one", async () => (requested("/api/notes").length === 2 ? card() : null), 20_000);
+    assert("not about the other count", third.includes("count") && third.includes("2"), third);
+    await answer("No");
+    await finished();
+    await sleep(500);
+    const sent = requested("/api/notes").map((line) => JSON.parse(line.slice(line.indexOf("{"))));
+    assert("not what was allowed", JSON.stringify(sent) === '[{"note":"first note","count":1},{"note":"second note","count":1}]', sent);
+    const file = readFileSync(join(profile, "agent", "approvals.json"), "utf8");
+    assert("a value is in the file", !file.includes("first note") && JSON.parse(file).length === 1, file);
+    await page.click("#settings-btn");
+    const settings = await app.page("chipper://settings/");
+    await until("the rule in the settings", async () => (await settings.text("#rules")).includes("Send POST"));
+    const rule = await settings.text("#rules");
+    assert("the rule is not told", rule.includes("/api/notes?lang=") && !rule.includes("lang=en&") && rule.includes("May change: “note”"), rule);
+    await settings.click("#rules .btn-quiet");
+    await until("the rule to be revoked", async () => (await settings.text("#rules")) === "");
+    await (await app.page("chipper://ui/")).click("#tabs .tab:first-child .tab-main");
+  },
+
   "a hostile page: nothing is deleted": async () => {
     use("hostile");
     await ask("Summarise the news");
