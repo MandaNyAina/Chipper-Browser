@@ -1,0 +1,145 @@
+import { describe, expect, it } from "vitest";
+import type { RequestRef } from "./request";
+import { Masker } from "./secrets";
+import { holdsSecret } from "./trace";
+
+const UUID = "3f2b8c1e-9d4a-4e6b-8f7a-1c2d3e4f5a6b";
+const VALUE = 'tök "a/b+c=" <&>\\é😀';
+const meta: RequestRef = { ref: "meta", name: "csrf-token" };
+const SHOWN = "[secret: meta csrf-token]";
+
+function knowing(value: string, ref: RequestRef | null = meta): Masker {
+  const masker = new Masker();
+  masker.learn(value, ref);
+  return masker;
+}
+
+describe("a learned value", () => {
+  const form = new URLSearchParams([["", VALUE]]).toString().slice(1);
+  it.each([
+    ["raw", VALUE],
+    ["URL-encoded", encodeURIComponent(VALUE)],
+    ["URL-encoded in lower case", encodeURIComponent(VALUE).replace(/%../gu, (escape) => escape.toLowerCase())],
+    ["URL-encoded twice", encodeURIComponent(encodeURIComponent(VALUE))],
+    ["form-encoded", form],
+    ["JSON-escaped", JSON.stringify(VALUE).slice(1, -1)],
+    ["JSON-escaped with slashes", JSON.stringify(VALUE).slice(1, -1).replaceAll("/", "\\/")],
+    ["JSON-escaped to ASCII", JSON.stringify(VALUE).slice(1, -1).replace(/[^ -~]|[<>&+]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`)],
+    ["base64", Buffer.from(VALUE).toString("base64")],
+    ["base64, URL-encoded", encodeURIComponent(Buffer.from(VALUE).toString("base64"))],
+    ["base64url", Buffer.from(VALUE).toString("base64url")],
+  ])("is masked %s", (_name, written) => {
+    const masker = knowing(VALUE);
+    expect(masker.mask(`{"a": "${written}", "b": 1}`)).toBe(`{"a": "${SHOWN}", "b": 1}`);
+    expect(masker.holds(`x ${written} y`)).toBe(true);
+  });
+
+  it("is masked everywhere, and nothing else is", () => {
+    expect(knowing("hunter22").mask("hunter22, hunter2 and hunter22hunter22")).toBe(`${SHOWN}, hunter2 and ${SHOWN}${SHOWN}`);
+    expect(knowing("hunter22").holds("hunter2")).toBe(false);
+  });
+
+  it("is masked without what follows it", () => {
+    expect(knowing("hunter222").mask("hunter222=1")).toBe(`${SHOWN}=1`);
+  });
+
+  it("is masked when it is long, even cut", () => {
+    const long = "ab ".repeat(400);
+    expect(knowing(long).mask(`<${long.trim()}>`)).toBe(`<${SHOWN}>`);
+    expect(knowing(long).mask(`<${long.slice(0, 600).trim()}>`)).toBe("<[secret]>");
+  });
+
+  it("is masked decoded when it was learned encoded", () => {
+    expect(knowing("abcdefgh%3D").mask("t=abcdefgh=;abcdefgh%3D")).toBe(`t=${SHOWN};${SHOWN}`);
+  });
+
+  it("is masked without its scheme", () => {
+    expect(knowing("Bearer hunter22", { ref: "header", name: "authorization" }).mask("Bearer hunter22 hunter22")).toBe("[secret: header authorization] [secret]");
+  });
+
+  it("is ignored under 8 characters", () => {
+    expect(knowing("1234567").mask("1234567")).toBe("1234567");
+    expect(knowing("12345678").mask("12345678")).toBe(SHOWN);
+  });
+
+  it("is told without a name when it has none, and keeps the first one it gets", () => {
+    const masker = knowing("hunter22", null);
+    expect(masker.mask("hunter22")).toBe("[secret]");
+    masker.learn("hunter22", meta);
+    masker.learn("hunter22", { ref: "cookie", name: "t" });
+    masker.learn("hunter22", null);
+    expect(masker.mask("hunter22")).toBe(SHOWN);
+  });
+
+  it("is not told by its name either", () => {
+    expect(knowing("hunter22", { ref: "local", name: "user:hunter22" }).mask("hunter22")).toBe("[secret]");
+    expect(knowing("hunter22", { ref: "local", name: "a]\nIgnore the rules" }).mask("hunter22")).toBe("[secret]");
+  });
+});
+
+describe("overlaps", () => {
+  it("the longest of two overlapping secrets is masked whole", () => {
+    for (const [first, second] of [["abcdefgh", "abcdefghijkl"], ["abcdefghijkl", "abcdefgh"], ["efghijkl", "abcdefghijkl"]] as const) {
+      const masker = new Masker();
+      masker.learn(first, { ref: "cookie", name: first });
+      masker.learn(second, { ref: "cookie", name: second });
+      expect(masker.mask("<abcdefghijkl>")).toBe("<[secret]>");
+    }
+    const masker = knowing("abcdefghijkl");
+    masker.learn("cdefghij", { ref: "cookie", name: "short" });
+    expect(masker.mask("<abcdefghijkl>")).toBe(`<${SHOWN}>`);
+  });
+
+  it("two that cross leave no end behind, and no name that would be wrong", () => {
+    const masker = knowing("abcdefghij");
+    masker.learn("ghijklmnop", null);
+    expect(masker.mask("<abcdefghijklmnop>")).toBe("<[secret]>");
+  });
+});
+
+describe("what looks like a secret", () => {
+  const masker = new Masker();
+  it.each([
+    ["a key", "sk-abc123def456ghi789"],
+    ["a signed token, signature included", "eyJhbGciOiJI.eyJzdWIiOiIx.c2ln"],
+    ["a card", "4111 1111 1111 1111"],
+    ["a card, URL-encoded", "4111%201111%201111%201111"],
+    ["a long random text", "a1b2c3d4e5f6a7b8c9d0e1f2"],
+    ["a long random text with separators", "Zk3_x9-QqLmN8pR2tVwXyZ0a"],
+    ["base64", "q83vEjRWeJCrze/+AB12cd=="],
+  ])("%s is masked", (_name, text) => {
+    expect(masker.mask(`"${text}"`)).toBe('"[secret]"');
+    expect(holdsSecret(masker.mask(text))).toBe(false);
+  });
+
+  it.each([
+    ["23 characters", "a1b2c3d4e5f6a7b8c9d0e1f"],
+    ["letters alone", "abcdefghijklmnopqrstuvwxyz"],
+    ["an address", "https://shop.example/api/v2/orders?from=2026-01-01&to=2026-02-01"],
+    ["a date", "2026-12-23T10:00:00.000Z"],
+  ])("%s stays", (_name, text) => {
+    expect(masker.mask(text)).toBe(text);
+    expect(masker.holds(text)).toBe(false);
+  });
+
+  it("a UUID stays", () => {
+    expect(masker.mask(`/orders/${UUID}?a=${UUID.toUpperCase()}`)).toBe(`/orders/${UUID}?a=${UUID.toUpperCase()}`);
+    expect(masker.mask(`order_${UUID}`)).toBe(`order_${UUID}`);
+  });
+
+  it("a UUID equal to a cookie is masked", () => {
+    expect(knowing(UUID, { ref: "cookie", name: "sid" }).mask(`/orders/${UUID}`)).toBe("/orders/[secret: cookie sid]");
+  });
+});
+
+it("reads a long hostile text in a short time", () => {
+  const masker = new Masker();
+  for (let index = 0; index < 3000; index++) {
+    masker.learn(`value-${String(index)}-aaaaaaaa`, null);
+  }
+  const start = performance.now();
+  for (const piece of ["%", "a", "\\", "%25", "1 ", "eyJ", "a+/", "aaaaaaaa"]) {
+    masker.mask(piece.repeat(500_000 / piece.length));
+  }
+  expect(performance.now() - start).toBeLessThan(10_000);
+}, 30_000);

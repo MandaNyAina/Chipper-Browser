@@ -62,14 +62,14 @@ const INVALID = "it cannot be written in a library file.";
 const SECRET_WORDS = /^(?:.* )?(?:(?:id|access|auth|refresh)?tokens?|passw(?:or)?d|pwd|secret|session(?: ?id)?|sid|(?:php|j)sess(?:ion)?id|(?:api|access|private) ?key|auth|authorization|sig|signature|jwt|otp|credentials?|ticket)(?: .*)?$/u;
 
 /** The shapes of common keys: `sk-…`, GitHub, Slack, AWS, Google, Shopify, GitLab, and signed tokens (JWT). */
-const KEY =
+export const KEY =
   /(?<![\p{L}\p{N}])(?:[spr]k[-_](?=[\w-]*\d)[\w-]{16,}|gh[a-z]_\w{20,}|github_pat_\w{20,}|xox[a-z]-[\w-]{10,}|A[KS]IA[A-Z\d]{16}|AIza[\w-]{30,}|shp[a-z]{2}_\w{20,}|glpat-[\w-]{16,}|eyJ[\w-]{8,}\.eyJ[\w-]{8,})/u;
 
 function addressOf(url: string): string {
   return url.split("#", 1)[0] ?? "";
 }
 
-function decoded(text: string): string {
+export function decoded(text: string): string {
   try {
     return decodeURIComponent(text);
   } catch {
@@ -102,7 +102,7 @@ function holdsSecretValue({ href, search, hash }: URL): boolean {
 }
 
 /** Whether an address holds a credential, by the names of its parameters. */
-function holdsCredential(url: URL): boolean {
+export function holdsCredential(url: URL): boolean {
   // `#/path?token=x` and `/path;jsessionid=x` too.
   const names = [url.pathname, url.search, url.hash]
     .flatMap((part) => part.split(/[?#&;/]/u))
