@@ -33,6 +33,8 @@ const CONTROLS: ReadonlySet<string> = new Set([
   "DisclosureTriangle", "DisclosureTriangleGrouped",
 ]);
 
+/** A number or a time: `9`, `1:05`. */
+const NUMBER = /\p{Nd}+(?:[:.,]\p{Nd}+)*/gu;
 const WORDS = /[\p{L}\p{N}]/u;
 
 /** A named zone and those around it. Shared between nodes, so a deep tree costs nothing more. */
@@ -493,11 +495,12 @@ export function placeFor(
     }
     const zone = within.length === 0 ? "with this exact name" : `within ${within.map(quoted).join(", ")}`;
     const text = `${row === undefined ? zone : `in the row ${quoted(row)}`}${dialog === undefined ? "" : ", while its dialog shows this same text"}`;
-    return { key: digest({ within, frame, row: row ?? null, column: column ?? null, dialog: dialog ?? null }), text };
+    const keyWith = (shown: string | null): string => digest({ within, frame, row: row ?? null, column: column ?? null, dialog: shown });
+    return { kind: "described", key: keyWith(dialog ?? null), look: keyWith(dialog?.replace(NUMBER, "0") ?? null), text };
   }
   return pageText === null
     ? "unknown"
-    : { key: digest([...among, pageText]), text: `at this place (${String(among[0])} of ${String(among[1])}), while the page shows this same text` };
+    : { kind: "page", key: digest([...among, pageText]), look: "", text: `at this place (${String(among[0])} of ${String(among[1])}), while the page shows this same text` };
 }
 
 /** Every element that `target`, with its templates filled, may describe. Only one alone may be acted on. */

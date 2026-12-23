@@ -175,7 +175,7 @@ class FakeDriver implements BrowserDriver {
     this.count += 1;
     const token = `t${String(this.count)}`;
     this.tokens.set(token, JSON.stringify(element));
-    return { element, position: "1,2 (1 of 1)", place: element.unique ? "alone" : { key: this.row ?? "", text: "in its row" }, pageText: this.pageText, frameUrl: this.frameUrl ?? this.url, token };
+    return { element, position: "1,2 (1 of 1)", place: element.unique ? "alone" : { kind: "described", key: this.row ?? "", look: this.row ?? "", text: "in its row" }, pageText: this.pageText, frameUrl: this.frameUrl ?? this.url, token };
   }
   private async act(what: string, element: () => ElementFacts | undefined, token: string | null): Promise<void> {
     await this.during("act");

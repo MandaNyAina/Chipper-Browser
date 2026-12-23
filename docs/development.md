@@ -125,6 +125,8 @@ What keeps this safe is that a rule (`src/shared/approval-rule.ts`) covers the v
   href, the row of a list. No such value is written to `approvals.json`. An element in a row always has its row in the
   rule, even alone in its list; so do its heading, its zones and all the text of the dialog it is in: one address may show
   several. One that no description fits is known by its rank and the whole text of the page.
+  Between two looks at one page, for an answer given once, that text and the numbers in a dialog do not count (`look`), or a
+  clock would make the question come back without end.
   When not even that can be read, nothing would say what the rule covers: "Always" is not offered.
 - A request is its fingerprint. Only values of the query or of a JSON or form body may change, and only those the user
   ticked, found again in the main process. A batch, an operation that cannot be told and a text are fixed whole.

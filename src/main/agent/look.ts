@@ -99,7 +99,9 @@ export function originOf(url: string | null): string | null {
 export function isSameLook(a: Look, b: Look): boolean {
   const seen = ({ facts }: Look): string => {
     const { kind, pageUrl, targetUrl, element, place, key, total, totalUnknown, request } = facts;
-    return JSON.stringify([kind, pageUrl, targetUrl, element, place, key, total, totalUnknown, request?.fingerprint, request?.unseen, request?.pageValues]);
+    // Not the key of a place: the text of a page or a dialog may change all the time.
+    const spot = typeof place === "string" ? place : [place.kind, place.look];
+    return JSON.stringify([kind, pageUrl, targetUrl, element, spot, key, total, totalUnknown, request?.fingerprint, request?.unseen, request?.pageValues]);
   };
   return a.driver === b.driver && seen(a) === seen(b);
 }

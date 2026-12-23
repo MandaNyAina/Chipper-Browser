@@ -30,7 +30,7 @@ const type = (input: string, over: Partial<ActionFacts> = {}): ActionFacts =>
   facts({ kind: "type", input, modelFlaggedSensitive: true, element: element({ role: "textbox", tag: "input", inputType: "text", name: "City" }), ...over });
 const select = (input: string): ActionFacts => facts({ kind: "select", input, element: element({ role: "combobox", tag: "select", name: "Size" }) });
 const note = (input: string): ActionFacts => facts({ kind: "remember", pageUrl: null, input });
-const row = (key: string): Partial<ActionFacts> => ({ place: { key, text: `in the row "${key}"` } });
+const row = (key: string): Partial<ActionFacts> => ({ place: { kind: "described", key, look: key, text: `in the row "${key}"` } });
 
 const ask = (f: ActionFacts): AskReason => {
   const decision = decide(f);
@@ -346,14 +346,14 @@ describe("a rule for a request", () => {
   it("a value of the page in the body must stay the same, unless its name is that of a token", () => {
     const taking = (name: string, pageValues: string, more: Partial<RequestFacts> = {}): ActionFacts =>
       request({ ...json({ t: "" }), holes: [{ at: "/body/t", value: { ref: "local", name } }] }, { pageValues, ...more });
-    for (const name of ["cart_id", "author", "recipient", "session_key"]) {
+    for (const name of ["cart_id", "author", "recipient", "session_key", "paymentToken", "recipientToken", "accessToken", "token"]) {
       expect(allows(taking(name, "1"), taking(name, "1"))).toBe(true);
       expect(allows(taking(name, "1"), taking(name, "2"))).toBe(false);
       expect(coverLines(taking(name, "1"), "write").join(" ")).toContain(`The value of local “${name}” must stay the same.`);
       // Not known: nothing says what would be covered.
       expect(ruleFor(taking(name, ""), "write", null)).toBeNull();
     }
-    for (const name of ["csrf-token", "XSRF", "authenticity_token", "auth", "accessToken"]) {
+    for (const name of ["csrf-token", "XSRF", "authenticity_token", "auth", "x-jwt", "Bearer", "authorization"]) {
       expect(allows(taking(name, ""), taking(name, ""))).toBe(true);
       expect(coverLines(taking(name, ""), "write").join(" ")).toContain(`Uses whatever value the page then holds for local “${name}”.`);
     }
