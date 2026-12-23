@@ -74,7 +74,7 @@ Rien d'autre que ceci, et c'est tout :
 | Votre demande, quand vous validez « Ask » sans fournisseur configuré | claude.ai | Poser la question |
 | Avec l'agent : votre demande **et le contenu des pages qu'il lit** (texte, parfois captures d'écran), la conversation, ses notes et vos réponses à ses questions | Le fournisseur que vous avez choisi : Anthropic, OpenAI, Amazon Bedrock ou OpenRouter. Avec Ollama sur votre Mac **et un modèle local**, tout reste sur la machine ; un modèle `-cloud` d'Ollama transmet tout aux serveurs d'Ollama ; si vous donnez l'adresse d'un autre ordinateur, tout part vers lui | Faire travailler le modèle |
 
-L'historique, les favoris et la liste de blocage ne quittent **jamais** la machine. Si vous ne voulez pas du DNS chiffré, c'est une seule ligne à retirer dans `electron/src/main/main.ts`.
+L'historique, les favoris et la liste de blocage ne quittent **jamais** la machine. Si vous ne voulez pas du DNS chiffré, c'est une seule ligne à retirer dans `src/main/main.ts`.
 
 ## L'agent
 
@@ -128,7 +128,7 @@ Prérequis : macOS sur Apple Silicon (seule plate-forme construite et testée) e
 
 ```sh
 git clone https://github.com/MandaNyAina/Chipper-Browser.git
-cd Chipper-Browser/electron
+cd Chipper-Browser
 npm install
 npm run package
 ditto "out/Chipper Browser-darwin-arm64/Chipper Browser.app" "/Applications/Chipper Browser.app"
@@ -139,7 +139,6 @@ L'application est signée « ad hoc » et n'est pas notariée. Construite sur vo
 ### Développer
 
 ```sh
-cd electron
 npm start            # compile et lance
 npm test             # tests unitaires (vitest)
 npm run typecheck    # tsc --noEmit, mode strict
@@ -153,7 +152,7 @@ Les données de l'application vivent dans `~/Library/Application Support/Chipper
 ## Architecture
 
 ```
-electron/
+.
 ├─ src/shared/    logique pure, sans import d'Electron, testée : barre d'adresse,
 │                 motifs de blocage, politique des popups, plein écran, pont, DNS…
 ├─ src/main/      processus principal : fenêtre, onglets, schéma chipper://,
@@ -164,17 +163,15 @@ electron/
 └─ ui/            barre d'outils et pages internes (accueil, blocage, historique, agent, réglages)
 ```
 
-La règle du dépôt : **toute décision se prend dans `src/shared/`**, en fonctions pures avec des tests, et le processus principal ne fait que la brancher sur Electron. Le détail des choix, des mesures et de ce qui n'est pas fait est dans [`electron/README.md`](electron/README.md).
+La règle du dépôt : **toute décision se prend dans `src/shared/`**, en fonctions pures avec des tests, et le processus principal ne fait que la brancher sur Electron. Le détail des choix, des mesures et de ce qui n'est pas fait est dans [`docs/development.md`](docs/development.md).
 
-### Pourquoi Electron, après une version Rust ?
-
-Chipper a d'abord été écrit en **Rust sur CEF** (le dossier [`crates/`](crates/) le contient toujours, documenté dans [`docs/cef-build.md`](docs/cef-build.md)). Le CEF précompilé est construit sans codecs propriétaires : **les lecteurs vidéo H.264/AAC/HLS ne démarrent pas**. Compiler CEF avec les codecs demande environ 100 Go de disque et plusieurs heures, et a fait planter la machine de développement. Electron embarque un Chromium qui décode ces formats : la logique de `chipper-core` et l'interface ont été portées en TypeScript, avec les mêmes règles.
+Chipper a d'abord été écrit en Rust sur CEF, dont les binaires ne lisent pas la vidéo H.264/AAC/HLS. Cette version est conservée dans la branche `archive/rust`.
 
 ## État du projet
 
 Chipper est un projet personnel, utilisable au quotidien mais jeune. Ce qui n'est pas fait ou pas parfait :
 
-- **Pas encore porté** depuis la version Rust : la liste de suggestions de la barre d'adresse, la règle « tab-under » (redirection d'onglet par une pub) et le filtrage cosmétique. Le blocage est réseau seulement.
+- **Pas encore porté** depuis l'ancienne version Rust : la liste de suggestions de la barre d'adresse, la règle « tab-under » (redirection d'onglet par une pub) et le filtrage cosmétique. Le blocage est réseau seulement.
 - **Agent** : testé avec un modèle scripté et des pages locales, pas encore avec un vrai fournisseur.
 - **Téléchargements refusés** en bloc : il n'y a pas encore de confirmation.
 - **Lecteurs vidéo** : Vidzy, Uqload, Filmoon et Dood sont testés et lisent ; **Voe ne démarre pas** (cause pas encore trouvée) et Dood peut demander une vérification Cloudflare.

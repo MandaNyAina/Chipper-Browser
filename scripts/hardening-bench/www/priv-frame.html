@@ -1,4 +1,0 @@
-<!DOCTYPE html><html><body><script>
-navigator.mediaDevices.enumerateDevices().then(d => parent.postMessage(
-  { frameDevices: d.map(x => ({ kind: x.kind, label: x.label, id: x.deviceId, group: x.groupId })) }, '*'));
-</script></body></html>
