@@ -37,11 +37,13 @@ export interface RequestFacts {
   readonly unseen: readonly { readonly at: string; readonly value: RequestRef }[];
   /** SHA-256 of the values it takes from earlier answers, `""` when it takes none: the model chose what their names stand for. */
   readonly answers: string;
+  /** SHA-256 of the values of the page that go in its body, but for those `isToken` lets change. `""`: none does. */
+  readonly pageValues: string;
 }
 
 /**
  * What tells an element from its lookalikes, those of a later visit included. `"alone"`: its role, its
- * name and its page do. `"unknown"`: nothing does. Else `key` does, and `text` says it to the user.
+ * name and its page do, as it is under no heading and in no zone, dialog or row. `"unknown"`: nothing does. Else `key` does, and `text` says it to the user.
  */
 export type ElementPlace = "alone" | "unknown" | { readonly key: string; readonly text: string };
 
@@ -100,6 +102,8 @@ export interface RequestRule {
   /** The places of the values that may change, as JSON Pointers, and what the user calls them. */
   readonly variable: readonly string[];
   readonly labels: readonly string[];
+  /** SHA-256 of each place that took a secret the page was not seen sending there. Another one asks again. */
+  readonly unseen: readonly string[];
   /** SHA-256 of all that may not change. */
   readonly fingerprint: string;
 }
@@ -122,7 +126,7 @@ export interface ApprovalRule {
   readonly pin: string | null;
   /** What it covers, for the user. Nothing is decided on it. */
   readonly covers: string;
-  /** `null` but for a `request`. Its page is `origin`. */
+  /** `null` but for a `request`. Its page is `origin`, and `path` when it takes a value of that page. */
   readonly request: RequestRule | null;
   readonly createdAt: string;
 }

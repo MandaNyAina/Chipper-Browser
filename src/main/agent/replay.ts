@@ -217,7 +217,7 @@ class Replay {
 
   private async open(url: string, template: string): Promise<void> {
     const call: Action = { name: "open_url", url };
-    await this.gate.pass(call, unseen, () => {
+    const passed = await this.gate.pass(call, unseen, () => {
       const look = this.gate.lookAtAddress(url);
       const { origin } = new URL(url);
       const isNew = !look.facts.visitedOrigins.includes(origin);
@@ -231,7 +231,7 @@ class Replay {
     const { length: takeovers } = this.run.takeovers;
     const { driver } = this.deps.tab() ?? this.deps.openTab();
     try {
-      await this.move(() => driver.open(url));
+      await this.gate.opening(passed, () => this.move(() => driver.open(url)));
     } catch (error) {
       throw loadFailure(error);
     }

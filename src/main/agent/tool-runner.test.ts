@@ -29,6 +29,8 @@ let wasSeen: boolean;
 let prepared: { spec: RequestSpec; answers: Answers }[];
 let sent: { token: string; options: SendOptions }[];
 let failure: Error | null;
+let pageUrl: string;
+let opened: string[];
 let isSecret: () => Promise<boolean>;
 let written: string[];
 let cut: { text?: boolean; value?: boolean };
@@ -53,6 +55,7 @@ beforeEach(() => {
   answer = { status: 200, url: `${ACCOUNT}/api/list`, contentType: "application/json", text: '{"list":[{"id":7,"name":"One"}],"next":null}', end: "closed", isCut: false };
   [wasSeen, isAgreed, failure, prepared, sent, approvals] = [true, true, null, [], [], []];
   rules = [];
+  [pageUrl, opened] = [`${SHOP}/?t=in-the-address`, []];
   [doubts, duringCard, documentUrl, isTabClosed] = [[], () => undefined, `${ACCOUNT}/`, false];
   [isSecret, written, cut] = [() => Promise.resolve(false), [], {}];
   run = new Run(null, () => true, () => undefined);
@@ -64,7 +67,7 @@ beforeEach(() => {
     prepare: (spec, answers) => {
       prepared.push({ spec, answers: new Map(answers) });
       const unseen = spec.holes.flatMap((hole) => ("value" in hole && !wasSeen ? [{ at: hole.at, value: hole.value }] : []));
-      return Promise.resolve({ token: `t${String(prepared.length)}`, documentUrl, pageText: "", facts: { spec, fingerprint: fingerprint(spec), wasSeen, unseen, answers: "" } });
+      return Promise.resolve({ token: `t${String(prepared.length)}`, documentUrl, pageText: "", facts: { spec, fingerprint: fingerprint(spec), wasSeen, unseen, answers: "", pageValues: "" } });
     },
     send: (token, options) => {
       sent.push({ token, options });
@@ -79,7 +82,12 @@ beforeEach(() => {
   };
   const driver = {
     network,
-    currentUrl: () => `${SHOP}/?t=in-the-address`,
+    currentUrl: () => pageUrl,
+    title: () => "",
+    open: (url: string) => {
+      opened.push(url);
+      return failure === null ? Promise.resolve() : Promise.reject(failure);
+    },
     sources: () => [],
     snapshot: () => Promise.resolve("e1 log"),
     targetFor: () => Promise.resolve(null),
@@ -493,6 +501,53 @@ describe("a write", () => {
       await tools.execute("request", withNote("a"));
       expect(approvals).toHaveLength(3);
       expect(sent).toHaveLength(4);
+    });
+  });
+
+  describe("an address that is opened", () => {
+    const LOGOUT = `${SHOP}/logout`;
+    beforeEach(() => {
+      vi.spyOn(run, "approve").mockImplementation((call, look, reason, mayBeDone) => {
+        approvals.push(requestFor("a", call, look, reason, { rulesWork: true, mayBeDone, within: null }));
+        const rule = ruleFor(look.facts, reason, null);
+        rules = rule === null ? [] : [rule];
+        return Promise.resolve(true);
+      });
+    });
+
+    it.each([new Error("ERR_CONNECTION_RESET"), new UncertainError("still loading")])("and fails is not opened again unasked, from another page either: %s", async (error) => {
+      failure = error;
+      expect((await tools.execute("open_url", { url: LOGOUT })).ok).toBe(false);
+      pageUrl = `${ACCOUNT}/moved`;
+      await tools.execute("open_url", { url: LOGOUT });
+      expect(approvals.map(({ action }) => action.includes("may already have been done"))).toEqual([false, true]);
+      // The next run follows the rule, and a failure there counts too.
+      run.doubted.length = 0;
+      await tools.execute("open_url", { url: LOGOUT });
+      expect(approvals).toHaveLength(2);
+      await tools.execute("open_url", { url: `${LOGOUT}#again` });
+      await tools.execute("open_url", { url: LOGOUT });
+      expect(approvals).toHaveLength(4);
+      expect(opened).toHaveLength(5);
+    });
+
+    it("and is refused, or opens, is no doubt", async () => {
+      failure = new Refusal("not allowed");
+      await tools.execute("open_url", { url: LOGOUT });
+      failure = null;
+      await tools.execute("open_url", { url: LOGOUT });
+      await tools.execute("open_url", { url: LOGOUT });
+      expect(approvals).toHaveLength(1);
+      expect(run.doubted).toEqual([]);
+    });
+
+    it("another address is another action, and one that needs no approval is never a doubt", async () => {
+      failure = new Error("ERR_FAILED");
+      await tools.execute("open_url", { url: `${SHOP}/` });
+      expect(run.doubted).toEqual([]);
+      await tools.execute("open_url", { url: LOGOUT });
+      await tools.execute("open_url", { url: `${SHOP}/account/delete` });
+      expect(approvals.map(({ action }) => action.includes("may already have been done"))).toEqual([false, false]);
     });
   });
 

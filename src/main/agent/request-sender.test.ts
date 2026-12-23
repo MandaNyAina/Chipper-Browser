@@ -93,7 +93,7 @@ class FakeBrowser implements SenderDeps {
   readonly page: SenderDeps["page"] = {
     current: () => Promise.resolve({ document: FRAME, url: this.url, pageText: "" }),
     isCurrent: () => Promise.resolve(this.isCurrentDocument),
-    reference: (_document, kind, name) => Promise.resolve(kind === "meta" && name === "csrf-token" ? this.meta : null),
+    reference: (_document, kind, name) => Promise.resolve(kind === "meta" && (name === "csrf-token" || name === "cart") ? this.meta : null),
     begin: (_document, _id, json) => {
       this.log.push("begin");
       const { url, ...request } = JSON.parse(json) as ResolvedRequest & { credentials: string };
@@ -1088,6 +1088,20 @@ describe("references", () => {
     expect(await answersOf("order-12345")).toBe(first);
     expect(await answersOf("order-12346")).not.toBe(first);
     expect((await prepare({})).facts.answers).toBe("");
+  });
+
+  it("so does it of a value of the page in the body, but for a token", async () => {
+    const body = (name: string): object => ({ method: "POST", body: { type: "json", value: { a: "" } }, holes: [at("/body/a", { ref: "meta", name })] });
+    const valuesOf = async (request: object): Promise<string> => (await prepare(request)).facts.pageValues;
+    const first = await valuesOf(body("cart"));
+    expect(first).toMatch(/^[0-9a-f]{64}$/u);
+    expect(await valuesOf(body("cart"))).toBe(first);
+    const { token } = await prepare(body("cart"));
+    browser.meta = "another-value-1";
+    expect(await valuesOf(body("cart"))).not.toBe(first);
+    expect((await failureOf(sender.send(token, options(), learn))).message).toContain("changed since the request was checked");
+    expect(browser.left).toEqual([]);
+    expect([await valuesOf(body("csrf-token")), await valuesOf(WITH_TOKEN), await valuesOf({})]).toEqual(["", "", ""]);
   });
 
   it("an error never holds a resolved value", async () => {

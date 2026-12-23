@@ -11,7 +11,7 @@
 import { randomUUID } from "node:crypto";
 import type { RequestFacts } from "../../shared/agent-types";
 import { digest, fingerprint, isSignInAddress, RequestError, type RequestRef, type RequestSpec, type ResolvedRequest, resolveRequest, sentPlace } from "../../shared/request";
-import { endOfChange, hopRefusal, mayChange, referenceUse } from "../../shared/request-policy";
+import { endOfChange, hopRefusal, isToken, mayChange, referenceUse } from "../../shared/request-policy";
 import { BUSY_MS, endOf, type StreamEnd } from "../../shared/stream";
 import { Connecting } from "./connecting";
 import { NetworkError, Refusal, SignInRedirect, UncertainError } from "./errors";
@@ -19,11 +19,15 @@ import type { Frame } from "./frames";
 import type { RequestState } from "./page-library";
 import { OWN_FRAGMENT, type RequestRecorder } from "./request-recorder";
 
-/** What a request takes from earlier answers, as the policy knows it: not the values. */
-function answersIn(spec: RequestSpec, values: ReadonlyMap<string, string> | null): string {
-  const taken = spec.holes.flatMap((hole) => ("value" in hole && hole.value.ref === "answer" ? [[hole.at, values?.get(hole.at) ?? null]] : []));
+/** The values that some places of a request take, as the policy knows them: only their hash. */
+function hashOf(spec: RequestSpec, values: ReadonlyMap<string, string> | null, isTaken: (at: string, ref: RequestRef) => boolean): string {
+  const taken = spec.holes.flatMap((hole) => ("value" in hole && isTaken(hole.at, hole.value) ? [[hole.at, values?.get(hole.at) ?? null]] : []));
   return taken.length === 0 ? "" : digest(taken);
 }
+
+const answersIn = (spec: RequestSpec, values: ReadonlyMap<string, string> | null): string => hashOf(spec, values, (_at, { ref }) => ref === "answer");
+const pageValuesIn = (spec: RequestSpec, values: ReadonlyMap<string, string> | null): string =>
+  hashOf(spec, values, (at, ref) => ref.ref !== "answer" && !isToken(at, ref));
 
 /** A request that was looked at, and may be sent once with its token from that very document. */
 export interface Prepared {
@@ -102,7 +106,12 @@ interface Ready {
   readonly secretAnswers: ReadonlySet<string>;
   /** The places of the references the user is asked about. */
   readonly unseen: ReadonlySet<string>;
+  /** As in `RequestFacts`. */
+  readonly pageValues: string;
 }
+
+/** A request whose values were not looked at yet. */
+type Draft = Omit<Ready, "unseen" | "pageValues">;
 
 interface Pause {
   readonly requestId: string;
@@ -195,12 +204,13 @@ export class RequestSender {
       resolveRequest(spec, values); // Fails now rather than after the user agreed.
     }
     const token = randomUUID();
-    this.prepared.set(token, { ...draft, unseen: new Set(unseen.map(({ at }) => at)) });
+    const pageValues = pageValuesIn(spec, values);
+    this.prepared.set(token, { ...draft, pageValues, unseen: new Set(unseen.map(({ at }) => at)) });
     const [oldest] = this.prepared.keys();
     if (this.prepared.size > MAX_PREPARED && oldest !== undefined) {
       this.prepared.delete(oldest);
     }
-    return { token, documentUrl, pageText, facts: { spec, fingerprint: fingerprint(spec), wasSeen: this.deps.recorder.hasSent(spec), unseen, answers: answersIn(spec, values) } };
+    return { token, documentUrl, pageText, facts: { spec, fingerprint: fingerprint(spec), wasSeen: this.deps.recorder.hasSent(spec), unseen, answers: answersIn(spec, values), pageValues } };
   }
 
   /**
@@ -300,7 +310,7 @@ export class RequestSender {
       throw new Refusal(PAGE_CHANGED);
     }
     const { values, unseen } = await this.valuesOf(ready);
-    if (unseen.some(({ at }) => !ready.unseen.has(at))) {
+    if (unseen.some(({ at }) => !ready.unseen.has(at)) || pageValuesIn(spec, values) !== ready.pageValues) {
       throw new Refusal(`a value of the page changed since the request was checked: ${NOTHING_SENT}`);
     }
     for (const hole of spec.holes) {
@@ -316,7 +326,7 @@ export class RequestSender {
   }
 
   /** The value of each reference, and those the page was not seen sending there. Fails when one is missing, or may not go there. */
-  private async valuesOf(ready: Omit<Ready, "unseen">): Promise<{ readonly values: ReadonlyMap<string, string>; readonly unseen: RequestFacts["unseen"] }> {
+  private async valuesOf(ready: Draft): Promise<{ readonly values: ReadonlyMap<string, string>; readonly unseen: RequestFacts["unseen"] }> {
     const { spec, secretAnswers } = ready;
     const destination = new URL(spec.url).origin;
     const values = new Map<string, string>();
@@ -347,7 +357,7 @@ export class RequestSender {
     return { values, unseen };
   }
 
-  private async lookUp({ ref, name }: RequestRef, { document, documentUrl, answers }: Omit<Ready, "unseen">, destination: string): Promise<{ readonly value: string; readonly source: string }> {
+  private async lookUp({ ref, name }: RequestRef, { document, documentUrl, answers }: Draft, destination: string): Promise<{ readonly value: string; readonly source: string }> {
     const page = new URL(documentUrl).origin;
     if (ref === "answer") {
       const kept = answers.get(name);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { decide } from "./agent-policy";
 import type { ActionFacts, Amount, ApprovalRule, AskReason, ElementFacts, RequestFacts } from "./agent-types";
-import { coverLines, coversRequest, isSameAction, MAX_RULE_CHARS, needsMaximum, ruleAllows, ruleFor } from "./approval-rule";
+import { coverLines, coversRequest, isOverMaximum, isSameAction, MAX_RULE_CHARS, needsMaximum, ruleAllows, ruleFor } from "./approval-rule";
 import { fingerprint, type Json, parseRequest } from "./request";
 
 const SHOP = "https://admin.shopify.com";
@@ -211,7 +211,7 @@ describe("a rule for a request", () => {
     const spec = parseRequest({ method: "POST", url: `${API}/notes`, ...raw });
     return facts({
       kind: "request", pageUrl: PAGE, targetUrl: spec.url, accounts: [],
-      request: { spec, fingerprint: fingerprint(spec), wasSeen: true, unseen: [], answers: "", ...more }, ...rest,
+      request: { spec, fingerprint: fingerprint(spec), wasSeen: true, unseen: [], answers: "", pageValues: "", ...more }, ...rest,
     });
   };
   const json = (value: Json): object => ({ body: { type: "json", value } });
@@ -323,8 +323,88 @@ describe("a rule for a request", () => {
   });
 
   it("the same request from the page of another site asks", () => {
-    expect(allows(given, { ...given, pageUrl: "https://shop.example.com/other" })).toBe(true);
-    expect(allows(given, { ...given, pageUrl: "https://evil.example.com/app" })).toBe(false);
+    const plain = request(json({ a: 1 }));
+    expect(allows(plain, { ...plain, pageUrl: "https://shop.example.com/other" })).toBe(true);
+    expect(allows(plain, { ...plain, pageUrl: "https://evil.example.com/app" })).toBe(false);
+  });
+
+  it("one that takes a value of the page is only covered from that very page, its query included", () => {
+    for (const pageUrl of ["https://shop.example.com/other", `${PAGE}?id=2`, "https://evil.example.com/app"]) {
+      expect(allows(given, { ...given, pageUrl })).toBe(false);
+    }
+    expect(allows(given, { ...given, pageUrl: `${PAGE}#menu` })).toBe(true);
+    expect(granted({ ...given, pageUrl: `${PAGE}?id=2` }).path).toBe("/app?id=2");
+    const long = (end: string): ActionFacts => ({ ...given, pageUrl: `${PAGE}?a=${"x".repeat(5000)}${end}` });
+    expect(allows(long("1"), long("1"))).toBe(true);
+    expect(allows(long("1"), long("2"))).toBe(false);
+    expect(coverLines(given, "write").join(" ")).toContain(`Only from the page ${PAGE}.`);
+    // An answer is no value of the page.
+    const answered = request({ ...json({ id: "" }), holes: [{ at: "/body/id", value: { ref: "answer", name: "id" } }] }, { answers: "7" });
+    expect(granted(answered).path).toBe("");
+  });
+
+  it("a value of the page in the body must stay the same, unless its name is that of a token", () => {
+    const taking = (name: string, pageValues: string, more: Partial<RequestFacts> = {}): ActionFacts =>
+      request({ ...json({ t: "" }), holes: [{ at: "/body/t", value: { ref: "local", name } }] }, { pageValues, ...more });
+    for (const name of ["cart_id", "author", "recipient", "session_key"]) {
+      expect(allows(taking(name, "1"), taking(name, "1"))).toBe(true);
+      expect(allows(taking(name, "1"), taking(name, "2"))).toBe(false);
+      expect(coverLines(taking(name, "1"), "write").join(" ")).toContain(`The value of local “${name}” must stay the same.`);
+      // Not known: nothing says what would be covered.
+      expect(ruleFor(taking(name, ""), "write", null)).toBeNull();
+    }
+    for (const name of ["csrf-token", "XSRF", "authenticity_token", "auth", "accessToken"]) {
+      expect(allows(taking(name, ""), taking(name, ""))).toBe(true);
+      expect(coverLines(taking(name, ""), "write").join(" ")).toContain(`Uses whatever value the page then holds for local “${name}”.`);
+    }
+    expect(granted(given).covers).toContain("Uses whatever value the page then holds for meta “csrf-token”.");
+    // In doubt whatever the value was.
+    expect(coversRequest(granted(taking("cart_id", "1")), taking("cart_id", "2"))).toBe(true);
+  });
+
+  it("a secret that the page was not seen sending there asks again, unless that was approved", () => {
+    const [at, other] = ["/headers/x-csrf-token", "/headers/x-b"];
+    const both = { ...base, headers: { ...base.headers, "x-b": "" }, holes: [...base.holes, { at: other, value: TOKEN }] };
+    // What leaves an account is asked about first: its reason hides that of the reference.
+    const now = (...unseen: string[]): ActionFacts => request(both, { unseen: unseen.map((one) => ({ at: one, value: TOKEN })) }, { taintedOrigins: [SHOP] });
+    expect(ask(now(at))).toBe("leaves-account");
+    expect(allows(now(), now(at))).toBe(false);
+    expect(allows(now(at), now(at, other))).toBe(false);
+    expect(allows(now(at, other), now(at))).toBe(true);
+    expect(allows(now(at), now())).toBe(true);
+  });
+
+  it("a field that may change stays under the maximum", () => {
+    const pay = (amount: Json): ActionFacts => request({ url: `${API}/checkout`, ...json({ amount, id: 1 }) }, {}, { total: EUR(20) });
+    const at = ["/body/amount"];
+    for (const over of [20.01, -21, "21", "20,01", "€1,000", "1 000,00 EUR", "EUR 25", "US$25", "3e1", "\uff12\uff15"]) {
+      expect([over, isOverMaximum(pay(over), at, EUR(20))]).toEqual([over, true]);
+      expect(ruleFor(pay(over), "purchase", EUR(20), at)).toBeNull();
+      expect(ruleFor(pay(over), "purchase", EUR(20), [])).not.toBeNull();
+    }
+    for (const under of [20, "20.00", "19,99 €", "blue", "", true]) {
+      expect([under, isOverMaximum(pay(under), at, EUR(20))]).toEqual([under, false]);
+    }
+    expect(allows(pay(10), pay(20), at)).toBe(true);
+    expect(allows(pay(10), pay(21), at)).toBe(false);
+    expect(coverLines(pay(10), "purchase").join(" ")).toContain("The maximum is compared with the total shown on the page, not with what the request holds.");
+    expect(coverLines(buy, "purchase").join(" ")).not.toContain("what the request holds");
+  });
+
+  it("says that a field left free may carry data of the account", () => {
+    const f = request(json({ a: 1 }), {}, { taintedOrigins: [SHOP] });
+    expect(coverLines(f, "leaves-account").join(" ")).toContain(`A field you tick may carry any data of ${SHOP}.`);
+    expect(granted(f, ["/body/a"]).covers).toContain(`A field that may change may carry any data of ${SHOP}.`);
+    expect(granted(f).covers).not.toContain("may carry");
+    expect(granted(f).covers).toContain(`Only for data of ${SHOP}.`);
+  });
+
+  it("names a field as the card does, and marks what is cut", () => {
+    expect(granted(request(json({ "a.b": 1, a: { b: 2 } })), ["/body/a.b", "/body/a/b"]).request?.labels).toEqual(["/a.b", "a.b"]);
+    const long = granted(request({ url: `${API}?a=${"x".repeat(5000)}`, ...json({}) }));
+    expect(long.request?.address).toHaveLength(MAX_RULE_CHARS);
+    expect(long.request?.address.endsWith("\u2026")).toBe(true);
+    expect(granted(open(`${BLOG}/logout?a=${"x".repeat(5000)}`)).path.endsWith("\u2026")).toBe(true);
   });
 
   it("a purchase has a maximum when the page shows a total, for whatever reason it is asked", () => {

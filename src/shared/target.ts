@@ -18,7 +18,8 @@ const MAX_ROW_NODES = 1000;
 /** How many rows around an element are looked at. */
 const MAX_ROW_LEVELS = 5;
 
-const ZONES: ReadonlySet<string> = new Set(["dialog", "alertdialog", "form", "region"]);
+const DIALOGS: ReadonlySet<string> = new Set(["dialog", "alertdialog"]);
+const ZONES: ReadonlySet<string> = new Set([...DIALOGS, "form", "region"]);
 /** Chromium takes a table without headers for layout: its rows are rows all the same. */
 const ROWS: ReadonlySet<string> = new Set(["row", "listitem", "article", "LayoutTableRow"]);
 const TABLES: ReadonlySet<string> = new Set(["table", "grid", "treegrid", "LayoutTable"]);
@@ -433,19 +434,66 @@ function quoted(text: string): string {
 }
 
 /**
- * What an approval that lasts must know of an element besides its name. `target`: its description, when it fits it
- * alone. A row counts even when the element is alone in its list: tomorrow another one may be. Without a
- * description, all that is left is its rank (`among`: which one of how many) in a page that shows the same text.
+ * The text of the outermost dialog around `node`, whether it has a name or not: "Delete" in one that asks about a
+ * draft is not "Delete" in one that asks about the account. `undefined`: it is in none. `null`: it hides a secret.
+ * What its fields hold is left out.
  */
-export function placeFor(target: Target | null, isUnique: boolean, pageText: string | null, among: readonly [index: number, count: number]): ElementPlace {
-  if (target !== null) {
+export function dialogText(nodes: readonly AxNode[], node: AxNode): string | null | undefined {
+  const byId = new Map(nodes.map((one) => [one.nodeId, one]));
+  let dialog: AxNode | undefined;
+  const above = new Set<AxNode>(); // The page may give a cycle.
+  for (let one: AxNode | undefined = node; one !== undefined && !above.has(one); one = one.parentId === undefined ? undefined : byId.get(one.parentId)) {
+    above.add(one);
+    if (one.ignored !== true && DIALOGS.has(roleOf(one))) {
+      dialog = one;
+    }
+  }
+  if (dialog === undefined) {
+    return undefined;
+  }
+  const texts: string[] = [];
+  const seen = new Set<AxNode>();
+  const stack = [dialog];
+  for (let one = stack.pop(); one !== undefined; one = stack.pop()) {
+    if (seen.has(one) || one.secret === true || FIELDS.has(roleOf(one))) {
+      continue;
+    }
+    seen.add(one);
+    if (TEXTS.has(roleOf(one)) && one.ignored !== true) {
+      if (one.redacted === true) {
+        return null;
+      }
+      texts.push(labelOf(one));
+    }
+    // One by one: a node may have more children than a call can have arguments.
+    for (const child of childrenOf(byId, one).reverse()) {
+      stack.push(child);
+    }
+  }
+  return texts.join("\n");
+}
+
+/**
+ * What an approval that lasts must know of an element besides its name. `target`: its description, when it fits it
+ * alone; `dialog`: see {@link dialogText}. Its row, its headings and its zones count even when nothing else has its
+ * name: tomorrow the same address may show another one there. Without a description, all that is left is its
+ * rank (`among`: which one of how many) in a page that shows the same text.
+ */
+export function placeFor(
+  target: Target | null,
+  isUnique: boolean,
+  pageText: string | null,
+  among: readonly [index: number, count: number],
+  dialog?: string | null,
+): ElementPlace {
+  if (target !== null && dialog !== null) {
     const { within, frame, row, column } = target;
-    if (isUnique && row === undefined) {
+    if (isUnique && row === undefined && within.length === 0 && dialog === undefined) {
       return "alone";
     }
     const zone = within.length === 0 ? "with this exact name" : `within ${within.map(quoted).join(", ")}`;
-    const text = row === undefined ? zone : `in the row ${quoted(row)}`;
-    return { key: digest({ within, frame, row: row ?? null, column: column ?? null }), text };
+    const text = `${row === undefined ? zone : `in the row ${quoted(row)}`}${dialog === undefined ? "" : ", while its dialog shows this same text"}`;
+    return { key: digest({ within, frame, row: row ?? null, column: column ?? null, dialog: dialog ?? null }), text };
   }
   return pageText === null
     ? "unknown"

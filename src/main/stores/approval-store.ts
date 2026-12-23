@@ -9,7 +9,7 @@
 import { join } from "node:path";
 import type { ActionKind, Amount, ApprovalRule, AskReason, RequestRule } from "../../shared/agent-types";
 import { isMaxAmount, isSameAction, MAX_RULE_CHARS, MAX_VARIABLE } from "../../shared/approval-rule";
-import { isMethod } from "../../shared/request";
+import { isMethod, MAX_HOLES } from "../../shared/request";
 import { readCapped, writeAtomic } from "../fs-util";
 
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -71,14 +71,15 @@ function isTexts(value: unknown, max: number): value is readonly string[] {
 
 /** `null`: it is not understood. */
 function parseRequestRule(raw: unknown): RequestRule | null {
-  const { method, address, operation, variable, labels, fingerprint } = (raw ?? {}) as Record<string, unknown>;
+  const { method, address, operation, variable, labels, unseen = [], fingerprint } = (raw ?? {}) as Record<string, unknown>;
   if (
     !isMethod(method) || !isText(address) || !(operation === null || isText(operation)) || !isTexts(variable, MAX_VARIABLE) ||
-    !variable.every((at) => /^\/(?:query\/|body(?:\/|$))/u.test(at)) || !isTexts(labels, MAX_VARIABLE) || labels.length !== variable.length || !isHash(fingerprint)
+    !variable.every((at) => /^\/(?:query\/|body(?:\/|$))/u.test(at)) || !isTexts(labels, MAX_VARIABLE) || labels.length !== variable.length ||
+    !isTexts(unseen, MAX_HOLES) || !unseen.every(isHash) || !isHash(fingerprint)
   ) {
     return null;
   }
-  return { method, address, operation, variable: [...variable], labels: [...labels], fingerprint };
+  return { method, address, operation, variable: [...variable], labels: [...labels], unseen: [...unseen], fingerprint };
 }
 
 /** A checked copy of one stored rule. Throws on any doubt. What older files do not have is read as nothing. */
@@ -88,7 +89,7 @@ function parseRule(raw: unknown): ApprovalRule {
   const max = parseMaxAmount(maxAmount);
   const request = parseRequestRule(fields.request);
   const isRequest = kind === "request";
-  const placeFits = kind === "remember" ? origin === "" && path === "" : isText(origin) && isWebOrigin(origin) && isText(path) && (isRequest ? path === "" : path.startsWith("/"));
+  const placeFits = kind === "remember" ? origin === "" && path === "" : isText(origin) && isWebOrigin(origin) && isText(path) && ((isRequest && path === "") || path.startsWith("/"));
   const partFits = isRequest ? request !== null : (fields.request ?? null) === null;
   if (
     !isText(id) || id === "" || REASONS.get(kind)?.includes(reason) !== true || !placeFits || !isText(role) || !isText(name) || !isText(createdAt) ||

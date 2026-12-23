@@ -780,6 +780,13 @@ export function fieldsOf(spec: RequestSpec): readonly RequestField[] {
   return [...path, ...query, ...headers, ...bodyFields(spec.body)].map((field) => ({ ...field, value: refs.get(field.at) ?? field.value }));
 }
 
+/** What the user calls a field. A JSON key with a dot is told by its place, as `a.b` is also `b` in `a`. */
+export function labelOf({ at, label }: RequestField, { body }: RequestSpec): string {
+  const place = at.replace(/^\/body/u, "");
+  const isPlace = body?.type === "json" && at.startsWith("/body/") && label.split(".").length !== place.split("/").length - 1;
+  return isPlace ? place : label;
+}
+
 // --- Fingerprint ---
 
 function compare(a: string, b: string): number {

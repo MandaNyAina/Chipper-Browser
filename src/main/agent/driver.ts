@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import type { ElementFacts, ElementPlace } from "../../shared/agent-types";
 import { type AxNode, type AxRef, buildSnapshot, isInteractive, MAX_PAGE_TEXT_CHARS, nameOf, propertyOf, roleOf } from "../../shared/ax-snapshot";
 import { fill, type Target } from "../../shared/library";
-import { matches, placeFor, type RowCell, rowCells, shownText, targetOf } from "../../shared/target";
+import { dialogText, matches, placeFor, type RowCell, rowCells, shownText, targetOf } from "../../shared/target";
 import { clipText, plainWords } from "../../shared/text";
 import { Refusal, UncertainError } from "./errors";
 import { type DebuggerPort, type Frame, FrameTracker, type Handle, PageTimeoutError } from "./frames";
@@ -720,18 +720,24 @@ export class CdpDriver implements BrowserDriver {
   }
 
   private async targetAt(at: Located): Promise<Target | null> {
+    return (await this.placedAt(at)).target;
+  }
+
+  /** The description of an element, when it fits it alone, and the text of the dialog it is in. */
+  private async placedAt(at: Located): Promise<{ readonly target: Target | null; readonly dialog?: string | null }> {
     const { nodes, complete } = await this.describable();
     // After the tree: this also tells that the element is still in the same document.
     const dom = await this.domFacts(at);
     const node = nodeOf(nodes, at);
     const target = !complete || dom === null || dom.secret || node === undefined ? null : targetOf(nodes, node);
-    if (target === null) {
-      return null;
+    if (target === null || node === undefined) {
+      return { target: null };
     }
     // Checked as a replay will read it from the file.
     const step = fill({ do: "read", target, as: "check" }, {});
     const found = step.do === "read" && step.target !== null ? matches(nodes, step.target) : [];
-    return found.length === 1 && found[0] === node ? target : null;
+    const dialog = dialogText(nodes, node);
+    return { target: found.length === 1 && found[0] === node ? target : null, ...(dialog === undefined ? {} : { dialog }) };
   }
 
   /** An operation that only looks at the page: when it does not answer, nothing was done to it. */
@@ -1097,7 +1103,7 @@ export class CdpDriver implements BrowserDriver {
     if (dom === null) {
       return null;
     }
-    const target = await this.targetAt(at);
+    const { target, dialog } = await this.placedAt(at);
     const node = trees.nodes.find((one) => one.sessionId === at.frame.sessionId && one.backendDOMNodeId === at.backendNodeId && one.ignored !== true);
     const role = node === undefined ? "" : roleOf(node);
     const name = node === undefined ? "" : nameOf(node);
@@ -1116,7 +1122,7 @@ export class CdpDriver implements BrowserDriver {
     const unique = complete && trees.complete && node !== undefined && twins.length === 1;
     return {
       element: { role, name: redactor(scan.fields.values(), HIDDEN_NAME)(name), ...dom, unique },
-      place: placeFor(target, unique, node === undefined ? null : pageText, [index, twins.length]),
+      place: placeFor(target, unique, node === undefined ? null : pageText, [index, twins.length], dialog),
       position: `${place} (${String(index)} of ${String(twins.length)})`,
       pageText,
       frameUrl,

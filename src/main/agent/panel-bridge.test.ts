@@ -133,10 +133,10 @@ describe("settings", () => {
 it("a rule for a request is listed with its method, address, operation and the fields that may change", async () => {
   await deps.approvals.add({
     id: "r2", kind: "request", reason: "write", origin: "https://a.example", path: "", role: "", name: "", maxAmount: null, createdAt: "2026-01-01", accounts: [], pin: null,
-    covers: "", request: { method: "POST", address: "https://a.example/api", operation: "mutation A", variable: ["/body/n\u202e"], labels: ["n\u202e"], fingerprint: "a".repeat(64) },
+    covers: "", request: { method: "POST", address: "https://a.example/api", operation: "mutation A", variable: ["/body/n\u202e", "/body/"], labels: ["n\u202e\n", " "], unseen: [], fingerprint: "a".repeat(64) },
   });
   const listed = JSON.parse(await run({ op: "settings.get" })) as { rules: unknown[] };
-  expect(listed.rules).toEqual([expect.objectContaining({ request: { method: "POST", address: "https://a.example/api", operation: "mutation A", labels: ["n\ufffd"] } })]);
+  expect(listed.rules).toEqual([expect.objectContaining({ request: { method: "POST", address: "https://a.example/api", operation: "mutation A", labels: ["n\ufffd\ufffd", "(no name)"] } })]);
 });
 
 describe("the panel", () => {

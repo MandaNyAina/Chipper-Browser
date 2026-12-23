@@ -601,6 +601,19 @@ describe("the approval gate", () => {
     expect(agent.state().approval?.id).toBe(asked.id);
   });
 
+  it("a list row that changed under the card is asked about again", async () => {
+    driver.elements.set("e1", { ...BUTTON, name: "Delete", unique: false });
+    driver.row = "Alice";
+    await start();
+    send("click", { ref: "e1" });
+    const asked = await request();
+    driver.row = "Bob";
+    await agent.answer(asked.id, "once", null);
+    await vi.waitFor(() => { expect(agent.state().approval?.id).not.toBe(asked.id); });
+    await request();
+    expect(driver.done).toEqual([]);
+  });
+
   it("a rule that cannot be saved leaves the request waiting", async () => {
     await start();
     send("click", { ref: "e1" });

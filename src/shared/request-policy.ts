@@ -12,6 +12,17 @@ import { bodyNames, type Method, operationOf, type RequestRef, type RequestSpec 
 import { isOwnSite } from "./site";
 import type { StreamEnd } from "./stream";
 
+/** Names of tokens, which change by themselves and choose nothing. Narrower than those of secrets: a "key" may. */
+const TOKEN_NAME = /csrf|xsrf|token|authorization|authenticity|(?:^|[^a-z])(?:auth|jwt|bearer)(?:$|[^a-z])/iu;
+
+/**
+ * Whether a request that is sent again may take the value the page then holds. In the body, only for a token: any
+ * other value may be what is bought, or whom it is sent to.
+ */
+export function isToken(at: string, { name }: RequestRef): boolean {
+  return at.startsWith("/headers/") || TOKEN_NAME.test(name);
+}
+
 export function isWrite(method: Method): boolean {
   return method !== "GET" && method !== "HEAD";
 }

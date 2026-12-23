@@ -10,7 +10,7 @@ import type { ToolCall } from "../../shared/agent-protocol";
 import type { ActionFacts, ActionKind, Amount, AskReason, Step } from "../../shared/agent-types";
 import { coverLines, needsMaximum, ruleFor } from "../../shared/approval-rule";
 import type { Entry } from "../../shared/library";
-import { bodyType, fieldsOf, type RequestField, type RequestRef, variableFields } from "../../shared/request";
+import { bodyType, fieldsOf, labelOf as fieldName, type RequestField, type RequestRef, variableFields } from "../../shared/request";
 import { operationText } from "../../shared/request-policy";
 import { clipText } from "../../shared/text";
 import { holdsSecret } from "../../shared/trace";
@@ -95,11 +95,11 @@ export function originOf(url: string | null): string | null {
   }
 }
 
-/** Whether two looks saw the same thing. The place on the page may differ, and the token does. */
+/** Whether two looks saw the same thing. The position on the page may differ, and the token does. */
 export function isSameLook(a: Look, b: Look): boolean {
   const seen = ({ facts }: Look): string => {
-    const { kind, pageUrl, targetUrl, element, key, total, totalUnknown, request } = facts;
-    return JSON.stringify([kind, pageUrl, targetUrl, element, key, total, totalUnknown, request?.fingerprint, request?.unseen]);
+    const { kind, pageUrl, targetUrl, element, place, key, total, totalUnknown, request } = facts;
+    return JSON.stringify([kind, pageUrl, targetUrl, element, place, key, total, totalUnknown, request?.fingerprint, request?.unseen, request?.pageValues]);
   };
   return a.driver === b.driver && seen(a) === seen(b);
 }
@@ -207,11 +207,9 @@ function isRef(value: unknown): value is RequestRef {
   return typeof value === "object" && value !== null && "ref" in value;
 }
 
-/** On one line: a name must not write others on the card. A JSON key with a dot is told by its place, as `a.b` is also `b` in `a`. */
-function fieldLabel({ at, label }: RequestField, isJson: boolean): string {
-  const place = at.replace(/^\/body/u, "");
-  const isPlace = isJson && at.startsWith("/body/") && label.split(".").length !== place.split("/").length - 1;
-  const name = visible(isPlace ? place : label).replace(/[\n\t]/gu, "\ufffd");
+/** The name of a field on one line: it must not write others on the card, nor in the settings. */
+export function shownName(text: string): string {
+  const name = visible(text).replace(/[\n\t]/gu, "\ufffd");
   return name.trim() === "" ? "(no name)" : name;
 }
 
@@ -239,7 +237,7 @@ function requestCard({ request }: ActionFacts): RequestCard | null {
     method: spec.method,
     address: visible(spec.url),
     operation: operationText(spec),
-    fields: fields.map((field) => ({ at: field.at, label: fieldLabel(field, spec.body?.type === "json"), value: fieldText(field.value), isRef: isRef(field.value), canVary: variable.has(field.at), isInAddress: isInAddress(field) })),
+    fields: fields.map((field) => ({ at: field.at, label: shownName(fieldName(field, spec)), value: fieldText(field.value), isRef: isRef(field.value), canVary: variable.has(field.at), isInAddress: isInAddress(field) })),
   };
 }
 

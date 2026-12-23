@@ -12,7 +12,7 @@ import { ApprovalError, type ApprovalStore } from "../stores/approval-store";
 import type { LibraryStore } from "../stores/library-store";
 import { type AgentCoordinator, CoordinatorError } from "./coordinator";
 import { libraryEntry, libraryList } from "./library-view";
-import { visible } from "./look";
+import { shownName, visible } from "./look";
 
 export type AgentOp = Extract<Op, { op: Exclude<Extract<Op["op"], `agent.${string}` | `library.${string}` | `settings.${string}`>, "agent.toggle"> }>;
 
@@ -81,7 +81,7 @@ function settingsState({ settings, approvals }: PanelDeps): string {
               method: rule.request.method,
               address: visible(rule.request.address),
               operation: rule.request.operation === null ? null : visible(rule.request.operation),
-              labels: rule.request.labels.map(visible),
+              labels: rule.request.labels.map(shownName),
             },
       createdAt: rule.createdAt,
     })),

@@ -13,7 +13,7 @@ function facts(request: object, more: Partial<RequestFacts> = {}, rest: Partial<
   return {
     kind: "request", pageUrl: PAGE, targetUrl: spec.url, element: null, key: null, visitedOrigins: ["https://shop.example.com"], taintedOrigins: [], accounts: [],
     modelFlaggedSensitive: false, total: null, totalUnknown: false, input: null, place: "alone", allowLoopback: false,
-    request: { spec, fingerprint: fingerprint(spec), wasSeen: true, unseen: [], answers: "", ...more },
+    request: { spec, fingerprint: fingerprint(spec), wasSeen: true, unseen: [], answers: "", pageValues: "", ...more },
     ...rest,
   };
 }

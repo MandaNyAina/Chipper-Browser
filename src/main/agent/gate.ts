@@ -166,6 +166,21 @@ export class Gate {
     }
   }
 
+  /**
+   * Opens an address that was let through. One the user was asked about, now or by an "Always", may have reached the
+   * site even though no page came: only a {@link Refusal} says that it did not.
+   */
+  async opening(look: Look, open: () => Promise<void>): Promise<void> {
+    try {
+      await open();
+    } catch (error) {
+      if (!(error instanceof Refusal) && decide(look.facts).verdict === "ask") {
+        this.doubt(look);
+      }
+      throw error;
+    }
+  }
+
   /** What was done may not have ended: in this run, the user is asked before it is done again. */
   doubt(look: Pick<Look, "facts">): void {
     this.run.doubted.push(look.facts);
@@ -350,6 +365,10 @@ function inputOf(call: Action): string | null {
 function identityOf({ facts }: Pick<Look, "facts">): string {
   if (facts.request !== null) {
     return JSON.stringify([facts.kind, facts.request.fingerprint]); // From whatever page it is sent.
+  }
+  if (facts.kind === "open_url") {
+    // Wherever the tab is. The part after `#` is not sent to the site.
+    return JSON.stringify([facts.kind, facts.targetUrl?.replace(/#.*$/su, "") ?? null]);
   }
   return JSON.stringify([facts.kind, facts.key, originOf(facts.pageUrl), facts.element?.role, facts.element?.name]);
 }

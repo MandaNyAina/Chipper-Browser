@@ -123,16 +123,22 @@ What keeps this safe is that a rule (`src/shared/approval-rule.ts`) covers the v
 
 - What its fields do not tell is in a SHA-256 (`pin`): the text typed, the value chosen, the note, the key, a script in an
   href, the row of a list. No such value is written to `approvals.json`. An element in a row always has its row in the
-  rule, even alone in its list. One that no description fits is known by its rank and the whole text of the page.
+  rule, even alone in its list; so do its heading, its zones and all the text of the dialog it is in: one address may show
+  several. One that no description fits is known by its rank and the whole text of the page.
   When not even that can be read, nothing would say what the rule covers: "Always" is not offered.
 - A request is its fingerprint. Only values of the query or of a JSON or form body may change, and only those the user
   ticked, found again in the main process. A batch, an operation that cannot be told and a text are fixed whole.
   A value from an earlier answer is fixed too: the model chose what its name stands for. The page's origin counts.
+- A request that takes a value of the page (`meta`, `cookie`, `local`, `session`, `header`) is covered from that very page
+  only, its path and query included. In the body such a value is fixed too, and compared again right before it is sent,
+  unless its name is that of a token (`isToken` in `request-policy.ts`); the card tells which ones are not fixed. A secret
+  that would go to one more place where the page was not seen sending it asks again.
 - A maximum is needed when a total can be read, and compared each time. A rule given without one only holds while
-  no total can be read. What leaves an account is allowed for the accounts read when it was granted.
+  no total can be read. It is the total of the page, not of the request: so a ticked field that reads as a number above
+  the maximum is refused, then asked about. What leaves an account is allowed for the accounts read when it was granted.
 - A rule is for one reason: the same action asked for another one asks once more.
 - In one run (`RunControl.doubted`, shared with the entries a task runs) nothing with an unknown or refused result is
-  done again unasked, nor the same request with another value in a field that may change.
+  done again unasked, an address that did not open included (known by its address, wherever the tab is), nor the same request with another value in a field that may change.
 
 ### Saved requests
 

@@ -25,7 +25,7 @@ const buy: ApprovalRule = { ...save, id: "2", reason: "purchase", name: "Buy", m
 const HASH = "0123456789abcdef".repeat(4);
 const send: ApprovalRule = {
   ...save, id: "4", kind: "request", path: "", role: "", name: "",
-  request: { method: "POST", address: "https://api.shopify.com/a?b=", operation: "mutation A", variable: ["/query/0", "/body/note"], labels: ["b", "note"], fingerprint: HASH },
+  request: { method: "POST", address: "https://api.shopify.com/a?b=", operation: "mutation A", variable: ["/query/0", "/body/note"], labels: ["b", "note"], unseen: [HASH], fingerprint: HASH },
 };
 const typed: ApprovalRule = { ...save, id: "5", kind: "type", role: "textbox", name: "City", pin: HASH, covers: "Typing" };
 const leave: ApprovalRule = { ...save, id: "6", kind: "open_url", reason: "leaves-account", role: "", name: "", accounts: ["https://a.example"] };
@@ -57,6 +57,16 @@ async function seed(content: string): Promise<void> {
 }
 
 describe("ApprovalStore", () => {
+  it("a request rule from before allows no secret the page was not seen sending", async () => {
+    const request = { ...send.request, unseen: undefined }; // Not written at all.
+    await seed(JSON.stringify([{ ...send, request }]));
+    expect((await open()).list()).toEqual([{ ...send, request: { ...send.request, unseen: [] } }]);
+    for (const wrong of [{ ...send, path: "a" }, { ...send, request: { ...send.request, unseen: ["/body/a"] } }]) {
+      await seed(JSON.stringify([wrong]));
+      expect((await open()).lockedReason).not.toBeNull();
+    }
+  });
+
   it("keeps rules across a restart, in a private file", async () => {
     const store = await open();
     expect(store.list()).toEqual([]);
@@ -68,7 +78,7 @@ describe("ApprovalStore", () => {
 
   it("keeps a rule of every kind, a purchase without a maximum included", async () => {
     const store = await open();
-    const all = [send, typed, leave, note, { ...buy, maxAmount: null }];
+    const all = [send, { ...send, id: "8", path: "/a?b=1", pin: HASH }, typed, leave, note, { ...buy, maxAmount: null }];
     for (const rule of all) {
       await store.add(rule);
     }

@@ -11,7 +11,7 @@
 import { isAccountHost } from "../../shared/agent-config";
 import type { AgentToMain, MainToAgent } from "../../shared/agent-protocol";
 import type { Amount, Conversation } from "../../shared/agent-types";
-import { isMaxAmount, ruleFor } from "../../shared/approval-rule";
+import { isMaxAmount, isOverMaximum, ruleFor } from "../../shared/approval-rule";
 import type { SaveChoices } from "../../shared/cleanup";
 import { LibraryError, type RunResult } from "../../shared/library";
 import { clipText } from "../../shared/text";
@@ -302,6 +302,9 @@ export class AgentCoordinator {
     }
     if (request.needsMaximum && (maxAmount === null || !isMaxAmount(maxAmount))) {
       throw new CoordinatorError("Enter a maximum amount and its currency.");
+    }
+    if (request.needsMaximum && maxAmount !== null && isOverMaximum(facts, variable, maxAmount)) {
+      throw new CoordinatorError("A field that may change is over this maximum.");
     }
     const rule = ruleFor(facts, reason, maxAmount, variable);
     if (rule === null) {

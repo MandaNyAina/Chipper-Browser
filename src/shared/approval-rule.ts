@@ -6,19 +6,22 @@
 
 import { decide, type Destination, destinationOf, mayPay } from "./agent-policy";
 import type { ActionFacts, Amount, ApprovalRule, AskReason, RequestRule } from "./agent-types";
-import { addressWithout, digest, fingerprint, type Json, variableFields } from "./request";
-import { isPurchase, operationText } from "./request-policy";
+import { addressWithout, digest, fieldsOf, fingerprint, type Json, labelOf, type RequestRef, type RequestSpec, variableFields } from "./request";
+import { isPurchase, isToken, operationText } from "./request-policy";
+import { clipText } from "./text";
 
 /** Longest text a rule holds. The end of a longer one is in the hash. */
 export const MAX_RULE_CHARS = 2048;
 /** Most fields of a request that may change. */
 export const MAX_VARIABLE = 50;
+/** Longest page address in the words for the user. */
+const MAX_SHOWN_PAGE = 500;
 
 type RuleTarget = Pick<ApprovalRule, "kind" | "reason" | "origin" | "path" | "role" | "name" | "accounts" | "pin" | "request">;
 
 function clip(text: string): string {
-  // By length, as the store checks it, and never half a character.
-  return text.slice(0, MAX_RULE_CHARS).replace(/[\ud800-\udbff]$/u, "");
+  // By length, as the store checks it, and never half a character. The mark tells the user that there is more.
+  return text.length <= MAX_RULE_CHARS ? text : `${text.slice(0, MAX_RULE_CHARS - 1).replace(/[\ud800-\udbff]$/u, "")}\u2026`;
 }
 
 /** The accounts whose data may leave. Known by the user as read when they were asked. */
@@ -122,9 +125,9 @@ function requestPart({ request }: ActionFacts, variable: readonly string[]): Req
   if (request === null || variable.length > MAX_VARIABLE || new Set(variable).size !== variable.length) {
     return null;
   }
-  const { spec, answers } = request;
+  const { spec, answers, unseen } = request;
   // Never on the word of the panel: what may change is found again here.
-  const labels = variable.length === 0 ? new Map<string, string>() : new Map(variableFields(spec).map(({ at, label }) => [at, label]));
+  const labels = variable.length === 0 ? new Map<string, string>() : new Map(variableFields(spec).map((field) => [field.at, labelOf(field, spec)]));
   if (!variable.every((at) => labels.has(at))) {
     return null;
   }
@@ -136,18 +139,49 @@ function requestPart({ request }: ActionFacts, variable: readonly string[]): Req
     operation: operation === null ? null : clip(operation),
     variable: [...variable],
     labels: variable.map((at) => clip(labels.get(at) ?? "")),
+    unseen: unseen.map(({ at }) => digest(at)), // A place may be longer than what a rule holds.
     // The model chose which part of an answer a name stands for: another value is another request.
     fingerprint: answers === "" ? print : digest([print, answers]),
   };
 }
 
+interface PageReference {
+  readonly at: string;
+  readonly ref: RequestRef;
+  /** It is sent with whatever value the page then holds. */
+  readonly isFree: boolean;
+}
+
+/** What a request takes from the page it is sent from. */
+function pageReferences({ holes }: RequestSpec): PageReference[] {
+  return holes.flatMap((hole) =>
+    "value" in hole && hole.value.ref !== "answer" ? [{ at: hole.at, ref: hole.value, isFree: isToken(hole.at, hole.value) }] : [],
+  );
+}
+
 function requestTarget(facts: ActionFacts, reason: AskReason, variable: readonly string[]): RuleTarget | null {
   const request = requestPart(facts, variable);
-  if (request === null || facts.pageUrl === null) {
+  if (request === null || facts.request === null || facts.pageUrl === null) {
     return null;
   }
-  const { origin } = new URL(facts.pageUrl);
-  return { kind: "request", reason, origin, path: "", role: "", name: "", accounts: accountsOf(facts, reason), pin: null, request };
+  const { origin, pathname, search } = new URL(facts.pageUrl);
+  const { spec, pageValues } = facts.request;
+  const references = pageReferences(spec);
+  // Another page of the site may hold another value under the same name.
+  const path = references.length === 0 ? "" : pathname + search;
+  const details: Record<string, Json> = {};
+  if (references.some(({ isFree }) => !isFree)) {
+    if (pageValues === "") {
+      return null;
+    }
+    // Not in the fingerprint of the request: with another value, one in doubt still is the same.
+    details.values = pageValues;
+  }
+  if (path.length > MAX_RULE_CHARS) {
+    details.path = path;
+  }
+  const pin = Object.keys(details).length === 0 ? null : digest(details);
+  return { kind: "request", reason, origin, path: clip(path), role: "", name: "", accounts: accountsOf(facts, reason), pin, request };
 }
 
 /** What a rule for this action is about, or `null` when none can say it. */
@@ -168,6 +202,32 @@ export function isMaxAmount(amount: Amount): boolean {
   return Number.isFinite(amount.value) && amount.value > 0 && /^[A-Z]{3}$/u.test(amount.currency);
 }
 
+/** The amount a text or a number may stand for, whatever its sign. When it can be read two ways, the higher. */
+function amountOf(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Math.abs(value);
+  }
+  if (typeof value !== "string") {
+    return null;
+  }
+  const text = value.normalize("NFKC").replace(/[\s\p{Sc}'\u2019_]/gu, "").replace(/^[a-z]{1,4}(?=[-+\d])|(?<=\d)[a-z]{1,4}$/giu, "");
+  const [, whole = "", end = ""] = /^[-+]?([\d.,]*?)(?:[.,](\d*))?$/u.exec(text) ?? [];
+  if (!/\d/u.test(whole + end)) {
+    const other = Number(text); // `3e1`
+    return text === "" || Number.isNaN(other) ? null : Math.abs(other);
+  }
+  const digits = whole.replace(/[.,]/gu, "");
+  return Number(end.length === 3 && !/^0*$/u.test(digits) ? digits + end : `${digits || "0"}.${end || "0"}`);
+}
+
+/**
+ * Whether a field that may change holds more than the maximum. The page shows its total, not what the request says:
+ * without this, a field left free could be the amount. An amount in cents, or a number that is none, is refused too.
+ */
+export function isOverMaximum({ request }: ActionFacts, variable: readonly string[], maximum: Amount): boolean {
+  return request !== null && fieldsOf(request.spec).some(({ at, value }) => variable.includes(at) && (amountOf(value) ?? 0) > maximum.value);
+}
+
 /**
  * The rule "Always" creates for this action. `variable`: the fields of a request that the user lets
  * change. `null`: a maximum is missing, a field must not change, or nothing tells the element from others.
@@ -175,14 +235,14 @@ export function isMaxAmount(amount: Amount): boolean {
 export function ruleFor(facts: ActionFacts, reason: AskReason, maxAmount: Amount | null, variable: readonly string[] = []): ApprovalRule | null {
   const target = ruleTarget(facts, reason, variable);
   const isLimited = needsMaximum(facts, reason);
-  if (target === null || (isLimited && (maxAmount === null || !isMaxAmount(maxAmount)))) {
+  if (target === null || (isLimited && (maxAmount === null || !isMaxAmount(maxAmount) || isOverMaximum(facts, variable, maxAmount)))) {
     return null;
   }
   return {
     id: globalThis.crypto.randomUUID(),
     ...target,
     maxAmount: isLimited ? maxAmount : null,
-    covers: clip([...(facts.kind === "request" ? [] : [whatOf(facts)]), ...limitsOf(facts, reason)].join(" ")),
+    covers: clip([...(facts.kind === "request" ? [] : [whatOf(facts)]), ...limitsOf(facts, reason, variable)].join(" ")),
     createdAt: new Date().toISOString(),
   };
 }
@@ -193,26 +253,37 @@ function sameTarget(a: RuleTarget, b: RuleTarget): boolean {
   return texts(a) === texts(b);
 }
 
+function isWithin(some: readonly string[] = [], all: readonly string[] = []): boolean {
+  return some.every((one) => all.includes(one));
+}
+
 /** Whether `rule` lifts the question `reason` for this action. */
 export function ruleAllows(rule: ApprovalRule, facts: ActionFacts, reason: AskReason): boolean {
   if (rule.kind !== facts.kind || rule.reason !== reason) {
     return false;
   }
   const target = ruleTarget(facts, reason, rule.request?.variable ?? []);
-  if (target === null || !sameTarget(rule, target) || !target.accounts.every((account) => rule.accounts.includes(account))) {
+  if (target === null || !sameTarget(rule, target) || !isWithin(target.accounts, rule.accounts)) {
     return false;
+  }
+  if (!isWithin(target.request?.unseen, rule.request?.unseen)) {
+    return false; // A secret would go where the page was not seen sending it, and nobody was told.
   }
   const { maxAmount } = rule;
   const { total } = facts;
   if (!needsMaximum(facts, reason)) {
     return maxAmount === null; // One with a maximum has nothing to compare it with.
   }
-  return maxAmount !== null && total?.currency === maxAmount.currency && total.value >= 0 && total.value <= maxAmount.value;
+  return (
+    maxAmount !== null && total?.currency === maxAmount.currency && total.value >= 0 && total.value <= maxAmount.value &&
+    !isOverMaximum(facts, rule.request?.variable ?? [], maxAmount)
+  );
 }
 
 /** Whether two rules are about the same thing, so that the later one replaces the other. */
 export function isSameAction(a: ApprovalRule, b: ApprovalRule): boolean {
-  return sameTarget(a, b) && a.accounts.join() === b.accounts.join() && (a.maxAmount === null) === (b.maxAmount === null);
+  const isSame = (one: readonly string[] = [], other: readonly string[] = []): boolean => isWithin(one, other) && isWithin(other, one);
+  return sameTarget(a, b) && isSame(a.accounts, b.accounts) && isSame(a.request?.unseen, b.request?.unseen) && (a.maxAmount === null) === (b.maxAmount === null);
 }
 
 /** Whether a rule fits this request, from whatever page and for whatever reason. */
@@ -249,20 +320,49 @@ function whatOf(facts: ActionFacts): string {
   }
 }
 
-/** What else must be the same. */
-function limitsOf(facts: ActionFacts, reason: AskReason): string[] {
-  const { place, request, pageUrl, kind } = facts;
+function requestLimits({ request, pageUrl }: ActionFacts): string[] {
+  if (request === null || pageUrl === null) {
+    return [];
+  }
+  const { origin, pathname, search } = new URL(pageUrl);
+  const references = pageReferences(request.spec);
+  const names = (isFree: boolean): string =>
+    [...new Set(references.filter((one) => one.isFree === isFree).map(({ ref }) => `${ref.ref} “${ref.name}”`))].join(", ");
+  const [free, fixed] = [names(true), names(false)];
+  const page = origin + pathname + search;
+  return [
+    references.length === 0 ? `Only from a page of ${origin}.` : `Only from the page ${clipText(page, MAX_SHOWN_PAGE)}${page.length > MAX_SHOWN_PAGE ? "\u2026" : ""}.`,
+    ...(free === "" ? [] : [`Uses whatever value the page then holds for ${free}.`]),
+    ...(fixed === "" ? [] : [`The value of ${fixed} must stay the same.`]),
+    ...(request.answers === "" ? [] : ["A value from an earlier answer must stay the same."]),
+  ];
+}
+
+/** What data may leave. On the card nothing is ticked yet (`variable` is `null`). */
+function accountLimits(facts: ActionFacts, reason: AskReason, variable: readonly string[] | null): string[] {
+  const accounts = accountsOf(facts, reason).join(", ");
+  if (accounts === "") {
+    return [];
+  }
+  const canChange = variable === null ? facts.request !== null && variableFields(facts.request.spec).length > 0 : variable.length > 0;
+  const field = variable === null ? "A field you tick" : "A field that may change";
+  return [`Only for data of ${accounts}.`, ...(canChange ? [`${field} may carry any data of ${accounts}.`] : [])];
+}
+
+/** What else must be the same. `variable`: the fields that were left free, `null` while the user chooses. */
+function limitsOf(facts: ActionFacts, reason: AskReason, variable: readonly string[] | null): string[] {
+  const { place, kind } = facts;
   const isPlaced = typeof place === "object" && kind !== "request" && destinationOf(facts)?.follows !== true;
   return [
     ...(isPlaced ? [`Only the one ${place.text}.`] : []),
-    ...(request === null || pageUrl === null ? [] : [`Only from a page of ${new URL(pageUrl).origin}.`]),
-    ...(request === null || request.answers === "" ? [] : ["A value from an earlier answer must stay the same."]),
-    ...(reason === "leaves-account" ? [`Only for data of ${accountsOf(facts, reason).join(", ")}.`] : []),
+    ...requestLimits(facts),
+    ...accountLimits(facts, reason, variable),
+    ...(kind === "request" && needsMaximum(facts, reason) ? ["The maximum is compared with the total shown on the page, not with what the request holds."] : []),
     ...(facts.total === null && pays(facts, reason) ? ["No total can be read here, so there is no maximum amount."] : []),
   ];
 }
 
 /** What the card says "Always" will cover. Some of it was chosen by the page. */
 export function coverLines(facts: ActionFacts, reason: AskReason): string[] {
-  return [whatOf(facts), ...limitsOf(facts, reason), "Later tasks will not ask, even if a result was unknown or refused."];
+  return [whatOf(facts), ...limitsOf(facts, reason, null), "Later tasks will not ask, even if a result was unknown or refused."];
 }

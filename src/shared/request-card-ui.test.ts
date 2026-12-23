@@ -72,6 +72,9 @@ it("the panel sends the ticked fields with Always, and says what it covers", () 
   expect(script).toContain("approval.covers");
   expect(script).toContain('choice === "always" ? ticks.filter(({ box }) => box.checked).map(({ at }) => at) : []');
   expect(read("js/settings.js")).toContain("rule.request");
+  // Settings tell what was asked, in the words of the card.
+  expect(read("js/settings.js")).toContain("REASONS[rule.reason]");
+  expect(script).toContain('from "./reasons.js"');
 });
 
 it("shows nothing for a request without parts", () => {

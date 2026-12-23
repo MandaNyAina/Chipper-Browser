@@ -113,6 +113,7 @@ if(location.search.includes('late'))pub.remove(),setTimeout(()=>{late.innerHTML=
   "/many": `<body><script>for(let i=0;i<20000;i++)document.body.append(document.createElement('input'))</script>`,
   "/hang": `${[0, 1, 2].map((i) => `<iframe src="http://h${i}.test:PORT/loop"></iframe>`).join("")}<button>Ok</button>`,
   "/loop": "<script>setTimeout(()=>{for(;;);},300)</script>x",
+  "/asks": `<dialog open><p id=what>Erase the draft?</p><button>Erase</button></dialog>`,
   "/dialog": `<button onclick="window.said=confirm('Sure?')">Ask</button>`,
   "/worker": `<script>new Worker(URL.createObjectURL(new Blob(['postMessage(1)']))).onmessage=()=>document.title='worker ran'</script><button>W</button>`,
 };

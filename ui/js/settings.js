@@ -2,6 +2,7 @@
 // back from the main process: the fields only send what is typed, and are emptied once saved.
 
 import { node, send } from "./bridge.js";
+import { REASONS } from "./reasons.js";
 
 const $ = (id) => document.getElementById(id);
 const FIELDS = ["provider", "model", "region", "baseUrl"];
@@ -53,6 +54,7 @@ function renderRules() {
       const text = node("div");
       const what = titleOf(rule);
       text.append(node("p", "", what));
+      text.append(node("p", "muted", `Asked: ${REASONS[rule.reason] ?? rule.reason}`));
       if (rule.request === null) {
         if (rule.address) text.append(node("p", "muted", rule.address));
       } else {

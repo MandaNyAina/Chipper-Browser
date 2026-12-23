@@ -226,7 +226,7 @@ export function stepsThatAsk(steps: readonly LibraryStep[], params: Params, acco
       const { verdict } = decide({
         ...factsOf(), kind: "request", pageUrl: page, targetUrl: spec.url,
         // At best: the page may not send it, or not yet, and then the user is asked too.
-        request: { spec, fingerprint: "", wasSeen: true, unseen: [], answers: "" },
+        request: { spec, fingerprint: "", wasSeen: true, unseen: [], answers: "", pageValues: "" },
       });
       answered.push(new URL(spec.url).origin);
       return verdict === "ask" ? [index] : [];

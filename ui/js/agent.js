@@ -6,23 +6,13 @@ import { arm } from "./arm.js";
 import { icon, node, send } from "./bridge.js";
 import { analysisOf } from "./library-format.js";
 import { renderMarkdown } from "./markdown.js";
+import { REASONS } from "./reasons.js";
 import { createReplayView } from "./replay.js";
 import { requestParts } from "./request-card.js";
 import { createSaveView } from "./save.js";
 
 const $ = (id) => document.getElementById(id);
 const REPORT_NAME = /\((\d{4}-\d{2}-\d{2}-[a-z0-9-]{1,65}\.md)\)$/;
-const REASONS = {
-  purchase: "This looks like a purchase",
-  write: "This changes something on the site",
-  "leaves-account": "This may take data out of an account",
-  "composed-url": "This address was put together by the agent",
-  "form-submit": "This submits a form",
-  "unknown-control": "It is not clear what this control does",
-  "unseen-request": "The page was not seen sending this request",
-  "unseen-reference": "The page was not seen sending this secret there",
-  memory: "The agent wants to remember this",
-};
 /** No agent chose anything during a replay. */
 const REPLAY_REASONS = { ...REASONS, "composed-url": "This address may send a value of this run to the site" };
 

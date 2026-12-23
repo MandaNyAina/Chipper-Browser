@@ -194,8 +194,7 @@ export class ToolRunner {
       case "run_action":
         return this.deps.library.run(call.id, call.values);
       case "open_url":
-        await this.gate.pass(call, saw, () => Promise.resolve(this.gate.lookAtAddress(call.url)));
-        await this.open(call.url);
+        await this.open(call.url, await this.gate.pass(call, saw, () => Promise.resolve(this.gate.lookAtAddress(call.url))));
         return { content: "The page is open. Take a snapshot or read its text." };
       case "press_key":
         return this.pressKey(call, saw);
@@ -560,10 +559,10 @@ export class ToolRunner {
     }
   }
 
-  private async open(url: string): Promise<void> {
+  private async open(url: string, look: Look): Promise<void> {
     const { driver } = this.deps.tab() ?? this.deps.openTab();
     try {
-      await this.moving(() => driver.open(url));
+      await this.gate.opening(look, () => this.moving(() => driver.open(url)));
     } catch (error) {
       throw loadFailure(error);
     }

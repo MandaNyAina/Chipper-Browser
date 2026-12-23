@@ -56,7 +56,7 @@ class FakeSite implements PageNetwork {
     const token = `t${String(this.prepared.length)}`;
     this.tokens.set(token, spec);
     const unseen = spec.holes.flatMap((hole) => ("value" in hole && this.unseen ? [{ at: hole.at, value: hole.value }] : []));
-    return Promise.resolve({ token, documentUrl: front.url, pageText: "", facts: { spec, fingerprint: fingerprint(spec), wasSeen: this.wasSeen, unseen, answers: "" } });
+    return Promise.resolve({ token, documentUrl: front.url, pageText: "", facts: { spec, fingerprint: fingerprint(spec), wasSeen: this.wasSeen, unseen, answers: "", pageValues: "" } });
   }
   send(token: string, options: SendOptions): Promise<Answer> {
     const spec = this.tokens.get(token);
@@ -739,6 +739,26 @@ describe("a page that changes", () => {
       expect((await played([OPEN, ...steps])).status).toBe("passed");
       expect(Date.now()).toBeGreaterThanOrEqual(endsAt);
     }
+  });
+
+  it("an address that was asked about and did not open is a doubt, wherever the tab is then", async () => {
+    const LOGOUT: LibraryStep = { do: "open", url: `${SHOP}/logout` };
+    driver.failure = new Error("ERR_CONNECTION_RESET");
+    const first = begin([LOGOUT]);
+    const card = await asked();
+    const rule = ruleFor(card.facts, card.reason, null);
+    rules = rule === null ? [] : [rule];
+    card.settle(true);
+    expect((await ended(first)).status).toBe("failed");
+    expect([uncertain.size, run.doubted.length]).toEqual([1, 1]);
+    // In the same run the rule does not lift the question, from another page either.
+    const second = again([{ do: "open", url: `${SHOP}/items` }, LOGOUT]);
+    const next = await asked();
+    expect(next.request.action).toContain("may already have been done");
+    next.settle(false);
+    await ended(second);
+    run = newRun();
+    expect((await ended(again([LOGOUT]))).status).toBe("passed");
   });
 
   it("a late request that never ends is a doubt, even when the page was read since", async () => {
