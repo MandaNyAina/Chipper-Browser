@@ -327,6 +327,57 @@ async function run() {
   check("the new token is for the new label", (await refusal(driver.click(ref("View"), view2.token))) === null && (await log()).includes("Delete account"));
   check("a token serves once", /inspect/.test(await refusal(driver.click(ref("View"), view2.token))));
 
+  // --- Elements described and found again
+  await visit("/library");
+  const recorded = {};
+  for (const [key, name, index] of [["publish", "Publish"], ["first", "Delete", 0], ["second", "Delete", 1], ["shipping", "Save", 1], ["framed", "Child"]]) {
+    recorded[key] = await driver.targetFor(named(name, index));
+  }
+  check("a described button", JSON.stringify(recorded.publish) === JSON.stringify({ role: "button", name: "Publish", within: ["Rest"], frame: site }), recorded.publish);
+  check("a repeated button has its row, braces escaped", recorded.first?.row === "Order 1 {{vip}} Delete" && recorded.second?.row === "Order 12 Delete", recorded);
+  check("two forms are told apart", recorded.shipping?.within[0] === "Shipping" && recorded.shipping.row === undefined, recorded.shipping);
+  check("a frame of another site is described", recorded.framed?.frame.startsWith("http://b.test"), recorded.framed);
+  const unnamed = page.split("\n").find((line) => line.endsWith('button ""'))?.match(/\[(e\d+)\]/)[1];
+  check("twins, unnamed and secret names are not described", unnamed !== undefined && (await driver.targetFor(named("Twin"))) === null && (await driver.targetFor(unnamed)) === null && (await driver.targetFor(ref("Say "))) === null, page);
+  await js("pub.focus()");
+  check("the focused element is described", (await driver.targetFor(null))?.name === "Publish");
+  check("a hidden password field asks nothing", !(await driver.hasPasswordField()));
+  await js("pw.style.display='';0");
+  check("a shown one does", await driver.hasPasswordField());
+  await read();
+  check("a password field is not described", (await driver.targetFor(ref("Token"))) === null);
+
+  await driver.open(`${site}/library`);
+  const refound = async (key, timeout = 3000) => {
+    const { fill } = require("../../dist/shared/library.js");
+    return driver.find(fill({ do: "click", target: recorded[key] }, {}).target, timeout);
+  };
+  const clickFound = async (key) => {
+    const got = await refound(key);
+    return typeof got === "string" ? got : refusal(driver.click(got.ref, (await driver.inspect(got.ref)).token));
+  };
+  for (const [key, event] of [["publish", "PUB"], ["first", "DEL1"], ["second", "DEL12"], ["shipping", "SHIP"]]) {
+    message = await clickFound(key);
+    events = (await log()).filter((entry) => /^[A-Z0-9]+$/.test(entry));
+    check(`"${key}" is found after a reload and clicked`, message === null && events.join() === event, [message, events]);
+  }
+  message = await clickFound("framed");
+  check("found in a frame of another site", message === null && (await driver.hasText("Clicked", 1000)), message);
+  const region = await driver.find({ role: "region", name: "Sales", within: ["Rest"], frame: site }, 2000);
+  found = await driver.readRegion(region.ref);
+  check("a region is read, without what is hidden or secret", found === "Total 42\n\n•••" || found === "Total 42\n•••", found);
+  const framed = await driver.find({ role: "region", name: "Framed", within: ["Rest"], frame: site }, 2000);
+  found = await driver.readRegion(framed.ref);
+  check("a frame in a region is said to be missing", found.startsWith("(a part") && found.includes("Before") && !found.includes("Total"), found);
+  await driver.open(`${site}/library?renamed`);
+  check("a renamed button is not found", (await refound("publish", 700)) === "none");
+  await driver.open(`${site}/library?gone`);
+  check("a row that is gone is not taken for another", (await refound("first", 700)) === "none");
+  await driver.open(`${site}/library?late`);
+  check("a text that comes late, over two lines", (await driver.hasText("All done", 5000)) && !(await driver.hasText("not shown", 0)));
+  await driver.open(`${site}/library?late`);
+  check("a button that comes late", typeof (await refound("publish", 5000)) === "object");
+
   // --- Pages that waste time
   await visit("/frametab");
   check("a frame is not a control", /frame/.test(await refusal(click("Next"))));

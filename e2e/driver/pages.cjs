@@ -92,6 +92,19 @@ document.title=/native code/.test(Element.prototype.attachShadow.toString())}</s
   // Nodes moved out of a frame keep the classes of that frame.
   "/realm": `${LOG}<iframe id=f srcdoc="<form action='http://a.test/x' method=post><button id=s role=tab>Details</button></form><input id=pw autocomplete=cc-number aria-label=CC value=4111222233334444>"></iframe>`,
 
+  // A page that is recorded, then visited again with something changed (`?renamed`...).
+  "/library": `${LOG}<h2>Orders</h2><table><tr><th>Order<th>Action</tr>
+<tr><td>Order 1 {vip}<td><button onclick="log.push('DEL1')">Delete</button></tr><tr><td>Order 12<td><button onclick="log.push('DEL12')">Delete</button></tr></table>
+<form aria-label=Billing onsubmit="return false"><button onclick="log.push('BILL')">Save</button></form><form aria-label=Shipping onsubmit="return false"><button onclick="log.push('SHIP')">Save</button></form>
+<h2>Rest</h2><button id=pub onclick="log.push('PUB')">Publish</button><button>Twin</button><button>Twin</button><button></button>
+<label>Token <input type=password id=pw value=hunter2 style="display:none"></label><button>Say hunter2</button>
+<section aria-label=Sales><p>Total <b>42</b></p><p style="display:none">not shown</p><p>hunter2</p></section>
+<section aria-label=Framed><p>Before</p><iframe src="http://b.test:PORT/child" style="width:300px;height:120px"></iframe></section>
+<div id=late></div><script>
+if(location.search.includes('renamed'))pub.textContent='Publish all';
+if(location.search.includes('gone'))document.querySelectorAll('tr')[1].remove();
+if(location.search.includes('late'))pub.remove(),setTimeout(()=>{late.innerHTML='<button>Publish</button><p>All<br>done</p>'},1200)</script>`,
+
   "/changing": `<button id=t onclick="log.push(this.textContent)">View</button><script>window.log=[]</script>`,
   "/frametab": `<iframe role=tab aria-label=Next tabindex=0 src="http://b.test:PORT/two" style="width:200px;height:60px"></iframe>`,
   "/many": `<body><script>for(let i=0;i<20000;i++)document.body.append(document.createElement('input'))</script>`,

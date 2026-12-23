@@ -91,6 +91,21 @@ class FakeDriver implements BrowserDriver {
   sources(): readonly string[] {
     return [this.url, ...this.frames];
   }
+  targetFor(): Promise<null> {
+    return Promise.resolve(null);
+  }
+  find(): Promise<"none"> {
+    return Promise.resolve("none");
+  }
+  readRegion(): Promise<string> {
+    return Promise.resolve(this.text);
+  }
+  hasText(text: string): Promise<boolean> {
+    return Promise.resolve(this.text.includes(text));
+  }
+  hasPasswordField(): Promise<boolean> {
+    return Promise.resolve(false);
+  }
   async inspect(ref: string): Promise<Inspected | null> {
     await this.during("inspect");
     const element = this.elements.get(ref);

@@ -107,8 +107,8 @@ export class FrameTracker {
   }
 
   /** Starts the clock of an operation. */
-  begin(): void {
-    this.deadline = Date.now() + OPERATION_MS;
+  begin(limitMs = OPERATION_MS): void {
+    this.deadline = Date.now() + Math.min(limitMs, OPERATION_MS);
     this.hung.clear();
     this.closedDialogs = 0;
   }

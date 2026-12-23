@@ -11,6 +11,8 @@
 import { randomUUID } from "node:crypto";
 import type { ElementFacts } from "../../shared/agent-types";
 import { type AxNode, type AxRef, buildSnapshot, MAX_PAGE_TEXT_CHARS, nameOf, propertyOf, roleOf } from "../../shared/ax-snapshot";
+import { fill, type Target } from "../../shared/library";
+import { matches, shownText, targetOf } from "../../shared/target";
 import { clipText, plainWords } from "../../shared/text";
 import { type DebuggerPort, type Frame, FrameTracker, type Handle, PageTimeoutError } from "./frames";
 import type { DomFacts, GuardResult } from "./page-library";
@@ -65,6 +67,24 @@ export interface BrowserDriver {
   goBack(): Promise<void>;
   /** A PNG in base64, at most {@link MAX_SCREENSHOT_WIDTH} pixels wide. */
   screenshot(): Promise<string>;
+  /**
+   * Describes the element of a ref, or the focused one for `null`, so that `find` can find it in a
+   * later visit. `null`: it has no name, is secret, is gone, or the description does not fit it
+   * alone in a page that was read whole. The refs and tokens stay good.
+   */
+  targetFor(ref: string | null): Promise<Target | null>;
+  /**
+   * Waits for the only element that `target` (its templates filled) describes. The ref replaces
+   * those of the latest snapshot. `"none"` also when one was found but a part of the page could not
+   * be read, where another may be.
+   */
+  find(target: Target, timeoutMs: number): Promise<{ readonly ref: string } | "none" | "many">;
+  /** The visible text of one element, without its secrets. Counts as a read for `sources`. */
+  readRegion(ref: string): Promise<string>;
+  /** Waits for a text to be shown, whatever its spaces and line breaks. Counts as a read. */
+  hasText(text: string, timeoutMs: number): Promise<boolean>;
+  /** Whether a password field is shown: the site may be asking the user to sign in. */
+  hasPasswordField(): Promise<boolean>;
 }
 
 export interface Navigation {
@@ -99,6 +119,10 @@ const MAX_BOXES = 5;
 const EDGE = 0.1;
 const READ_ATTEMPTS = 3;
 const READ_RETRY_MS = 300;
+/** Longest wait for an element or a text. */
+const MAX_WAIT_MS = 15_000;
+/** Given to the last read of a wait, so that a slow page is read at least whole. */
+const MIN_READ_MS = 5000;
 
 /** More text fields than this are not checked for secrets: the page is not read at all. */
 const MAX_FIELDS = 2000;
@@ -401,9 +425,125 @@ export class CdpDriver implements BrowserDriver {
     return this.exclusive(() => this.reading(() => this.takeWholePicture()));
   }
 
-  /** Runs a read, and notes the documents that are there before and after it. */
-  private async reading<T>(read: () => Promise<T>): Promise<T> {
-    this.readFrom = new Set([this.navigation.url()]);
+  targetFor(ref: string | null): Promise<Target | null> {
+    return this.exclusive(async () => {
+      const at = ref === null ? await this.findFocused() : await this.locate(ref);
+      return at === null ? null : this.settled(() => this.targetAt(at));
+    });
+  }
+
+  async find(target: Target, timeoutMs: number): Promise<{ readonly ref: string } | "none" | "many"> {
+    let before: string | null = null;
+    return this.waitFor<{ readonly ref: string } | "none" | "many">(timeoutMs, async () => {
+      this.forget();
+      await this.tracker.release();
+      const { list, nodes, complete } = await this.describable();
+      const [node, ...others] = matches(nodes, target);
+      const backendNodeId = node?.backendDOMNodeId;
+      if (others.length > 0 || node === undefined || backendNodeId === undefined || !complete) {
+        before = null;
+        return { done: false, value: others.length > 0 ? "many" : "none" };
+      }
+      const { frameId = "", sessionId = "" } = node;
+      const key = `${frameId}/${keyOf(sessionId, backendNodeId)}`;
+      if (key !== before) {
+        // Seen alone once: its lookalikes may still be loading.
+        before = key;
+        return { done: false, value: "none" };
+      }
+      const ref = `e${String(this.nextRef++)}`;
+      this.frames = list;
+      this.refs = new Map([[ref, { backendNodeId, frameId, sessionId }]]);
+      return { done: true, value: { ref } };
+    });
+  }
+
+  readRegion(ref: string): Promise<string> {
+    return this.exclusive(() =>
+      this.reading(async () => {
+        const at = await this.locate(ref);
+        if (at === null) {
+          throw new Error(STALE);
+        }
+        const { list } = await this.tracker.frames();
+        await this.noteSources(list);
+        const scan = await this.scan(list);
+        const read = await this.tracker.call(at.frame, "text", MAX_TOTAL_TEXT_CHARS, false, at.handle);
+        return shortened(redactor(scan.fields.values(), HIDDEN)(read.text), read.complete && !scan.hidesText);
+      }),
+    );
+  }
+
+  async hasText(text: string, timeoutMs: number): Promise<boolean> {
+    const wanted = shownText(text);
+    if (wanted === "") {
+      throw new Error("there is no text to look for");
+    }
+    // Of every read of the wait: each one is a part of the answer.
+    const from = new Set<string>();
+    return this.waitFor(timeoutMs, async () => {
+      const { text: shown } = await this.reading(() => this.visibleText(), from);
+      const isShown = shownText(shown).includes(wanted);
+      return { done: isShown, value: isShown };
+    });
+  }
+
+  hasPasswordField(): Promise<boolean> {
+    return this.exclusive(() =>
+      this.settled(async () => {
+        const { fields } = await this.scan((await this.tracker.frames()).list);
+        for (const { frame, handle, secret } of fields.values()) {
+          if (secret && (await this.tracker.call(frame, "asksPassword", handle))) {
+            return true;
+          }
+        }
+        return false;
+      }),
+    );
+  }
+
+  /**
+   * Reads until it is done or the time is over, at least twice, and gives the last answer. Each
+   * read is an operation of its own: another one may come between two of them.
+   */
+  private async waitFor<T>(timeoutMs: number, read: () => Promise<{ readonly done: boolean; readonly value: T }>): Promise<T> {
+    const deadline = Date.now() + Math.min(Math.max(timeoutMs, 0), MAX_WAIT_MS);
+    for (let attempt = 1; ; attempt++) {
+      // Written so that a time that is no number is over.
+      const isLast = (): boolean => attempt > 1 && !(Date.now() + READ_RETRY_MS <= deadline);
+      try {
+        const { done, value } = await this.exclusive(read, Math.max(deadline - Date.now(), MIN_READ_MS));
+        if (done || isLast()) {
+          return value;
+        }
+      } catch (error) {
+        // Otherwise the page was being replaced.
+        if (error instanceof PageTimeoutError || error instanceof Refusal || isLast()) {
+          throw error;
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, READ_RETRY_MS));
+    }
+  }
+
+  private async targetAt(at: Located): Promise<Target | null> {
+    const { nodes, complete } = await this.describable();
+    // After the tree: this also tells that the element is still in the same document.
+    const dom = await this.domFacts(at);
+    const node = nodes.find((one) => one.sessionId === at.frame.sessionId && one.frameId === at.frame.frameId && one.backendDOMNodeId === at.backendNodeId);
+    const target = !complete || dom === null || dom.secret || node === undefined ? null : targetOf(nodes, node);
+    if (target === null) {
+      return null;
+    }
+    // Checked as a replay will read it from the file.
+    const step = fill({ do: "read", target, as: "check" }, {});
+    const found = step.do === "read" && step.target !== null ? matches(nodes, step.target) : [];
+    return found.length === 1 && found[0] === node ? target : null;
+  }
+
+  /** Runs a read, and notes in `from` the documents that are there before and after it. */
+  private async reading<T>(read: () => Promise<T>, from = new Set<string>()): Promise<T> {
+    this.readFrom = from.add(this.navigation.url());
     const result = await read();
     this.readFrom.add(this.navigation.url());
     await this.settled(async () => this.noteSources((await this.tracker.frames()).list));
@@ -418,10 +558,10 @@ export class CdpDriver implements BrowserDriver {
   }
 
   /** One operation at a time, each with its own time limit. */
-  private exclusive<T>(operation: () => Promise<T>): Promise<T> {
+  private exclusive<T>(operation: () => Promise<T>, limitMs?: number): Promise<T> {
     const next = this.queue.then(async () => {
       await this.tracker.ended;
-      this.tracker.begin();
+      this.tracker.begin(limitMs);
       return operation();
     });
     this.queue = next.catch(() => undefined);
@@ -458,39 +598,61 @@ export class CdpDriver implements BrowserDriver {
     await this.tracker.release();
     const { list, complete } = await this.tracker.frames();
     await this.noteSources(list);
-    const trees = await this.trees(list);
-    // After the tree: a field that became secret meanwhile is seen as such.
-    const { fields } = await this.scan(list);
-    const redact = redactor(fields.values(), HIDDEN);
-    const readable = trees.nodes.map((node): AxNode => {
-      const field = fields.get(keyOf(node.sessionId ?? "", node.backendDOMNodeId ?? -1));
-      return {
-        ...node,
-        name: { value: redact(nameOf(node)) },
-        ...(node.value === undefined ? {} : { value: { value: redact(String(node.value.value)) } }),
-        readable: field?.secret === false,
-        secret: field?.secret === true,
-      };
-    });
-    const { text, refs } = buildSnapshot(readable, this.nextRef);
+    const trees = await this.redactedTrees(list);
+    const { text, refs } = buildSnapshot(trees.nodes, this.nextRef);
     this.nextRef += refs.size;
     this.frames = list;
     this.refs = refs;
     return { text, isWhole: complete && trees.complete };
   }
 
+  /** The accessibility trees, without what the secret fields hold. */
+  private async redactedTrees(frames: readonly Frame[]): Promise<{ readonly nodes: readonly AxNode[]; readonly complete: boolean }> {
+    const trees = await this.trees(frames);
+    // After the tree: a field that became secret meanwhile is seen as such.
+    const { fields } = await this.scan(frames);
+    const redact = redactor(fields.values(), HIDDEN);
+    const nodes = trees.nodes.map((node): AxNode => {
+      const field = fields.get(keyOf(node.sessionId ?? "", node.backendDOMNodeId ?? -1));
+      const name = redact(nameOf(node));
+      return {
+        ...node,
+        name: { value: name },
+        ...(node.value === undefined ? {} : { value: { value: redact(String(node.value.value)) } }),
+        readable: field?.secret === false,
+        secret: field?.secret === true,
+        redacted: name !== nameOf(node),
+      };
+    });
+    return { nodes, complete: trees.complete };
+  }
+
+  /** The page as `shared/target` needs it: each node with the origin of its document. */
+  private async describable(): Promise<{ readonly list: readonly Frame[]; readonly nodes: readonly AxNode[]; readonly complete: boolean }> {
+    const { list, complete } = await this.tracker.frames();
+    const trees = await this.redactedTrees(list);
+    const origins = new Map<string, string>();
+    for (const frame of list) {
+      // After the trees, and through the handle of the document: it fails if another one came.
+      origins.set(`${frame.sessionId}/${frame.frameId}`, new URL(await this.tracker.call(frame, "address")).origin);
+    }
+    const nodes = trees.nodes.map((node) => ({ ...node, origin: origins.get(`${node.sessionId ?? ""}/${node.frameId ?? ""}`) ?? "" }));
+    return { list, nodes, complete: complete && trees.complete };
+  }
+
   private async takeText(): Promise<string> {
+    const { text, isWhole } = await this.visibleText();
+    return shortened(text, isWhole);
+  }
+
+  private async visibleText(): Promise<{ readonly text: string; readonly isWhole: boolean }> {
     const { list, complete } = await this.tracker.frames();
     await this.noteSources(list);
     const scan = await this.scan(list);
     const redact = redactor(scan.fields.values(), HIDDEN);
     // Read past the limit, so that a secret cut by it is still recognised.
     const read = await this.textOf(list, false);
-    const text = redact(read.text);
-    if (complete && read.complete && !scan.hidesText) {
-      return clipText(text, MAX_PAGE_TEXT_CHARS);
-    }
-    return `${PARTIAL}\n${clipText(text, MAX_PAGE_TEXT_CHARS - PARTIAL.length - 1)}`;
+    return { text: redact(read.text), isWhole: complete && read.complete && !scan.hidesText };
   }
 
   private async scrollMiddle(down: boolean): Promise<void> {
@@ -773,7 +935,7 @@ export class CdpDriver implements BrowserDriver {
     let left = MAX_TOTAL_TEXT_CHARS;
     for (const frame of frames) {
       try {
-        const read = await this.tracker.call(frame, "text", left, withFields);
+        const read = await this.tracker.call(frame, "text", left, withFields, null);
         complete &&= read.complete;
         left -= read.text.length;
         if (read.text !== "") {
@@ -1097,6 +1259,11 @@ export class CdpDriver implements BrowserDriver {
 function factsText(dom: DomFacts, node: AxNode | undefined, frameUrl: string): string {
   const shown = node !== undefined && node.ignored !== true;
   return JSON.stringify([shown ? roleOf(node) : "", shown ? nameOf(node) : "", dom, frameUrl]);
+}
+
+/** A text for the model, at its limit, which says when a part of the page is missing. */
+function shortened(text: string, isWhole: boolean): string {
+  return isWhole ? clipText(text, MAX_PAGE_TEXT_CHARS) : `${PARTIAL}\n${clipText(text, MAX_PAGE_TEXT_CHARS - PARTIAL.length - 1)}`;
 }
 
 /** Removes what the secret fields hold from any text: a page may repeat it in a label. */

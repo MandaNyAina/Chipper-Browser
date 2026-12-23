@@ -58,7 +58,8 @@ export class LibraryError extends Error {
 
 const MAX_STEPS = 200;
 const MAX_PARAMS = 50;
-const MAX_WITHIN = 20;
+/** Most zones a target may be described with. */
+export const MAX_WITHIN = 20;
 /** Entry names and the names reads are stored under. */
 const MAX_NAME_CHARS = 200;
 

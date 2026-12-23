@@ -590,4 +590,98 @@ describe("CdpDriver", () => {
     expect(loaded).toEqual(["https://blocked.example/"]);
     expect(await driver.inspect("e1")).toBeNull();
   });
+
+  it("an element is found again under a new ref, and acted on like any other", async () => {
+    add(5, "Publish");
+    await driver.snapshot();
+    const target = await driver.targetFor("e1");
+    expect(target).toEqual({ role: "button", name: "Publish", within: [], frame: "https://main.example" });
+    port.main.elements.clear();
+    add(8, "Publish");
+    const found = target === null ? "none" : await driver.find(target, 0);
+    expect(found).toEqual({ ref: "e2" });
+    expect(await driver.inspect("e1")).toBeNull();
+    await click("e2");
+    expect(port.inputs()).toContain("dispatchMouseEvent mousePressed");
+  });
+
+  it("describing an element leaves its token good", async () => {
+    add(5, "Publish");
+    await driver.snapshot();
+    const token = (await driver.inspect("e1"))?.token ?? "";
+    expect(await driver.targetFor("e1")).not.toBeNull();
+    await driver.click("e1", token);
+  });
+
+  it("the focused element is described without a ref", async () => {
+    add(5, "Publish");
+    expect(await driver.targetFor(null)).toBeNull();
+    port.active = 5;
+    expect((await driver.targetFor(null))?.name).toBe("Publish");
+  });
+
+  it("twins, secrets and stale refs are not described", async () => {
+    add(5, "Dup");
+    add(6, "Dup");
+    addSecret(7, "Password", "hunter2");
+    add(8, "Say hunter2");
+    await driver.snapshot();
+    for (const ref of ["e1", "e3", "e4", "e99"]) {
+      expect(await driver.targetFor(ref)).toBeNull();
+    }
+    const target = { role: "button", name: "Dup", within: [], frame: "https://main.example" };
+    expect(await driver.find(target, 0)).toBe("many");
+    expect(await driver.find({ ...target, name: "Other" }, 0)).toBe("none");
+    expect(await driver.find({ ...target, frame: "https://other.example" }, 0)).toBe("none");
+  });
+
+  it("nothing is described or found alone in a page that is not read whole", async () => {
+    add(5, "Pay");
+    await driver.snapshot();
+    port.addChild("s1", { frameId: "ad", text: "", elements: new Map(), hit: null });
+    port.failing.add("s1:Accessibility.getFullAXTree");
+    expect(await driver.targetFor("e1")).toBeNull();
+    expect(await driver.find({ role: "button", name: "Pay", within: [], frame: "https://main.example" }, 0)).toBe("none");
+  });
+
+  it("a lookalike that loads right after the first one is seen", async () => {
+    add(5, "Delete");
+    let trees = 0;
+    port.before = ({ method }) => {
+      if (method === "Accessibility.getFullAXTree" && ++trees === 2) {
+        add(6, "Delete");
+      }
+    };
+    expect(await driver.find({ role: "button", name: "Delete", within: [], frame: "https://main.example" }, 0)).toBe("many");
+  });
+
+  it("a wait is never longer than 15 seconds, whatever is asked", async () => {
+    vi.useFakeTimers();
+    for (const asked of [1e9, Number.NaN]) {
+      const start = Date.now();
+      const waiting = driver.hasText("Never", asked);
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(await waiting).toBe(false);
+      expect(Date.now() - start).toBeLessThanOrEqual(16_000);
+    }
+  });
+
+  it("a text is found across line breaks, and its documents are noted", async () => {
+    port.main.text = "Order\n  sent";
+    port.addChild("s1", { frameId: "account", text: "", elements: new Map(), hit: null });
+    expect(await driver.hasText("Order sent", 0)).toBe(true);
+    expect(driver.sources()).toEqual(["https://main.example/", "https://account.example/"]);
+    expect(await driver.hasText("Order lost", 0)).toBe(false);
+    await expect(driver.hasText(" ", 0)).rejects.toThrow("no text");
+  });
+
+  it("a region is read without secrets, and its documents are noted", async () => {
+    add(5, "Orders", { role: "tab" });
+    addSecret(6, "Password", "hunter2");
+    port.main.text = "Code hunter2";
+    await driver.snapshot();
+    expect(await driver.readRegion("e1")).toBe("Code •••");
+    expect(driver.sources()).toEqual(["https://main.example/"]);
+    await expect(driver.readRegion("e99")).rejects.toThrow("stale");
+  });
 });

@@ -35,6 +35,10 @@ export interface AxNode {
   readonly readable?: boolean;
   /** A password or card field: nothing inside it is shown. */
   readonly secret?: boolean;
+  /** The origin of the document of its frame. Only set to describe or find an element. */
+  readonly origin?: string;
+  /** What a secret field holds was taken out of its name. */
+  readonly redacted?: boolean;
 }
 
 /** What a ref stands for. */

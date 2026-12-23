@@ -610,6 +610,12 @@ export function pageLibrary(shadowEvent: string) {
       return isInput(element) ? (element.labels?.[0] ?? null) : null;
     },
 
+    /** Whether the user sees a password field here. Pages keep hidden ones ready. */
+    asksPassword(element: Element): boolean {
+      const box = Element.prototype.getBoundingClientRect.call(element);
+      return isCurrent(element) && typeOf(element) === "password" && Element.prototype.checkVisibility.call(element, { visibilityProperty: true }) && box.width > 0 && box.height > 0;
+    },
+
     active: activeElement,
 
     middle(): Element | null {
@@ -640,9 +646,10 @@ export function pageLibrary(shadowEvent: string) {
     /**
      * The visible text of the document, open shadow roots and generated content included.
      * `withFields` adds what the fields show. `complete` is false when text was cut, or is shown
-     * and cannot be told: a counter, or a secret that is not just a number.
+     * and cannot be told: a counter, or a secret that is not just a number. With `region`, only the
+     * text of that element; a frame inside it is then a missing part.
      */
-    text(limit: number, withFields: boolean): { readonly text: string; readonly complete: boolean } {
+    text(limit: number, withFields: boolean, region: Element | null): { readonly text: string; readonly complete: boolean } {
       const SKIPPED = ["script", "style", "noscript", "template", "head", "input", "textarea", "select", "datalist", "iframe"];
       const out: string[] = [];
       let size = 0;
@@ -705,7 +712,10 @@ export function pageLibrary(shadowEvent: string) {
         return value;
       };
 
-      const root = rootElement(document);
+      if (region !== null && (!isCurrent(region) || Array.from(around(region)).some((element) => getComputedStyle(element).display === "none"))) {
+        throw new Error("the region is gone");
+      }
+      const root = region ?? rootElement(document);
       const stack: (Node | string)[] = root === null ? [] : [root];
       for (let item = stack.pop(); item !== undefined; item = stack.pop()) {
         if (size > limit) {
@@ -742,6 +752,7 @@ export function pageLibrary(shadowEvent: string) {
           continue;
         }
         if (SKIPPED.includes(name)) {
+          complete &&= region === null || name !== "iframe";
           continue;
         }
         if (name === "br") {
