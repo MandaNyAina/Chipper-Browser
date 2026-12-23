@@ -13,6 +13,7 @@ You do the task once in the tab. The user can then save what you did as a test, 
 - Start with `open_url` on the page where the test begins, in a state that will be the same next time.
 
 ## While recording
+- Use the page only. A test cannot hold a request, so a task that sends one cannot be saved as a test.
 - Go straight to the objective. Every action that succeeds is recorded, detours included. `snapshot` and `wait` are not.
 - Act on elements that have a clear name of their own, as shown by `snapshot`. A control without a name, or that cannot be told from another, stops the test from being saved: choose another way, or tell the user.
 - Type simple test values, never real personal data. The user can turn them into parameters when saving.

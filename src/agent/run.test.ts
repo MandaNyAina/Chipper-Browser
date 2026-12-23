@@ -226,6 +226,7 @@ describe("serveAgent", () => {
     expect(system).toContain("/browser/SKILL.md");
     expect(system).toContain("/report/SKILL.md");
     expect(system).toContain("/e2e-testing/SKILL.md");
+    expect(system).toContain("/requests/SKILL.md");
     const [report, escape, listing] = toolMessages(model).map((m) => m.text);
     expect(report).toContain("save_report");
     expect(escape).not.toContain("devDependencies");
