@@ -37,7 +37,9 @@ export function decideRequest({ request, pageUrl, taintedOrigins, accounts, allo
   if (request === null || page === null || target === null || !isAllowedTarget(page, allowLoopback) || !isAllowedTarget(target, allowLoopback)) {
     return { verdict: "deny", reason: "forbidden-target" };
   }
-  if (taintedOrigins.length > 0 && !taintedOrigins.some((origin) => parsed(origin)?.origin === target.origin)) {
+  // The page that sends a request can read its address: it gets what the target gets.
+  const isTainted = ({ origin }: URL): boolean => taintedOrigins.some((one) => parsed(one)?.origin === origin);
+  if (taintedOrigins.length > 0 && !(isTainted(page) && isTainted(target))) {
     return ask("leaves-account");
   }
   const named = namedIn(request.spec, page, accounts);

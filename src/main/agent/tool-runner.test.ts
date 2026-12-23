@@ -134,10 +134,18 @@ describe("request", () => {
     expect(approvals).toHaveLength(1);
     expect(approvals[0]?.action).toBe(`Send GET ${LIST.url}`);
     const context = approvals[0]?.context.join("\n") ?? "";
+    expect(context).not.toContain("Sent from a page");
     expect(context).toContain("a/b");
     expect(context).toContain("from the page, meta");
     expect(context).toMatch(/not seen sending meta .csrf. to https:\/\/admin\.example\.com/u);
     expect(sent.map(({ token }) => token)).toEqual(["t1"]);
+  });
+
+  it("the card names the page when it is another site", async () => {
+    await tools.execute("request", LIST);
+    await tools.execute("request", { ...LIST, url: `${SHOP}/api/list` });
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]?.context.join()).toContain(`Sent from a page of ${ACCOUNT}`);
   });
 
   it("refused by the user, it is not sent", async () => {

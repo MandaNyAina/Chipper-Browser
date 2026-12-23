@@ -138,6 +138,8 @@ export class TabManager {
   private readonly icons = new LruCache<string, string>(ICON_CACHE_SIZE);
   private fullscreen = INITIAL_FULLSCREEN;
   private order: number[] = [];
+  /** The requests of the agent being stopped, those of closed tabs included. */
+  private readonly stopping = new Set<Promise<void>>();
   private active: number | null = null;
   private nextId = 1;
   private changeQueued = false;
@@ -243,7 +245,10 @@ export class TabManager {
 
   /** `disableDialogs` cannot be undone: the page still cannot show a dialog of its own. */
   private giveBack(tab: Tab): void {
-    tab.agent?.control.release();
+    if (tab.agent !== null) {
+      void this.stopRequest(tab.agent.control);
+      tab.agent.control.release();
+    }
     tab.agent = null;
     tab.view.webContents.setBackgroundThrottling(true);
     if (tab.id !== this.active) {
@@ -407,9 +412,28 @@ export class TabManager {
     this.scheduleChanged();
   }
 
+  /** Stops the requests that the agent sends from any tab, closed ones included, before the app quits. Ends after a while in any case. */
+  async stopSending(): Promise<void> {
+    for (const { agent } of this.tabs.values()) {
+      if (agent !== null) {
+        void this.stopRequest(agent.control);
+      }
+    }
+    await Promise.all(this.stopping);
+  }
+
+  private stopRequest(control: AgentControl): Promise<void> | null {
+    const stopping = control.stopSending();
+    if (stopping !== null) {
+      this.stopping.add(stopping);
+      void stopping.finally(() => this.stopping.delete(stopping));
+    }
+    return stopping;
+  }
+
   /** At once, unless the agent is sending a request: closing would let go of one that is held back. */
   private closeContents({ agent, view }: Tab): void {
-    const stopping = agent?.control.stopSending() ?? null;
+    const stopping = agent === null ? null : this.stopRequest(agent.control);
     if (stopping === null) {
       view.webContents.close();
       return;

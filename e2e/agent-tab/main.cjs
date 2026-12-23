@@ -147,6 +147,10 @@ async function run() {
     if (request.url === "/hang") {
       return;
     }
+    if (request.url === "/redirect/slow") {
+      setTimeout(() => response.writeHead(302, { location: "/redirected" }).end(), 700);
+      return;
+    }
     if (request.url === "/events") {
       response.writeHead(200, { "content-type": "text/event-stream" });
       response.write("data: 1\n\n");
@@ -248,6 +252,28 @@ async function run() {
   tabs.close(tabs.idOfWebContents(first.id));
   await sleep(200);
   check("a closed tab is closed", tab.closed() && driver.currentUrl() === "", [tab.closed(), driver.currentUrl()]);
+
+  // --- Quitting while a request is on its way
+  const { parseRequest } = require("../../dist/shared/request.js");
+  for (const [name, leave] of [["quitting", () => undefined], ["quitting right after the tab closed", (id) => tabs.close(id)]]) {
+    const made = tabs.createAgentTab(true);
+    await made.driver.open(`${site}/main`);
+    const { network } = made.driver;
+    const { token } = await network.prepare(parseRequest({ method: "GET", url: `${site}/redirect/slow` }), new Map());
+    const sent = network.send(token, { timeoutMs: 9000, endMarker: null, signal: new AbortController().signal, accounts: [] }).catch((error) => error.message);
+    const gone = () => requests.filter((url) => url === "/redirect/slow").length;
+    const start = gone();
+    await until(() => gone() > start);
+    leave(tabs.idOfWebContents(made.webContentsId));
+    const from = Date.now();
+    await tabs.stopSending();
+    const took = Date.now() - from;
+    const end = await sent;
+    await sleep(1000);
+    check(`${name} stops the request, and its redirect never leaves`, /stopped/.test(end) && took < 5500 && !requests.includes("/redirected"), [end, took]);
+    made.release();
+  }
+  await tabs.stopSending();
 
   // --- Tabs the agent lets go of
   const open = async () => {

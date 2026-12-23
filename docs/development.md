@@ -87,7 +87,9 @@ Seen with Electron 45.8.2 by `npm run e2e:requests`, which fails when one of the
 `src/main/agent/request-sender.ts` rests on this. A request of the agent is a `fetch` of the isolated
 world; interception is on from before it starts until its headers came, or until it was refused, aborted
 and settled. While a page does not answer, interception stays on and the next request of that tab waits.
-Closing a tab waits for that end, 5 s at most, only when a request is on its way.
+Closing a tab, the window or the app waits for that end, 5 s at most, only when a request is on its way.
+The page can read the address of such a request (its CSP events, its resource timings), so once an
+account was read the page that sends counts as much as the site that gets it.
 
 ## Ad engine: timing, cost and failure policy
 

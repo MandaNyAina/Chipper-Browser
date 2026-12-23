@@ -277,3 +277,28 @@ it("knows a text that holds a learned value, and not one that only looks like a 
   expect(masker.knows(UUID)).toBe(false);
   expect(masker.knows("order-12345")).toBe(false);
 });
+
+describe("a text whose end is missing", () => {
+  const masker = knowing("secret/välue-1");
+  it.each([
+    ["the start of a value", "id 7, secret/v", "id 7, [secret]"],
+    ["however short", "id 7, se", "id 7, [secret]"],
+    ["encoded", "id 7, secret%2Fv", "id 7, [secret]"],
+    ["cut within an escape", "id 7, secret%2", "id 7, [secret]"],
+    ["cut within a character", "id 7, secret%2Fv%C3", "id 7, [secret]"],
+    ["in a string of JSON", '"secret\\/v\\u00', '"[secret]'],
+    ["in base64", `id 7, ${Buffer.from("secret/välue-1").toString("base64").slice(0, 11)}`, "id 7, [secret]"],
+    ["a whole one", "id 7, secret/välue-1", `id 7, ${SHOWN}`],
+    ["the start of a short one", "id 7, xy", "id 7, [secret]"],
+    ["nothing of the kind", "id 7, 42", "id 7, 42"],
+    ["the start of one, not at the end", "secret/v 42", "secret/v 42"],
+  ])("%s", (_name, text, expected) => {
+    expect(masker.maskPart(text, ["xyz"])).toBe(expected);
+  });
+
+  it("never shows the start of a secret that a second one overlaps", () => {
+    const both = knowing("abcdefgh-one");
+    both.learn("one-and-two", null);
+    expect(both.maskPart("abcdefgh-one-an", [])).toBe("[secret]");
+  });
+});

@@ -50,6 +50,9 @@ export interface SendOptions {
 /** Values kept from earlier answers, by name. */
 export type Answers = ReadonlyMap<string, { readonly value: string; readonly origin: string }>;
 
+/** Takes a value to hide from now on, and where it is from. */
+export type Learn = (value: string, ref: RequestRef) => void;
+
 type StoredRef = Exclude<RequestRef["ref"], "header" | "answer">;
 
 /** What is done in the page. Each call is short, and fails when the page does not answer. */
@@ -186,9 +189,10 @@ export class RequestSender {
 
   /**
    * Sends what `prepare` looked at, after the requests before it. An {@link UncertainError} says that
-   * a write may have been done; any other error that a read failed, or that nothing left.
+   * a write may have been done; any other error that a read failed, or that nothing left. `learn` is
+   * told each secret before it leaves: the site may repeat it.
    */
-  async send(token: string, options: SendOptions): Promise<Answer> {
+  async send(token: string, options: SendOptions, learn: Learn): Promise<Answer> {
     const ready = this.prepared.get(token);
     this.prepared.delete(token);
     if (ready === undefined) {
@@ -204,7 +208,7 @@ export class RequestSender {
     try {
       await this.waitFor(before, deadline, options.signal);
       this.ensureNotBlocked(ready);
-      const request = await this.resolved(ready);
+      const request = await this.resolved(ready, learn);
       if (this.isClosed || options.signal.aborted) {
         throw new Refusal(`${STOPPED}: ${NOTHING_SENT}`);
       }
@@ -272,7 +276,7 @@ export class RequestSender {
   }
 
   /** The request with its secrets, from the document it was approved in. */
-  private async resolved(ready: Ready): Promise<ResolvedRequest> {
+  private async resolved(ready: Ready, learn: Learn): Promise<ResolvedRequest> {
     const { document, documentUrl, spec } = ready;
     const isCurrent = async (): Promise<boolean> => (await this.deps.page.isCurrent(document)) && this.isShown(documentUrl);
     if (!(await isCurrent())) {
@@ -281,6 +285,11 @@ export class RequestSender {
     const { values, unseen } = await this.valuesOf(ready);
     if (unseen.some(({ at }) => !ready.unseen.has(at))) {
       throw new Refusal(`a value of the page changed since the request was checked: ${NOTHING_SENT}`);
+    }
+    for (const hole of spec.holes) {
+      if ("value" in hole) {
+        learn(values.get(hole.at) ?? "", hole.value);
+      }
     }
     const request = resolveRequest(spec, values);
     if (!(await isCurrent())) {
@@ -444,7 +453,9 @@ class Flight {
       signal.removeEventListener("abort", stop);
     }
     void this.close();
-    await Promise.race([this.ended, sleep(SETTLE_MS)]);
+    const hasEnded = await Promise.race([this.ended.then(() => true), sleep(SETTLE_MS).then(() => false)]);
+    // Then something of it may still come, or leave unseen.
+    this.isBroken ||= !hasEnded;
     throw this.error();
   }
 
@@ -535,7 +546,10 @@ class Flight {
     if (isWrite(this.request.method) && (this.hasLeft || this.isBroken)) {
       return new UncertainError(`${failure}: the result is unknown, do not repeat the request`);
     }
-    return this.hasLeft || this.isBroken ? new Error(failure) : new Refusal(`${failure}: ${NOTHING_SENT}`);
+    if (this.hasLeft) {
+      return new Error(failure);
+    }
+    return this.isBroken ? new Error(`${failure}: it may have been sent`) : new Refusal(`${failure}: ${NOTHING_SENT}`);
   }
 
   private asJson(): string {

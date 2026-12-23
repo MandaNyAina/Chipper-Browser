@@ -182,16 +182,18 @@ function isRef(value: unknown): value is RequestRef {
 }
 
 /** What a request holds besides its address, and which secrets go where the page does not send them. */
-function requestLines({ request }: ActionFacts): string[] {
+function requestLines({ request, pageUrl }: ActionFacts): string[] {
   if (request === null) {
     return [];
   }
   const { spec, unseen } = request;
   const site = originOf(spec.url) ?? "";
+  const page = originOf(pageUrl) ?? "";
   const named = ({ ref, name }: RequestRef): string => `${ref} ${quoted(name)}`;
   // Headers and body: the address is told whole already.
   const fields = fieldsOf(spec).filter(({ at }) => !/^\/(?:path|query)\//u.test(at));
   return [
+    ...(page === site ? [] : [`Sent from a page of ${page}, which can read the address`]),
     ...fields.map(({ label, value }) => `${visible(label)}: ${isRef(value) ? `from the page, ${named(value)}` : quoted(typeof value === "string" ? value : JSON.stringify(value))}`),
     ...unseen.map(({ at, value }) => `The page was not seen sending ${named(value)} to ${site} as ${visible(fields.find((field) => field.at === at)?.label ?? at)}`),
   ];

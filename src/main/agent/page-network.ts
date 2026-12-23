@@ -120,6 +120,8 @@ export class RecordedNetwork implements PageNetwork {
   private learned = new Set<string>();
   private learnedChars = 0;
   private typed: readonly string[] = [];
+  /** Values we sent that are too short for the mask: what holds one is not shown. */
+  private readonly short = new Set<string>();
   /** Whether all that the pages store was learned at the last read. */
   private knowsStores = true;
   private from: readonly string[] = [];
@@ -169,21 +171,25 @@ export class RecordedNetwork implements PageNetwork {
   prepare(spec: RequestSpec, answers: Answers): Promise<Prepared> {
     return this.sender.prepare(spec, answers, async (value) => {
       await this.learnNow();
-      return this.isTyped(value) || this.masker.knows(value);
+      return this.holdsShort(value) || this.masker.knows(value);
     });
   }
 
   send(token: string, options: SendOptions): Promise<Answer> {
-    return this.sender.send(token, options);
+    return this.sender.send(token, options, (value, ref) => {
+      this.learnSent(value, ref);
+    });
   }
 
-  async shown({ url, contentType, text, isCut }: Answer, values: readonly string[]): Promise<ShownAnswer> {
+  async shown({ url, contentType, text, end, isCut }: Answer, values: readonly string[]): Promise<ShownAnswer> {
     // Now: the answer may have changed what the page keeps.
     await this.learnNow();
     const notes = isCut ? ["the answer was too long: its end is missing"] : [];
     if (!this.knowsStores) {
       notes.push(UNCHECKED);
     }
+    // Where it stops, a secret may have begun.
+    const isPart = end !== "closed" || isCut;
     const isText = !text.includes("\0");
     if (!isText) {
       notes.push("the answer is not text: it is not shown");
@@ -191,7 +197,7 @@ export class RecordedNetwork implements PageNetwork {
     const shown = {
       url: this.address(url),
       contentType: this.text(contentType, MAX_NAME_CHARS),
-      text: isText ? this.body(text, "answer", notes) : null,
+      text: isText ? this.body(text, "answer", notes, isPart) : null,
       values: values.map((value) => this.body(value, "answer", notes) ?? SECRET),
       note: notes.length === 0 ? null : [...new Set(notes)].join("; "),
     };
@@ -205,12 +211,12 @@ export class RecordedNetwork implements PageNetwork {
   }
 
   /** The body of a request or of an answer. `null`: it cannot be shown, and `notes` says why. */
-  private body(text: string, what: string, notes: string[]): string | null {
-    if (this.isTyped(text) || showsCard(text)) {
-      notes.push(`the ${what} body holds a card number, or what was typed in a secret field: it is not shown`);
+  private body(text: string, what: string, notes: string[], isPart = false): string | null {
+    if (this.holdsShort(text) || showsCard(text)) {
+      notes.push(`the ${what} body holds a card number, what was typed in a secret field, or a short secret: it is not shown`);
       return null;
     }
-    const masked = this.masker.mask(text);
+    const masked = isPart ? this.masker.maskPart(text, this.unmasked()) : this.masker.mask(text);
     const cut = clipText(masked, MAX_PAGE_TEXT_CHARS);
     if (cut !== masked) {
       notes.push(`the ${what} body is cut`);
@@ -223,6 +229,7 @@ export class RecordedNetwork implements PageNetwork {
       this.masker = new Masker();
       this.learned = new Set();
       this.learnedChars = 0;
+      this.short.clear();
       this.recorder.clear();
     }
   }
@@ -289,6 +296,18 @@ export class RecordedNetwork implements PageNetwork {
     }
   }
 
+  /** A value that a request of ours takes to a site. What the model was already shown of an answer is no secret. */
+  private learnSent(value: string, ref: RequestRef): void {
+    const isShown = ref.ref === "answer" && !this.holdsShort(value) && !this.masker.holds(value);
+    if (value === "" || isShown) {
+      return;
+    }
+    this.learn(value, ref.ref === "answer" ? null : ref);
+    if (!this.masker.knows(value)) {
+      this.short.add(value);
+    }
+  }
+
   private learn(value: string, ref: RequestRef | null): void {
     this.masker.learn(value, ref);
     if (!this.learned.has(value)) {
@@ -331,11 +350,11 @@ export class RecordedNetwork implements PageNetwork {
   /** Its site is always told: a short text typed in a secret field may be a part of the name. */
   private address(url: string): string {
     const { origin } = new URL(url);
-    return this.isTyped(url.slice(origin.length, MAX_READ_CHARS)) ? `${this.masker.mask(origin)}/${SECRET}` : this.maskedText(url, MAX_VALUE_CHARS);
+    return this.holdsShort(url.slice(origin.length, MAX_READ_CHARS)) ? `${this.masker.mask(origin)}/${SECRET}` : this.maskedText(url, MAX_VALUE_CHARS);
   }
 
   private text(text: string, max = MAX_VALUE_CHARS): string {
-    return this.isTyped(text.slice(0, MAX_READ_CHARS)) ? SECRET : this.maskedText(text, max);
+    return this.holdsShort(text.slice(0, MAX_READ_CHARS)) ? SECRET : this.maskedText(text, max);
   }
 
   /** At most `max` characters of the text are looked at, and shown. */
@@ -343,7 +362,13 @@ export class RecordedNetwork implements PageNetwork {
     return text.length > max ? `${this.masker.mask(text, max)}${CUT}` : this.masker.mask(text);
   }
 
-  private isTyped(text: string): boolean {
-    return holdsAny(text, this.typed);
+  /** Whether a text holds what was typed in a secret field, or a short secret we sent. */
+  private holdsShort(text: string): boolean {
+    return holdsAny(text, this.unmasked());
+  }
+
+  /** What the mask may leave, as it is short. */
+  private unmasked(): readonly string[] {
+    return [...this.typed, ...this.short];
   }
 }

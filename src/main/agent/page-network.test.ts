@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_PAGE_TEXT_CHARS } from "../../shared/ax-snapshot";
+import type { RequestRef } from "../../shared/request";
 import { type CookieSeen, type PageStores, RecordedNetwork } from "./page-network";
 import { RequestRecorder } from "./request-recorder";
 
@@ -200,6 +201,24 @@ describe("an answer to a request of ours", () => {
     expect(await network.shown({ ...answer, text: "a hunter22" }, ["hunter22"])).toMatchObject({ text: null, values: ["[secret]"] });
     expect(await network.shown({ ...answer, text: "4111 1111 1111 1111" }, [])).toMatchObject({ text: null });
     expect(await network.shown({ ...answer, text: "a\0b" }, [])).toMatchObject({ text: null });
+  });
+
+  it.each([{ end: "timeout" }, { end: "marker" }, { end: "silent" }, { isCut: true }] as const)("hides the start of a secret at the end of a part: %o", async (more) => {
+    const text = `a ${SESSION.slice(0, 5)}`;
+    expect((await network.shown({ ...answer, ...more, text }, [])).text).toBe("a [secret]");
+    expect((await network.shown({ ...answer, text }, [])).text).toBe(text);
+  });
+
+  it("hides each value that was sent, a short one too, but not an ordinary value of an answer", async () => {
+    await network.send("t", {} as never);
+    const learn = sender.send.mock.lastCall?.[2] as (value: string, ref: RequestRef) => void;
+    learn("sent-value-9", { ref: "meta", name: "nonce" });
+    learn("k7", { ref: "meta", name: "short" });
+    learn("42", { ref: "answer", name: "id" });
+    expect((await network.shown({ ...answer, text: "sent-value-9 42" }, [])).text).toBe("[secret: meta nonce] 42");
+    expect((await network.shown({ ...answer, text: "a k7" }, ["k7"]))).toMatchObject({ text: null, values: ["[secret]"] });
+    add("1", `${SITE}/api?k=k7`, "k7");
+    expect(JSON.stringify(await network.detail("r1"))).not.toContain("k7");
   });
 
   it("tells the sender which kept value is a secret of the page", async () => {

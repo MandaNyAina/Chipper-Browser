@@ -29,6 +29,8 @@ const AHEAD_CHARS = 8192;
 
 /** Of an address, of JSON and scripts, and of HTML. */
 const ESCAPE = /(?:%[\da-f]{2})+|\\(?:u[\da-f]{4}|x[\da-f]{2}|["'\\/bfnrt])|&(?:#\d{1,8}|#x[\da-f]{1,8}|amp|quot|apos|lt|gt);/giu;
+/** At the end of a text, an escape that is cut. */
+const PART_OF_ESCAPE = /(?:%[\da-f]?|\\(?:u[\da-f]{0,3}|x[\da-f]?)?|&(?:#x?[\da-f]{0,8}|[a-z]{0,4}))$/iu;
 const CONTROLS: Readonly<Record<string, string>> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
 const ENTITIES: Readonly<Record<string, string>> = { amp: "&", quot: '"', apos: "'", lt: "<", gt: ">" };
 /** An ordinary id of a database, bare or as in `order_<id>`. */
@@ -338,6 +340,20 @@ export class Masker {
     return result + text.slice(end, Math.max(end, until));
   }
 
+  /**
+   * A text whose end is missing: what may be the start of a secret there is hidden too. `others` are
+   * values that are not learned, being too short.
+   */
+  maskPart(text: string, others: readonly string[]): string {
+    let result = "";
+    let end = 0;
+    for (const span of this.spans(text, others)) {
+      result += text.slice(end, span.start) + this.shown(span.secret);
+      end = span.end;
+    }
+    return result + text.slice(end);
+  }
+
   /** Whether `mask` would hide something. */
   holds(text: string): boolean {
     return this.spans(text).length > 0;
@@ -376,7 +392,7 @@ export class Masker {
   }
 
   /** What to hide, in order. Those that overlap are one, so that no end of a secret is left. */
-  private spans(text: string): Span[] {
+  private spans(text: string, others: readonly string[] | null = null): Span[] {
     const found: Span[] = [];
     const budget: Budget = { left: MIN_WORK + WORK_PER_CHAR * text.length };
     let view: View | null = { text, starts: null, ends: null };
@@ -388,6 +404,10 @@ export class Masker {
         for (const { start, end, secret } of search) {
           found.push({ start: starts?.[start] ?? start, end: ends?.[end - 1] ?? end, secret });
         }
+      }
+      const begun = others === null ? null : this.begunAt(view.text, others, budget);
+      if (begun !== null) {
+        found.push({ start: starts?.[begun] ?? begun, end: text.length, secret: null });
       }
       if (budget.left < 0) {
         return [{ start: 0, end: text.length, secret: null }];
@@ -408,6 +428,37 @@ export class Masker {
       }
     }
     return merged;
+  }
+
+  /** Where a text ends with the start of a secret, or with one and a part of an escape. `null`: it does not. */
+  private begunAt(text: string, others: readonly string[], budget: Budget): number | null {
+    const whole = text.replace(PART_OF_ESCAPE, "");
+    let first: number | null = null;
+    for (const read of new Set([text, whole])) {
+      // The bytes of a character that is not complete are read each by itself.
+      const bytes = /[\u0080-\u00f4]{0,3}$/u.exec(read)?.[0].length ?? 0;
+      for (let left = 0; left <= bytes; left++) {
+        const at = this.startAt(read.slice(0, read.length - left), others, budget);
+        first = at === null ? first : Math.min(at, first ?? at);
+      }
+    }
+    return first;
+  }
+
+  /** The longest end of a text that a secret starts with. From {@link HEAD_CHARS} on, `knownSpans` finds it. */
+  private startAt(text: string, others: readonly string[], budget: Budget): number | null {
+    for (let at = Math.max(0, text.length - HEAD_CHARS); at < text.length && budget.left >= 0; at++) {
+      const end = text.slice(at);
+      const bucket = this.needles.get(end.slice(0, MIN_CHARS));
+      const heads = end.length < MIN_CHARS ? this.needles.keys() : (bucket?.byHead.keys() ?? []);
+      for (const head of [others, heads].flatMap((texts) => [...texts])) {
+        budget.left -= 1;
+        if (head.startsWith(end)) {
+          return at;
+        }
+      }
+    }
+    return null;
   }
 
   /** Ends early once the budget is spent. */

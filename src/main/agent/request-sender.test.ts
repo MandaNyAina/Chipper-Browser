@@ -183,6 +183,10 @@ let browser: FakeBrowser;
 let sender: RequestSender;
 let stop: AbortController;
 let known: Set<string>;
+let learned: [string, RequestRef][];
+const learn = (value: string, ref: RequestRef): void => {
+  learned.push([value, ref]);
+};
 
 beforeEach(() => {
   browser = new FakeBrowser();
@@ -190,6 +194,7 @@ beforeEach(() => {
   browser.sender = sender;
   stop = new AbortController();
   known = new Set();
+  learned = [];
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -200,7 +205,7 @@ const WITH_TOKEN = { headers: { "x-csrf-token": "" }, holes: [at("/headers/x-csr
 const prepare = (request: object = {}, answers: Answers = new Map()): ReturnType<RequestSender["prepare"]> =>
   sender.prepare(parseRequest({ method: "GET", url: API, ...request }), answers, (value) => Promise.resolve(known.has(value)));
 const options = (more: Partial<SendOptions> = {}): SendOptions => ({ timeoutMs: 5000, endMarker: null, signal: stop.signal, accounts: browser.accounts, ...more });
-const send = async (request: object = {}, more: Partial<SendOptions> = {}): Promise<Answer> => sender.send((await prepare(request)).token, options(more));
+const send = async (request: object = {}, more: Partial<SendOptions> = {}): Promise<Answer> => sender.send((await prepare(request)).token, options(more), learn);
 const failureOf = async (work: Promise<unknown>): Promise<Error> => work.then(() => new Error("it did not fail"), (error: unknown) => error as Error);
 /** A pause that tells there is a body, and not which one. */
 const withoutBody = ({ request: { url, method, headers, urlFragment = "" }, ...pause }: Pause): Pause => ({ ...pause, request: { url, method, headers, urlFragment, hasPostData: true } });
@@ -215,8 +220,8 @@ describe("a read", () => {
 
   it("a token serves once", async () => {
     const { token } = await prepare();
-    await sender.send(token, options());
-    expect((await failureOf(sender.send(token, options()))).message).toContain("was not checked");
+    await sender.send(token, options(), learn);
+    expect((await failureOf(sender.send(token, options(), learn))).message).toContain("was not checked");
     expect(browser.left).toHaveLength(1);
   });
 
@@ -245,7 +250,7 @@ describe("a read", () => {
   it("a page that changed since it was prepared sends nothing", async () => {
     const { token } = await prepare();
     browser.isCurrentDocument = false;
-    expect((await failureOf(sender.send(token, options()))).message).toBe("the page changed: nothing was sent");
+    expect((await failureOf(sender.send(token, options(), learn))).message).toBe("the page changed: nothing was sent");
     expect(browser.log).toEqual([]);
   });
 
@@ -511,7 +516,8 @@ describe("stopping", () => {
     await vi.waitFor(() => { expect(browser.left).toHaveLength(1); });
     Object.assign(browser.page, { abort: () => Promise.reject(new Error("no answer")), state: () => Promise.reject(new Error("no answer")) });
     await vi.advanceTimersByTimeAsync(6000);
-    expect((await sending).message).toBeTruthy();
+    // A redirect may still come: nobody can say that nothing was sent.
+    expect((await sending).message).not.toContain("nothing was sent");
     expect(browser.isIntercepting).toBe(true);
     browser.go("https://api.example.com/", "GET", "own-1"); // A hop that comes only now.
     await vi.advanceTimersByTimeAsync(100);
@@ -556,6 +562,24 @@ describe("a write", () => {
     expect(await failureOf(send(POST))).toBeInstanceOf(UncertainError);
   });
 
+  it("so does one that has not ended after a while, even if it was not seen to leave", async () => {
+    vi.useFakeTimers();
+    browser.alter = () => null;
+    const sending = failureOf(send(POST, { timeoutMs: 300 }));
+    Object.assign(browser.page, { abort: () => Promise.resolve() }); // The page does not let go of it.
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(await sending).toBeInstanceOf(UncertainError);
+  });
+
+  it("and such a read is not told as not sent", async () => {
+    vi.useFakeTimers();
+    browser.alter = () => null;
+    Object.assign(browser.page, { abort: () => Promise.resolve() });
+    const sending = failureOf(send({}, { timeoutMs: 300 }));
+    await vi.advanceTimersByTimeAsync(6000);
+    expect((await sending).message).toContain("may have been sent");
+  });
+
   it("so does an answer without a pause", async () => {
     browser.alter = () => {
       browser.answer();
@@ -590,8 +614,19 @@ describe("references", () => {
     const prepared = await prepare(WITH_TOKEN);
     expect(prepared.facts.unseen).toEqual([]);
     expect(JSON.stringify(prepared)).not.toContain(TOKEN);
-    await sender.send(prepared.token, options());
+    await sender.send(prepared.token, options(), learn);
     expect(browser.request?.headers).toEqual({ "x-csrf-token": TOKEN });
+  });
+
+  it("each value is told to the masker before anything is sent, a short one too", async () => {
+    browser.meta = "ab1";
+    const { token } = await prepare(WITH_TOKEN);
+    learned = [];
+    browser.before = (method) => {
+      if (method === "Fetch.enable") expect(learned).toEqual([["ab1", META]]);
+    };
+    await sender.send(token, options(), learn);
+    expect(learned).toHaveLength(1);
   });
 
   it("a missing one is told", async () => {
@@ -602,7 +637,7 @@ describe("references", () => {
   it("an unseen token to its own site asks, then is sent", async () => {
     const prepared = await prepare(WITH_TOKEN);
     expect(prepared.facts.unseen).toEqual([{ at: "/headers/x-csrf-token", value: META }]);
-    await sender.send(prepared.token, options());
+    await sender.send(prepared.token, options(), learn);
     expect(browser.request?.headers).toEqual({ "x-csrf-token": TOKEN });
   });
 
@@ -643,7 +678,7 @@ describe("references", () => {
     seenAt(SITE, "/headers/x-csrf-token");
     const { token } = await prepare(WITH_TOKEN);
     browser.meta = "another-value-1";
-    expect((await failureOf(sender.send(token, options()))).message).toContain("nothing was sent");
+    expect((await failureOf(sender.send(token, options(), learn))).message).toContain("nothing was sent");
     expect(browser.log).toEqual([]);
   });
 

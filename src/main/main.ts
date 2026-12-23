@@ -17,6 +17,7 @@ import { type PanelDeps, panelState } from "./agent/panel-bridge";
 import { describeError, errorCode } from "./fs-util";
 import { BridgeHandler, type BridgeReply } from "./bridge-handler";
 import { denyPermissions, refuseCertificates, refuseDownloads, type PolicySession } from "./permissions";
+import { Quitting } from "./quitting";
 import { guardContents } from "./web-contents-policy";
 import { registerChipperScheme, serveChipperScheme } from "./protocol";
 import { RequestFilter } from "./request-filter";
@@ -324,20 +325,26 @@ async function main(): Promise<void> {
   });
   tabs.create();
 
-  let flushed = false;
-  app.on("before-quit", (event) => {
-    if (!flushed) {
-      event.preventDefault();
+  const quitting = new Quitting(
+    () => {
       ads.stop();
       blocklist.dispose();
+      // Before the tabs of the agent are given up: this one has a limit of its own.
+      const requests = tabs.stopSending();
       // Stopped first, so that what the task did is saved, then the process goes.
       coordinator.stop();
       host.stop();
-      void Promise.all([history.flush(), settledWithin(coordinator.flush(), AGENT_QUIT_MS)]).finally(() => {
-        flushed = true;
-        app.quit();
-      });
-    }
+      return Promise.allSettled([history.flush(), requests, settledWithin(coordinator.flush(), AGENT_QUIT_MS)]);
+    },
+    () => {
+      app.quit();
+    },
+  );
+  app.on("before-quit", (event) => {
+    quitting.onBeforeQuit(event);
+  });
+  appWindow.window.on("close", (event) => {
+    quitting.onWindowClose(event);
   });
   app.on("window-all-closed", () => {
     app.quit();
