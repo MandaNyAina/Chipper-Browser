@@ -109,6 +109,12 @@ export function actionOf(call: ToolCall): string {
       return `Ask: ${visible(call.question)}`;
     case "save_report":
       return `Save the report ${quoted(call.title)}`;
+    case "list_actions":
+      return "Look at the saved actions and tests";
+    case "run_action": {
+      const values = Object.entries(call.values).map(([name, value]) => `${visible(name)}: ${quoted(value)}`);
+      return `Run a saved action or test${values.length === 0 ? "" : ` with ${values.join(", ")}`}`;
+    }
   }
 }
 

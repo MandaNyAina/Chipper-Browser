@@ -107,6 +107,9 @@ describe("parseToolArgs", () => {
       ["ask_user", { question: "Log in, then tell me." }],
       ["save_report", { title: "Prices", markdown: "# Prices\n" }],
       ["remember", { note: "Prefers euros." }],
+      ["list_actions", {}],
+      ["run_action", { id: "a1" }, { id: "a1", values: {} }],
+      ["run_action", { id: "a1", values: { order: "#1002", "période": "a\nb", empty: "" } }],
     ];
     for (const [name, args, expected] of cases) {
       expect(parseToolArgs(name, args)).toEqual({ name, ...(expected ?? args) });
@@ -152,6 +155,16 @@ describe("parseToolArgs", () => {
       ["save_report", { title: "a\nb", markdown: "x" }],
       ["save_report", { title: "t", markdown: "é".repeat(600 * 1024) }],
       ["remember", { note: "" }],
+      ["list_actions", { kind: "test" }],
+      ["run_action", {}],
+      ["run_action", { id: "" }],
+      ["run_action", { id: "a1", values: [] }],
+      ["run_action", { id: "a1", values: null }],
+      ["run_action", { id: "a1", values: { order: 2 } }],
+      ["run_action", { id: "a1", values: { order: "a\u0000" } }],
+      ["run_action", { id: "a1", values: { order: "a".repeat(8193) } }],
+      ["run_action", { id: "a1", values: Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`p${String(i)}`, ""])) }],
+      ["run_action", { id: "a1", steps: [] }],
     ];
     for (const [name, args] of bad) {
       expect(() => parseToolArgs(name, args), `${name} ${Object.keys(args).join()}`).toThrow();

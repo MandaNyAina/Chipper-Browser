@@ -52,6 +52,15 @@ interface ReplaysDeps {
   readonly changed: () => void;
 }
 
+/** How a replay ended. */
+export interface Performed {
+  readonly result: RunResult;
+  /** Why the result could not be kept. */
+  readonly problem: string | null;
+  /** Its tab was closed before the end. */
+  readonly isTabClosed: boolean;
+}
+
 export const NO_ENTRY = "This entry no longer exists.";
 
 export class Replays {
@@ -85,10 +94,10 @@ export class Replays {
   }
 
   /**
-   * Replays an entry and keeps its result. `problem` tells why the result could not be kept. Throws a
-   * {@link LibraryError} when there is no entry to replay: nothing was done then.
+   * Replays an entry and keeps its result. Throws a {@link LibraryError} when there is no entry to
+   * replay: nothing was done then.
    */
-  async perform(run: Run, id: string, values: Readonly<Record<string, string>>): Promise<{ result: RunResult; problem: string | null }> {
+  async perform(run: Run, id: string, values: Readonly<Record<string, string>>): Promise<Performed> {
     const { allowLoopback, approvals, library, openTab, settings, uncertain } = this.deps;
     try {
       const entry = (await library?.get(id)) ?? null;
@@ -108,13 +117,15 @@ export class Replays {
           this.update(run, { step });
         },
       });
+      const isTabClosed = run.tab?.closed() === true;
       run.tab?.release();
+      run.tab = null; // It may stay as the user's, and a task goes on after its entry.
       const problem = await library.setLastRun(id, result).then(
         () => null,
         (error: unknown) => `The result could not be saved. ${error instanceof LibraryError ? error.message : ""}`.trim(),
       );
       this.end(run, entry, result);
-      return { result, problem };
+      return { result, problem, isTabClosed };
     } catch (error) {
       if (this.shown?.view.runId === run.id) {
         this.shown = null;

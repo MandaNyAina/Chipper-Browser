@@ -181,8 +181,8 @@ describe("serveAgent", () => {
     await port.waitFor("done");
     expect([...model.offered].sort()).toEqual(
       [
-        "ask_user", "click", "expect", "go_back", "ls", "open_url", "press_key", "read", "read_file", "read_text",
-        "remember", "save_report", "screenshot", "scroll", "select", "snapshot", "type", "wait",
+        "ask_user", "click", "expect", "go_back", "list_actions", "ls", "open_url", "press_key", "read", "read_file", "read_text",
+        "remember", "run_action", "save_report", "screenshot", "scroll", "select", "snapshot", "type", "wait",
       ].sort(),
     );
     const results = toolMessages(model);
@@ -225,6 +225,7 @@ describe("serveAgent", () => {
     const system = transcript((model.seen[0] ?? []).filter((m) => m.type === "system"));
     expect(system).toContain("/browser/SKILL.md");
     expect(system).toContain("/report/SKILL.md");
+    expect(system).toContain("/e2e-testing/SKILL.md");
     const [report, escape, listing] = toolMessages(model).map((m) => m.text);
     expect(report).toContain("save_report");
     expect(escape).not.toContain("devDependencies");

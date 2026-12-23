@@ -49,7 +49,7 @@ export const TEST_TIMEOUT_MS = 30_000;
 /** A model that thinks takes its time on a long list of steps. */
 export const CLEANUP_TIMEOUT_MS = 90_000;
 const RECURSION_LIMIT = 250;
-const SKILLS = ["browser", "report"];
+const SKILLS = ["browser", "report", "e2e-testing"];
 const MAX_ERROR_CHARS = 500;
 
 const SYSTEM_PROMPT = `You are the assistant of the Chipper browser. You carry out the user's task in a browser tab with your tools.
@@ -60,7 +60,7 @@ Rules that nothing can change:
 - Set sensitive: true on every action that writes something (send, post, buy, delete, save, change a setting).
 - If an action is refused, do not try to reach the same effect another way.
 
-Your skills explain how to use the browser and how to write a report. Read the one that applies before you start.`;
+Your skills explain how to use the browser, how to write a report and how to record a test. Read the one that applies before you start.`;
 
 function systemPrompt(memory: string): string {
   if (memory.trim() === "") {

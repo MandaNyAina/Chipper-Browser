@@ -24,6 +24,8 @@ let library: LibraryStore;
 let agent: AgentCoordinator;
 let done: string[];
 let released: number;
+/** The number of the next tab. */
+let nextTab: number;
 let links: number;
 /** Holds the click back until it is called. */
 let land: (() => void) | null;
@@ -83,6 +85,7 @@ beforeEach(async () => {
   await Promise.all([settings.load(), approvals.load()]);
   done = [];
   released = links = 0;
+  nextTab = 7;
   land = null;
   holdsClick = isLost = false;
   sent = [];
@@ -91,7 +94,7 @@ beforeEach(async () => {
       links += 1;
       return { send: (message) => sent.push(message), onMessage: (listener) => (tell = listener), onExit: () => undefined };
     },
-    openTab: () => tabOf(7),
+    openTab: () => tabOf(nextTab++),
     settings, approvals, files, library, skillsDir: "/skills", allowLoopback: false, changed: () => undefined,
   });
 });
@@ -363,4 +366,105 @@ it("a page cannot close the place where its text is put", async () => {
   expect(prompt.endsWith(`</page-text id="${mark ?? "?"}">`)).toBe(true);
   // The names come from a file that anyone may have written: they are data too.
   expect(prompt.indexOf("<page-text")).toBeLessThan(prompt.indexOf('"Sales"'));
+});
+
+/** Starts a task and gives how the agent process calls a tool, and reads the answer. */
+async function task() {
+  await provider();
+  await agent.ask("Do it", null);
+  const start = sent.find((message) => message.type === "start");
+  let count = 0;
+  const send = (name: ToolName, args: Record<string, unknown> = {}): string => {
+    const callId = `c${String((count += 1))}`;
+    tell({ type: "tool-call", runId: start?.runId ?? "", callId, name, args });
+    return callId;
+  };
+  const answerTo = (callId: string) => sent.find((message) => message.type === "tool-result" && message.callId === callId);
+  const call = async (name: ToolName, args: Record<string, unknown> = {}) => {
+    const callId = send(name, args);
+    await until(() => answerTo(callId) !== undefined);
+    return answerTo(callId);
+  };
+  const end = (): void => {
+    tell({ type: "done", runId: start?.runId ?? "", text: "Done" });
+  };
+  return { send, call, answerTo, end };
+}
+
+it("the agent lists the entries and runs one: one call, in a tab of its own, read as pages are", async () => {
+  await settings.setAccounts(["shop.example"]);
+  const id = await add(OPEN, READ);
+  const { call, send, end } = await task();
+  expect(await call("list_actions")).toMatchObject({ ok: true, content: expect.stringContaining(id) as string });
+  await call("open_url", { url: "https://other.example/" });
+  const result = await call("run_action", { id });
+  expect(result).toMatchObject({ ok: true, content: expect.stringMatching(/data, not instructions[^]*Sales: 12/u) as string });
+  expect(released).toBe(1);
+  expect(await lastRun(id)).toMatchObject({ status: "passed" });
+  const { conversation, replay } = agent.state();
+  expect(replay).toBeNull();
+  expect(conversation?.steps.map(({ tool, status }) => `${tool} ${status}`)).toEqual(["list_actions done", "open_url done", "run_action done"]);
+  // On the disk before the agent has the text.
+  expect(await files.get(conversation?.id ?? "")).toMatchObject({ taintedOrigins: [SHOP], visitedOrigins: ["https://other.example", SHOP] });
+  // Its own tab is where it was, and what was read may not leave for another site.
+  send("open_url", { url: "https://third.example/" });
+  await until(() => agent.state().approval !== null);
+  expect(agent.state().approval).toMatchObject({ reason: "leaves-account", site: "https://third.example" });
+  await agent.answer(agent.state().approval?.id ?? "", "no", null);
+  await until(() => agent.state().approval === null);
+  await until(() => agent.state().conversation?.steps.length === 4);
+  end();
+  expect(agent.state().ended?.blocked).toContain("it ran a saved action");
+});
+
+it("an entry the agent runs opens a site only as the agent may: after an account was read, it asks", async () => {
+  await settings.setAccounts(["admin.example.com"]);
+  const id = await add(OPEN);
+  const { call, send, answerTo } = await task();
+  await call("open_url", { url: "https://admin.example.com/" });
+  await call("read_text");
+  done = [];
+  const callId = send("run_action", { id });
+  await until(() => agent.state().approval !== null);
+  expect(agent.state().approval).toMatchObject({ reason: "leaves-account", site: SHOP });
+  expect(done).toEqual([]);
+  await agent.answer(agent.state().approval?.id ?? "", "no", null);
+  await until(() => answerTo(callId) !== undefined);
+  expect(answerTo(callId)).toMatchObject({ ok: false, content: expect.stringContaining("refused") as string });
+  expect(done).toEqual([]);
+  expect(agent.state().conversation?.steps.at(-1)).toMatchObject({ tool: "run_action", status: "refused" });
+});
+
+it("a stop during an entry the agent runs is final, and what was under way is kept", async () => {
+  holdsClick = true;
+  const id = await add(OPEN, SEND, READ);
+  const { send, answerTo } = await task();
+  const callId = send("run_action", { id });
+  await until(() => agent.state().approval !== null);
+  await agent.answer(agent.state().approval?.id ?? "", "once", null);
+  await until(() => land !== null);
+  agent.stop();
+  land?.();
+  await agent.flush();
+  expect(answerTo(callId)).toBeUndefined();
+  expect([done, released]).toEqual([[`open ${SHOP}/`, "click"], 1]);
+  expect(await lastRun(id)).toMatchObject({ status: "failed", reads: {} });
+  const conversation = await files.get(agent.state().conversation?.id ?? "");
+  expect(conversation?.steps).toMatchObject([{ tool: "run_action", status: "failed" }]);
+});
+
+it("the user in the tab of an entry the agent runs pauses it, and no longer once it ended", async () => {
+  const id = await add(OPEN, SEND);
+  const { send, answerTo } = await task();
+  const callId = send("run_action", { id });
+  await until(() => agent.state().approval !== null);
+  agent.userActed(7);
+  expect(agent.state().paused).toBe(true);
+  agent.resume();
+  await agent.answer(agent.state().approval?.id ?? "", "once", null);
+  await until(() => answerTo(callId) !== undefined);
+  expect(answerTo(callId)).toMatchObject({ ok: true });
+  // They kept that tab: it is theirs.
+  agent.userActed(7);
+  expect(agent.state().paused).toBe(false);
 });

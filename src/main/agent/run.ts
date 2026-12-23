@@ -32,7 +32,7 @@ export class Run implements RunControl {
   link: AgentLink | null = null;
   tools: ToolRunner | null = null;
   calls = 0;
-  /** The tab of a replay. That of a task is the conversation's, which outlives it. */
+  /** The tab of the entry being replayed, by itself or within a task. That of a task is the conversation's. */
   tab: AgentTab | null = null;
   /** The tool calls so far, one after the other. Never rejects. */
   work: Promise<void> = Promise.resolve();

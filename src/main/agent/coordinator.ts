@@ -23,6 +23,7 @@ import type { LibraryStore } from "../stores/library-store";
 import { Asides, type Usage } from "./asides";
 import { type AgentTab, StoppedError, TabClosedError } from "./gate";
 import { type ApprovalRequest, visible } from "./look";
+import { LibraryTools } from "./library-tools";
 import { NO_ENTRY, type Origins, Replays, type ReplayView } from "./replays";
 import { Run } from "./run";
 import { Saver } from "./saver";
@@ -63,7 +64,7 @@ export interface CoordinatorDeps {
   readonly approvals: ApprovalStore;
   readonly files: AgentFiles;
   /** Without it, nothing can be saved or replayed. */
-  readonly library?: Pick<LibraryStore, "add" | "get" | "setLastRun">;
+  readonly library?: Pick<LibraryStore, "add" | "get" | "list" | "setLastRun">;
   readonly skillsDir: string;
   /** Tests only: lets the agent reach pages served on this computer. */
   readonly allowLoopback: boolean;
@@ -514,6 +515,7 @@ export class AgentCoordinator {
       {
         ...this.deps,
         trace: this.recorder,
+        library: new LibraryTools({ ...this.deps, trace: this.recorder, replay: (id, values) => this.replays.perform(run, id, values) }),
         uncertain: this.uncertain,
         tab: () => this.tab,
         openTab: () => (this.tab = this.deps.openTab()),

@@ -14,6 +14,7 @@ import type { AgentSettingsStore } from "../stores/agent-settings-store";
 import type { ApprovalStore } from "../stores/approval-store";
 import { type BrowserDriver, type Inspected, mayHaveHappened, Refusal, UncertainError } from "./driver";
 import { accountsOf, type AgentTab, Gate, loadFailure, messageOf, RefusedError, type RunControl, StoppedError, TabClosedError } from "./gate";
+import type { LibraryTools } from "./library-tools";
 import { type Look, stepFor } from "./look";
 
 export interface ToolDeps {
@@ -25,6 +26,7 @@ export interface ToolDeps {
   readonly uncertain?: Set<string>;
   /** Told of everything that was done. */
   readonly trace: TraceRecorder;
+  readonly library: LibraryTools;
   /** The tab of the run, or `null` before its first page. */
   tab(): AgentTab | null;
   openTab(): AgentTab;
@@ -48,6 +50,8 @@ interface Result {
   readonly image?: string;
   /** Added to the step. */
   readonly note?: string;
+  /** Absent: it was done. */
+  readonly status?: Step["status"];
 }
 
 const STALE = "this ref is stale: take a new snapshot";
@@ -87,12 +91,12 @@ export class ToolRunner {
     const seen: { look: Look | null } = { look: null };
     this.showTrace();
     try {
-      const { content, image = null, note } = await this.perform(call, (look) => {
+      const { content, image = null, note, status = "done" } = await this.perform(call, (look) => {
         seen.look = look;
       });
       this.gate.noteVisit();
       this.showTrace();
-      return { ok: true, content, image, step: stepFor(call, seen.look, this.gate.site(), "done", note) };
+      return { ok: status === "done", content, image, step: stepFor(call, seen.look, this.siteOf(call), status, note) };
     } catch (error) {
       if (error instanceof StoppedError || error instanceof TabClosedError) {
         throw error;
@@ -103,8 +107,13 @@ export class ToolRunner {
       const content = messageOf(error);
       const isRefused = error instanceof RefusedError;
       const note = error instanceof UncertainError ? "it may have been done: the result is unknown" : content;
-      return { ok: false, content, image: null, step: stepFor(call, seen.look, this.gate.site(), isRefused ? "refused" : "failed", note) };
+      return { ok: false, content, image: null, step: stepFor(call, seen.look, this.siteOf(call), isRefused ? "refused" : "failed", note) };
     }
+  }
+
+  /** An entry runs in another tab than the conversation's, on sites of its own. */
+  private siteOf({ name }: ToolCall): string | null {
+    return name === "list_actions" || name === "run_action" ? null : this.gate.site();
   }
 
   private async perform(call: ToolCall, saw: (look: Look) => void): Promise<Result> {
@@ -146,6 +155,10 @@ export class ToolRunner {
         await this.gate.pass(call, saw, () => Promise.resolve({ facts: this.gate.facts("remember", {}), inspected: null, driver: null }));
         await this.deps.files.appendMemory(call.note);
         return { content: "The note was saved." };
+      case "list_actions":
+        return { content: await this.deps.library.list() };
+      case "run_action":
+        return this.deps.library.run(call.id, call.values);
       case "open_url":
         await this.gate.pass(call, saw, () => Promise.resolve(this.gate.lookAtAddress(call.url)));
         await this.open(call.url);
