@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AxNode } from "./ax-snapshot";
 import { fill, type Target } from "./library";
-import { matches, targetOf } from "./target";
+import { matches, rowCells, targetOf } from "./target";
 
 const SITE = "https://shop.example";
 
@@ -56,6 +56,8 @@ function replayed(target: Target): Target {
 
 const row = (cells: readonly Tree[], button = "Delete"): Tree => el("row", "", [...cells.map((cell) => el("cell", "", [cell])), el("cell", "", [el("button", button, [text(button)])])]);
 
+const remove = el("button", "Delete", [text("Delete")]);
+
 describe("targetOf and matches", () => {
   it("describe an element by its role, name, zones and frame, and find it again", () => {
     const nodes = page([el("heading", "Orders"), el("dialog", "Refund", [el("form", "Amount", [el("region", "", [el("button", "Send")])])])]);
@@ -72,56 +74,136 @@ describe("targetOf and matches", () => {
   it("a repeated button needs its row", () => {
     const nodes = page([el("table", "", [row([text("Order 1")]), row([text("Order 12")])])]);
     const target = described(nodes, named(nodes, "Delete", 1));
-    expect(target.row).toBe("Order 12 Delete");
+    expect(target.row).toBe("Order 12");
     expect(matches(nodes, target)).toEqual([named(nodes, "Delete", 1)]);
-    expect(matches(nodes, { ...target, row: "Order 1 Delete" })).toEqual([named(nodes, "Delete", 0)]);
+    expect(matches(nodes, { ...target, row: "Order 1" })).toEqual([named(nodes, "Delete", 0)]);
   });
 
   it("a row that is gone is not taken for one that contains its text", () => {
-    const before = page([el("list", "", [el("listitem", "", [text("Smith"), el("button", "Delete", [text("Delete")])]), el("listitem", "", [text("Bob"), el("button", "Delete", [text("Delete")])])])]);
-    const target = described(before, named(before, "Delete"));
-    const after = page([el("list", "", [el("listitem", "", [text("John Smith"), el("button", "Delete", [text("Delete")])]), el("listitem", "", [text("Bob"), el("button", "Delete", [text("Delete")])])])]);
-    expect(matches(after, target)).toEqual([]);
+    const people = (...names: string[]): AxNode[] => page(names.map((name) => el("listitem", "", [text(name), remove])));
+    const before = people("Smith", "Bob");
+    expect(matches(people("John Smith", "Bob"), described(before, named(before, "Delete")))).toEqual([]);
   });
 
   it("the row is told even when it is the only one: another single row is not it", () => {
     const one = page([row([text("Order 1"), text("Paid")])]);
     const target = described(one, named(one, "Delete"));
-    expect(target.row).toBe("Order 1 Paid Delete");
+    expect(target.row).toBe("Order 1 Paid");
     expect(matches(page([row([text("Order 2"), text("Paid")])]), target)).toEqual([]);
   });
 
-  it("a cell that tells the rows apart stands for its row, whatever changes beside it", () => {
-    const orders = (...cells: readonly (readonly string[])[]): AxNode[] => page([el("table", "", cells.map((one) => row(one.map(text))))]);
-    const nodes = orders(["Order 1001", "9 €", "Paid", "2 days ago", "3"], ["Order 1002", "8 €", "New", "1 day ago", "4"], ["Order 1003", "7 €", "New", "5 days ago", "5"]);
+  it("no cell is ever guessed to name the row, however unique it is", () => {
+    const states = ["Paid", "New", "Sent", "Lost"];
+    const nodes = page([el("table", "", states.map((state, index) => row([text(`Order 100${String(index)}`), text(state)])))]);
     const target = described(nodes, named(nodes, "Delete"));
-    // "Paid" is alone in its row, but its column repeats: tomorrow it may be in another one.
-    expect(target.row).toBe("Order 1001");
-    const later = orders(["Order 1003", "9 €", "Paid", "2 days ago", "3"], ["Order 1001", "12 €", "Sent", "3 days ago", "1"]);
+    expect(target).toMatchObject({ row: "Order 1000 Paid" });
+    expect(target.column).toBeUndefined();
+    // One cell of a row is not its text.
+    expect(matches(nodes, { ...target, row: "Paid" })).toEqual([]);
+    expect(matches(nodes, { ...target, row: "Order 1000" })).toEqual([]);
+  });
+
+  const orders = (...rows: readonly (readonly [string, string, string])[]): AxNode[] =>
+    page([
+      el("table", "", [
+        el("row", "", ["Order", "Client", "Seller", "Action"].map((name) => el("columnheader", name, [text(name)]))),
+        ...rows.map(([order, client, seller]) =>
+          el("row", "", [el("rowheader", order, [text(order)]), el("cell", "", [text(client)]), el("cell", "", [text(seller)]), el("cell", "", [remove])]),
+        ),
+      ]),
+    ]);
+
+  it("a row header stands for its row, whatever changes beside it", () => {
+    const nodes = orders(["1001", "Ann", "Bob"], ["1002", "Bob", "Ann"]);
+    const target = described(nodes, named(nodes, "Delete"));
+    expect(target).toMatchObject({ row: "1001", column: "Order" });
+    const later = orders(["1002", "Ann", "Bob"], ["1001", "Cid", "Cid"]);
     expect(matches(later, target)).toEqual([named(later, "Delete", 1)]);
-    expect(matches(orders(["Order 10012", "9 €", "Paid", "2 days ago", "3"]), target)).toEqual([]);
-    expect(matches(orders(["See Order 1001", "9 €", "Paid", "2 days ago", "3"]), target)).toEqual([]);
+    // A header that two rows share names neither.
+    const twice = orders(["1001", "Ann", "Bob"], ["1001", "Bob", "Ann"]);
+    expect(described(twice, named(twice, "Delete"))).toMatchObject({ row: "1001 Ann Bob" });
+    expect(described(twice, named(twice, "Delete")).column).toBeUndefined();
   });
 
-  it("two rows are too few to tell which cell names them", () => {
-    const nodes = page([row([text("Order 1001"), text("Paid")]), row([text("Order 1002"), text("New")])]);
-    expect(described(nodes, named(nodes, "Delete")).row).toBe("Order 1001 Paid Delete");
+  it("with a column, only the cell of that column is compared", () => {
+    const nodes = orders(["1001", "Ann", "Bob"], ["1002", "Bob", "Ann"]);
+    const target: Target = { role: "button", name: "Delete", within: [], frame: SITE, row: "Bob", column: "Client" };
+    expect(matches(nodes, target)).toEqual([named(nodes, "Delete", 1)]);
+    expect(matches(nodes, { ...target, column: "Seller" })).toEqual([named(nodes, "Delete", 0)]);
+    for (const other of [{ column: "Price" }, { column: "1" }, { row: "Bo" }, { row: "1002 Bob Ann" }]) {
+      expect(matches(nodes, { ...target, ...other })).toEqual([]);
+    }
+    const bare = page([el("table", "", [row([text("1001"), text("Ann")]), row([text("Ann"), text("Bob")])])]);
+    expect(matches(bare, { ...target, row: "Ann", column: "1" })).toEqual([named(bare, "Delete", 0)]);
   });
 
-  it("the shortest cell wins, and amounts, dates and small numbers never do", () => {
-    const nodes = page(["1", "2", "3"].map((n) => row([text(`Customer number ${n}`), text(`#100${n}`), text(`${n},00 €`), text(`2026-01-0${n}`), text(n)])));
-    expect(described(nodes, named(nodes, "Delete")).row).toBe("#1001");
-    const plain = page(["1", "2", "3"].map((n) => row([text(`${n}.50 USD`), text(`Jan ${n}, 2026`)])));
-    expect(described(plain, named(plain, "Delete")).row).toBe("1.50 USD Jan 1, 2026 Delete");
+  it("the cells of a row are told with their columns, and whether each is enough", () => {
+    const nodes = orders(["1001", "Ann", "Bob"], ["1002", "Ann", "Cid"]);
+    expect(rowCells(nodes, named(nodes, "Delete"))).toEqual([
+      { column: "Order", text: "1001", isUnique: true },
+      { column: "Client", text: "Ann", isUnique: false },
+      { column: "Seller", text: "Bob", isUnique: true },
+    ]);
+    // Same headers, a number as a header, and another number of cells: the index then.
+    const head = (...names: string[]): Tree => el("row", "", names.map((name) => el("columnheader", name, [text(name)])));
+    const odd = page([el("table", "", [head("Name", "Name", "2024", ""), row([text("a"), text("b"), text("c")])])]);
+    expect(rowCells(odd, named(odd, "Delete")).map(({ column }) => column)).toEqual(["0", "1", "2"]);
+    const short = page([el("table", "", [head("Name"), row([text("a")])])]);
+    expect(rowCells(short, named(short, "Delete")).map(({ column }) => column)).toEqual(["0"]);
+    const list = page([el("listitem", "", [text("a"), remove])]);
+    expect(rowCells(list, named(list, "Delete"))).toEqual([]);
+    const secret = page([row([el("StaticText", "x", [], { redacted: true })])]);
+    expect(rowCells(secret, named(secret, "Delete"))).toEqual([]);
+    const card = page([row([text("4111 1111 1111 1111"), text("Ann")])]);
+    expect(rowCells(card, named(card, "Delete")).map((cell) => cell.text)).toEqual(["Ann"]);
   });
 
-  it("a text block stands for its list item, but a part of a line does not", () => {
-    const button = el("button", "Delete", [text("Delete")]);
-    const blocks = page(["Ann", "Bob", "Cid"].map((name) => el("listitem", "", [el("paragraph", "", [text(name), el("strong", "", [text("Smith")])]), el("paragraph", "", [text("since 2020")]), button])));
-    const target = described(blocks, named(blocks, "Delete"));
-    expect(target.row).toBe("Ann Smith");
-    const line = page([el("listitem", "", [text("Mary"), el("generic", "", [text("Ann Smith")]), button])]);
-    expect(matches(line, target)).toEqual([]);
+  it("the text of controls does not name a row: the row around it does", () => {
+    const actions = el("list", "", [el("listitem", "", [el("button", "Edit", [text("Edit")]), text("|"), remove])]);
+    const nodes = page([row([text("Order 1")], "Open"), el("row", "", [el("cell", "", [text("Order 2")]), el("cell", "", [actions])])]);
+    expect(described(nodes, named(nodes, "Delete")).row).toBe("Order 2 |");
+    const links = page([el("row", "", [el("cell", "", [text("Order 2")]), el("cell", "", [el("listitem", "", [el("link", "Edit", [text("Edit")]), el("link", "Delete", [text("Delete")])])])])]);
+    expect(described(links, named(links, "Delete")).row).toBe("Order 2 Edit");
+    const inner = page(["1", "2"].map((n) => row([text(`Order ${n}`), el("listitem", "", [text("Actions"), el("button", "Go", [text("Go")])])])));
+    expect(described(inner, named(inner, "Go", 1)).row).toBe("Order 2 Actions");
+    const alone = page([el("listitem", "", [remove])]);
+    expect(targetOf(alone, named(alone, "Delete"))).toBeNull();
+  });
+
+  it("a link alone in its list item is named by itself, until its row says more", () => {
+    const menu = page(["Home", "Settings"].map((name) => el("listitem", "", [el("link", name, [text(name)])])));
+    const target = described(menu, named(menu, "Settings"));
+    expect(target.row).toBe("Settings");
+    expect(matches(menu, target)).toEqual([named(menu, "Settings")]);
+    expect(matches(page([el("listitem", "", [text("Ann"), el("link", "Settings", [text("Settings")])])]), target)).toEqual([]);
+  });
+
+  it("a target without a row is not in one", () => {
+    const bare = page([el("button", "Delete")]);
+    const target = described(bare, named(bare, "Delete"));
+    expect(target.row).toBeUndefined();
+    for (const role of ["row", "listitem", "article", "LayoutTableRow"]) {
+      expect(matches(page([el(role, "", [text("Order 2"), remove])]), target)).toEqual([]);
+      expect(matches(page([el(role, "", [remove])]), target)).toEqual([]);
+    }
+  });
+
+  it("an article is a row", () => {
+    const nodes = page(["Post 1", "Post 2"].map((name) => el("article", "", [text(name), remove])));
+    expect(described(nodes, named(nodes, "Delete", 1)).row).toBe("Post 2");
+  });
+
+  it("a row that cannot be read may be the right one too", () => {
+    const readable = row([text("Order 1")]);
+    const before = page([readable]);
+    const target = described(before, named(before, "Delete"));
+    for (const other of [row([el("StaticText", "x", [], { redacted: true })]), row([text("x".repeat(5000))])]) {
+      expect(matches(page([readable, other]), target)).toHaveLength(2);
+      expect(matches(page([readable, other]), { ...target, column: "0" })).toHaveLength(2);
+      expect(matches(page([other]), target)).toEqual([]);
+      const nodes = page([other]);
+      expect(targetOf(nodes, named(nodes, "Delete"))).toBeNull();
+    }
   });
 
   it("several matches when the row does not help", () => {
@@ -131,17 +213,26 @@ describe("targetOf and matches", () => {
     expect(matches(bare, described(bare, named(bare, "Delete")))).toHaveLength(2);
   });
 
+  it("a card number is seen inside a longer run of digits", () => {
+    for (const name of ["Ref 9 4111 1111 1111 1111", "4111111111111111 12 34", "00004111111111111111000", "4222222222222"]) {
+      const nodes = page([el("button", name)]);
+      expect(targetOf(nodes, named(nodes, name))).toBeNull();
+    }
+    const nodes = page([el("button", "Order 123456789012")]);
+    expect(targetOf(nodes, named(nodes, "Order 123456789012"))).not.toBeNull();
+  });
+
   it("braces in a row come back as they were", () => {
     const nodes = page([row([text("Hi {name}")]), row([text("Hi {{x}}")])]);
     const target = described(nodes, named(nodes, "Delete"));
-    expect(target.row).toBe("Hi {{name}} Delete");
+    expect(target.row).toBe("Hi {{name}}");
     expect(matches(nodes, replayed(target))).toEqual([named(nodes, "Delete")]);
   });
 
   it("a row says nothing of what its fields hold", () => {
     const field = (value: string): Tree => el("textbox", "Note", [text(value)]);
     const nodes = page([row([text("A"), field("typed")]), row([text("B"), field("typed")])]);
-    expect(described(nodes, named(nodes, "Delete")).row).toBe("A Delete");
+    expect(described(nodes, named(nodes, "Delete")).row).toBe("A");
   });
 
   it("a renamed button gives none, whatever stays around it", () => {
@@ -218,7 +309,7 @@ describe("targetOf and matches", () => {
 
   it("survive a cycle, and a huge deep tree of lookalikes", () => {
     const cycle: AxNode[] = [
-      { nodeId: "1", role: { value: "row" }, name: { value: "" }, childIds: ["2"], origin: SITE },
+      { nodeId: "1", role: { value: "group" }, name: { value: "" }, childIds: ["2"], origin: SITE },
       { nodeId: "2", parentId: "1", role: { value: "button" }, name: { value: "A" }, childIds: ["1", "2"], origin: SITE },
     ];
     expect(matches(cycle, described(cycle, named(cycle, "A")))).toHaveLength(1);
@@ -231,9 +322,9 @@ describe("targetOf and matches", () => {
       deep.push({ nodeId: `b${id}`, parentId: id, role: { value: "button" }, name: { value: "Delete" }, origin: SITE });
     }
     const start = Date.now();
-    expect(matches(deep, { role: "button", name: "Delete", within: [], frame: SITE })).toHaveLength(20_000);
+    expect(matches(deep, { role: "button", name: "Delete", within: [], frame: SITE })).toEqual([]);
     const last = deep.at(-1);
-    expect(last === undefined ? null : targetOf(deep, last)).not.toBeNull();
+    expect(last === undefined ? null : targetOf(deep, last)).toBeNull();
     expect(matches(deep, { role: "button", name: "Delete", within: [], frame: SITE, row: "x" })).toEqual([]);
     expect(Date.now() - start).toBeLessThan(5000);
   });

@@ -10,6 +10,7 @@ interface FakeElement {
   role: string;
   name: string;
   value?: string;
+  children?: number[];
   facts: DomFacts;
   box: [x: number, y: number, width: number, height: number];
 }
@@ -93,8 +94,9 @@ class FakePort implements DebuggerPort {
     if (element === undefined) {
       throw new Error("No node with given id found");
     }
-    const { role, name, value } = element;
-    return { nodeId: String(id), backendDOMNodeId: id, role: { value: role }, name: { value: name }, ...(value === undefined ? {} : { value: { value } }) };
+    const { role, name, value, children = [] } = element;
+    const parent = [...this.frame(sessionId).elements].find(([, one]) => one.children?.includes(id) === true)?.[0];
+    return { nodeId: String(id), childIds: children.map(String), ...(parent === undefined ? {} : { parentId: String(parent) }), backendDOMNodeId: id, role: { value: role }, name: { value: name }, ...(value === undefined ? {} : { value: { value } }) };
   }
 
   /** The element id of a handle; throws when its document is gone. */
@@ -681,15 +683,82 @@ describe("CdpDriver", () => {
     await driver.snapshot();
     const isRefused = async (ref: string): Promise<void> => {
       expect(await driver.readRegion(ref)).toBe("Order 1");
-      const token = async (): Promise<string> => (await driver.inspect(ref))?.token ?? "";
-      await expect(driver.click(ref, await token())).rejects.toThrow("only be read");
-      await expect(driver.type(ref, "x", await token())).rejects.toThrow("only be read");
-      await expect(driver.select(ref, "x", await token())).rejects.toThrow("only be read");
+      // Before the user is asked about an action that would then be refused.
+      await expect(driver.inspect(ref)).rejects.toThrow("only be read");
+      await expect(driver.click(ref, "")).rejects.toThrow("only be read");
+      await expect(driver.type(ref, "x", "")).rejects.toThrow("only be read");
+      await expect(driver.select(ref, "x", "")).rejects.toThrow("only be read");
     };
     await isRefused("e1");
     expect(await driver.find({ role: "table", name: "Orders", within: [], frame: "https://main.example" }, 0)).toEqual({ ref: "e2" });
     await isRefused("e2");
     expect(port.inputs()).toEqual([]);
+  });
+
+  describe("an element found for a target", () => {
+    const target = { role: "button", name: "Delete", within: [], frame: "https://main.example", row: "Order 1" };
+
+    function addRow(name: string, id = 5): void {
+      add(id + 100, "", { role: "row", children: [id + 101, id], box: [0, 0, 0, 0] });
+      add(id + 101, name, { role: "StaticText", box: [0, 0, 0, 0] });
+      add(id, "Delete");
+    }
+
+    async function found(): Promise<string> {
+      const result = await driver.find(target, 0);
+      return typeof result === "string" ? result : result.ref;
+    }
+
+    it("is clicked while it still is the only one", async () => {
+      addRow("Order 1");
+      await click(await found());
+      expect(port.inputs()).toContain("dispatchMouseEvent mousePressed");
+    });
+
+    it("is refused when its row changed before or after it was inspected", async () => {
+      addRow("Order 1");
+      const ref = await found();
+      const token = (await driver.inspect(ref))?.token ?? "";
+      addRow("Order 2");
+      await expect(driver.inspect(ref)).rejects.toThrow("changed");
+      await expect(driver.click(ref, token)).rejects.toThrow("changed");
+      expect(port.inputs()).toEqual([]);
+    });
+
+    it("is refused when a second one came after it was inspected", async () => {
+      addRow("Order 1");
+      const ref = await found();
+      const token = (await driver.inspect(ref))?.token ?? "";
+      addRow("Order 1", 6);
+      await expect(driver.select(ref, "x", token)).rejects.toThrow("changed");
+    });
+
+    it("is refused when its row changes as the pointer or the text comes", async () => {
+      for (const act of [(ref: string, token: string) => driver.click(ref, token), (ref: string, token: string) => driver.type(ref, "x", token)]) {
+        addRow("Order 1");
+        port.sent.length = 0;
+        const ref = await found();
+        const token = (await driver.inspect(ref))?.token ?? "";
+        port.before = ({ params }) => {
+          if (String(params.functionDeclaration).endsWith(".guard(...args)}")) {
+            addRow("Order 2");
+          }
+        };
+        await expect(act(ref, token)).rejects.toThrow("changed");
+        port.before = () => undefined;
+        expect(port.inputs().filter((input) => !input.endsWith("mouseMoved"))).toEqual([]);
+      }
+    });
+
+    it("the cells of its row are told", async () => {
+      add(105, "", { role: "row", children: [106, 107] });
+      add(106, "", { role: "cell", children: [108] });
+      add(107, "", { role: "cell", children: [5] });
+      add(108, "Order 1", { role: "StaticText" });
+      add(5, "Delete");
+      expect(await driver.rowCells(await found())).toEqual([{ column: "0", text: "Order 1", isUnique: true }]);
+      expect(await driver.rowCells("e99")).toEqual([]);
+    });
   });
 
   it("a page that does not answer a wait or a read did nothing", async () => {

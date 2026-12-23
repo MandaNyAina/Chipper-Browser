@@ -16,7 +16,10 @@ export interface Target {
   readonly name: string;
   readonly within: readonly string[];
   readonly frame: string;
+  /** The whole text of its row or, with `column`, of one cell of it. */
   readonly row?: string;
+  /** The header of the column of that cell, or its index from 0. */
+  readonly column?: string;
 }
 
 export type LibraryStep =
@@ -184,13 +187,17 @@ function origin(raw: unknown): string {
 }
 
 function target(raw: unknown): Target {
-  const { role, name, within, frame, row } = fields(raw, ["role", "name", "within", "frame", "row"]);
+  const { role, name, within, frame, row, column } = fields(raw, ["role", "name", "within", "frame", "row", "column"]);
+  if (column !== undefined && row === undefined) {
+    throw invalid();
+  }
   return {
     role: filled(role),
     name: filled(name),
     within: list(within, MAX_WITHIN, text),
     frame: origin(frame),
     ...(row === undefined ? {} : { row: filled(row) }),
+    ...(column === undefined ? {} : { column: filled(column) }),
   };
 }
 

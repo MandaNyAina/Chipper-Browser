@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import type { ElementFacts } from "../../shared/agent-types";
 import { type AxNode, type AxRef, buildSnapshot, isInteractive, MAX_PAGE_TEXT_CHARS, nameOf, propertyOf, roleOf } from "../../shared/ax-snapshot";
 import { fill, type Target } from "../../shared/library";
-import { matches, shownText, targetOf } from "../../shared/target";
+import { matches, type RowCell, rowCells, shownText, targetOf } from "../../shared/target";
 import { clipText, plainWords } from "../../shared/text";
 import { type DebuggerPort, type Frame, FrameTracker, type Handle, PageTimeoutError } from "./frames";
 import type { DomFacts, GuardResult } from "./page-library";
@@ -54,7 +54,7 @@ export interface BrowserDriver {
    * a frame may show the user's account inside another site's page. Set even when the read failed.
    */
   sources(): readonly string[];
-  /** `null`: the ref is stale. */
+  /** `null`: the ref is stale. Refused for a read-only ref, or when what `find` was given does not fit any more. */
   inspect(ref: string): Promise<Inspected | null>;
   /** The element that gets the keys, or `null` when none has the focus. */
   inspectFocused(): Promise<Inspected | null>;
@@ -75,10 +75,15 @@ export interface BrowserDriver {
   targetFor(ref: string | null): Promise<Target | null>;
   /**
    * Waits for the only element that `target` (its templates filled) describes. The ref replaces
-   * those of the latest snapshot. `"none"` also when one was found but a part of the page could not
+   * those of the latest snapshot, and is refused once `target` does not fit its element alone. `"none"` also when one was found but a part of the page could not
    * be read, where another may be.
    */
   find(target: Target, timeoutMs: number): Promise<{ readonly ref: string } | "none" | "many">;
+  /**
+   * The cells of the row of an element, each with the name of its column, for the user to choose
+   * what names the row. Empty: it is in no table row, or the row cannot be told.
+   */
+  rowCells(ref: string): Promise<readonly RowCell[]>;
   /** The visible text of one element, without its secrets. Counts as a read for `sources`. */
   readRegion(ref: string): Promise<string>;
   /** Waits for a text to be shown, whatever its spaces and line breaks. Counts as a read. */
@@ -197,6 +202,8 @@ interface Located {
   readonly frame: Frame;
   readonly handle: Handle;
   readonly backendNodeId: number;
+  /** What it was found by: it must still fit this element alone when it is acted on. */
+  readonly target?: Target;
 }
 
 /** What `inspect` told, and of which element. */
@@ -245,6 +252,8 @@ export class CdpDriver implements BrowserDriver {
   /** The frames of the latest snapshot: a ref is only looked up in the documents it was made from. */
   private frames: readonly Frame[] = [];
   private refs: ReadonlyMap<string, AxRef> = new Map();
+  /** What `find` was given, by the ref it gave. */
+  private readonly targets = new Map<string, Target>();
   /** Never reused, so an old ref cannot name an element of a new snapshot. */
   private nextRef = 1;
   private readonly tokens = new Map<string, Checked>();
@@ -302,8 +311,13 @@ export class CdpDriver implements BrowserDriver {
 
   inspect(ref: string): Promise<Inspected | null> {
     return this.exclusive(async () => {
+      this.ensureActionable(ref);
       const at = await this.locate(ref);
-      return at === null ? null : this.describe(at, ref);
+      if (at === null) {
+        return null;
+      }
+      await this.ensureAlone(at);
+      return this.describe(at, ref);
     });
   }
 
@@ -455,7 +469,22 @@ export class CdpDriver implements BrowserDriver {
       const ref = `e${String(this.nextRef++)}`;
       this.frames = list;
       this.refs = new Map([[ref, { backendNodeId, frameId, sessionId, ...(isInteractive(node) ? {} : { readOnly: true }) }]]);
+      this.targets.set(ref, target);
       return { done: true, value: { ref } };
+    });
+  }
+
+  rowCells(ref: string): Promise<readonly RowCell[]> {
+    return this.looking(async () => {
+      const at = await this.locate(ref);
+      return at === null
+        ? []
+        : this.settled(async () => {
+            const { nodes, complete } = await this.describable();
+            const node = nodeOf(nodes, at);
+            const isThere = (await this.domFacts(at)) !== null;
+            return complete && isThere && node !== undefined ? rowCells(nodes, node) : [];
+          });
     });
   }
 
@@ -531,7 +560,7 @@ export class CdpDriver implements BrowserDriver {
     const { nodes, complete } = await this.describable();
     // After the tree: this also tells that the element is still in the same document.
     const dom = await this.domFacts(at);
-    const node = nodes.find((one) => one.sessionId === at.frame.sessionId && one.frameId === at.frame.frameId && one.backendDOMNodeId === at.backendNodeId);
+    const node = nodeOf(nodes, at);
     const target = !complete || dom === null || dom.secret || node === undefined ? null : targetOf(nodes, node);
     if (target === null) {
       return null;
@@ -768,6 +797,7 @@ export class CdpDriver implements BrowserDriver {
   private forget(): void {
     this.refs = new Map();
     this.frames = [];
+    this.targets.clear();
     this.tokens.clear();
   }
 
@@ -781,16 +811,17 @@ export class CdpDriver implements BrowserDriver {
 
   /** The element of a ref, or `null` when it, its page or its snapshot is gone. */
   private async locate(ref: string): Promise<Located | null> {
-    const target = this.refs.get(ref);
-    const frame = this.frames.find((one) => one.frameId === target?.frameId && one.sessionId === target.sessionId);
-    if (target === undefined || frame === undefined) {
+    const known = this.refs.get(ref);
+    const frame = this.frames.find((one) => one.frameId === known?.frameId && one.sessionId === known.sessionId);
+    if (known === undefined || frame === undefined) {
       return null;
     }
-    const handle = await this.tracker.resolve(frame, target.backendNodeId);
+    const handle = await this.tracker.resolve(frame, known.backendNodeId);
     if (handle === null) {
       return null;
     }
-    const at = { frame, handle, backendNodeId: target.backendNodeId };
+    const target = this.targets.get(ref);
+    const at = { frame, handle, backendNodeId: known.backendNodeId, ...(target === undefined ? {} : { target }) };
     return (await this.domFacts(at)) === null ? null : at;
   }
 
@@ -806,9 +837,7 @@ export class CdpDriver implements BrowserDriver {
 
   /** The element of a ref, as it was when `token` was given. */
   private async require(ref: string, token: string): Promise<{ readonly at: Located; readonly facts: string }> {
-    if (this.refs.get(ref)?.readOnly === true) {
-      throw new Error(READ_ONLY);
-    }
+    this.ensureActionable(ref);
     const at = await this.locate(ref);
     if (at === null) {
       throw new Error(STALE);
@@ -818,7 +847,29 @@ export class CdpDriver implements BrowserDriver {
     return { at, facts };
   }
 
+  private ensureActionable(ref: string): void {
+    if (this.refs.get(ref)?.readOnly === true) {
+      throw new Error(READ_ONLY);
+    }
+  }
+
+  /**
+   * An element found for a target is told from its lookalikes by what is around it, such as its
+   * row, and the page can change that without touching the element.
+   */
+  private async ensureAlone(at: Located): Promise<void> {
+    if (at.target === undefined) {
+      return;
+    }
+    const { nodes, complete } = await this.describable();
+    const found = matches(nodes, at.target);
+    if (!complete || found.length !== 1 || found[0] !== nodeOf(nodes, at)) {
+      throw new Error(CHANGED);
+    }
+  }
+
   private async ensureUnchanged(at: Located, checked: string): Promise<void> {
+    await this.ensureAlone(at);
     const facts = await this.factsOf(at);
     if (facts === null) {
       throw new Error(STALE);
@@ -1267,6 +1318,10 @@ export class CdpDriver implements BrowserDriver {
     );
     return new Map(frames.map((frame, index) => [frame, results[index] ?? "gone"]));
   }
+}
+
+function nodeOf(nodes: readonly AxNode[], { frame, backendNodeId }: Located): AxNode | undefined {
+  return nodes.find((node) => node.sessionId === frame.sessionId && node.frameId === frame.frameId && node.backendDOMNodeId === backendNodeId);
 }
 
 function factsText(dom: DomFacts, node: AxNode | undefined, frameUrl: string): string {

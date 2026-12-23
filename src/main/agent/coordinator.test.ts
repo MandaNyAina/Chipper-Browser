@@ -97,6 +97,9 @@ class FakeDriver implements BrowserDriver {
   find(): Promise<"none"> {
     return Promise.resolve("none");
   }
+  rowCells(): Promise<[]> {
+    return Promise.resolve([]);
+  }
   readRegion(): Promise<string> {
     return Promise.resolve(this.text);
   }

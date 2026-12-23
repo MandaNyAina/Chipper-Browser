@@ -334,10 +334,12 @@ async function run() {
     recorded[key] = await driver.targetFor(named(name, index));
   }
   check("a described button", JSON.stringify(recorded.publish) === JSON.stringify({ role: "button", name: "Publish", within: ["Rest"], frame: site }), recorded.publish);
-  check("a repeated button has its row, braces escaped", recorded.first?.row === "Order 1 {{vip}} Delete" && recorded.second?.row === "Order 12 Delete", recorded);
+  check("a repeated button has its row, braces escaped", recorded.first?.row === "Order 1 {{vip}}" && recorded.second?.row === "Order 12", recorded);
   check("two forms are told apart", recorded.shipping?.within[0] === "Shipping" && recorded.shipping.row === undefined, recorded.shipping);
   check("a frame of another site is described", recorded.framed?.frame.startsWith("http://b.test"), recorded.framed);
-  check("a cell or a paragraph stands for its row", recorded.client?.row === "Ann Smith" && recorded.member?.row === "Dan Lee", [recorded.client, recorded.member]);
+  check("only a row header stands for its row", recorded.client?.row === "Ann Smith" && recorded.client.column === "0" && recorded.member?.row === "Dan Lee 9 days ago", [recorded.client, recorded.member]);
+  found = await driver.rowCells(named("Delete", 1));
+  check("the cells of a row have the names of their columns", JSON.stringify(found) === JSON.stringify([{ column: "Order", text: "Order 12", isUnique: true }]), found);
   found = await driver.readRegion(ref("\"Clients\""));
   check("a table is read by its ref, without what was typed in it", found.includes("Ann Smith") && !found.includes("typed") && !found.includes("Order"), found);
   check("a table is not clicked", /only be read/.test(await refusal(click("Clients"))) && (await log()).length === 0);
@@ -376,10 +378,15 @@ async function run() {
   await driver.open(`${site}/library?renamed`);
   check("a renamed button is not found", (await refound("publish", 700)) === "none");
   await driver.open(`${site}/library?later`);
-  for (const [key, event] of [["client", "ANN"], ["member", "DAN"]]) {
-    message = await clickFound(key);
-    check(`"${key}" is found after its price or date changed`, message === null && (await log()).includes(event), message);
-  }
+  message = await clickFound("client");
+  check("a row header is found after a price changed", message === null && (await log()).includes("ANN"), message);
+  check("a list item whose date changed is not found", (await refound("member", 700)) === "none");
+  await driver.open(`${site}/library`);
+  const first = await refound("first");
+  const seen = await driver.inspect(first.ref);
+  await js("document.querySelector('td').textContent='Order 3';0");
+  message = await refusal(driver.click(first.ref, seen.token));
+  check("a row that changed after the approval is not clicked", /changed/.test(message) && (await log()).length === 0, message);
   await driver.open(`${site}/library?gone`);
   check("a row that is gone is not taken for another", (await refound("first", 700)) === "none");
   await driver.open(`${site}/library?late`);
