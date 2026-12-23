@@ -246,10 +246,11 @@ describe("many values that start alike", () => {
     }
     let masked = "";
     const text = `${"prefix--".repeat(64 * 1024 - 100)} ${valueAt(7)} `;
-    expect(timed(() => (masked = masker.mask(text)))).toBeLessThan(2000);
+    // Loose on purpose: a shared CI runner is several times slower, and this is there to catch a blow-up.
+    expect(timed(() => (masked = masker.mask(text)))).toBeLessThan(10_000);
     expect(masked).not.toContain(valueAt(7));
     expect(masked).toContain("[secret]");
-  });
+  }, 30_000);
 
   it("leave ordinary texts readable", () => {
     const masker = new Masker();
