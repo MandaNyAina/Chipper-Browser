@@ -10,7 +10,7 @@ description: How to work in the browser tab - observe, act, verify, search, sign
 2. Act on one element with `click`, `type`, `select` or `press_key`. Use only refs from the latest snapshot.
 3. Check the result with `snapshot` or `read_text` before the next step. A page may change, open a dialog or refuse the action.
 
-Use `read_text` to read an article or a table, `scroll` when what you need is further down, `wait` when the page is still loading, and `go_back` to return. `read` gives the text of one element only, and `expect` checks that a text is shown.
+Use `read_text` to read an article or a table, `scroll` when what you need is further down, `wait` when the page is still loading, and `go_back` to return. `read` gives the text of one element only, and `expect` checks that a fixed label of the site is shown (never a name, an amount, a code or another personal value).
 
 ## Finding things
 Use a search engine when you do not know the address: open its page (Google, for example, is one choice), type the query and open the most relevant results. Do not invent addresses.

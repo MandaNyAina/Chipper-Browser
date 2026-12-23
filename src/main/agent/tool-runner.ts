@@ -44,6 +44,8 @@ class RefusedError extends Error {}
 /** The run, as its tools see it. Every wait throws {@link StoppedError} once the run is over. */
 export interface RunControl {
   readonly conversation: Conversation;
+  /** Aborted once the run is over. */
+  readonly signal: AbortSignal;
   isPaused(): boolean;
   /** Settles once the user is not using the tab. */
   resumed(): Promise<void>;
@@ -215,17 +217,19 @@ export class ToolRunner {
       if (driver !== this.refsOf) {
         throw new Error(STALE);
       }
-      described = await this.describe(driver, ref, null);
+      described = await this.describe(driver, ref);
       return driver.readRegion(ref);
     });
-    this.record(described, page, (target) => ({ do: "read", target, as }));
+    const { target, cells } = (described as Described | null) ?? { target: null, cells: [] };
+    // An element that cannot be found again is read with the whole page: too much, never the wrong one.
+    this.deps.trace.add({ do: "read", target, as }, page, cells);
     return { content };
   }
 
   private async expect(text: string): Promise<Result> {
     const { isShown, page } = await this.undisturbed(async () => {
       const driver = this.driver();
-      const found = await this.checkedRead((one) => one.hasText(text, EXPECT_MS));
+      const found = await this.checkedRead((one) => one.hasText(text, EXPECT_MS, this.run.signal));
       return { isShown: found, page: pageOf(driver) };
     });
     if (!isShown) {
@@ -268,7 +272,9 @@ export class ToolRunner {
     try {
       await action();
     } catch (error) {
-      if (error instanceof Refusal) {
+      if (mayHaveHappened(error)) {
+        trace.uncertain();
+      } else if (error instanceof Refusal) {
         trace.failed();
       } else {
         trace.lost();
@@ -278,23 +284,17 @@ export class ToolRunner {
   }
 
   /**
-   * Describes an element for the trace: `ref`, or the focused one. To be called while looking, before
-   * the action: the page changes after. `null` when it cannot be; the action is not to fail for that.
+   * Describes an element for the trace: `ref`, or the focused one. To be called before the action, as
+   * the page changes after, and before `inspect`: what the policy decides on must be read last.
+   * `null` when it cannot be; the action is not to fail for that.
    */
-  private async describe(driver: BrowserDriver, ref: string | null, inspected: Inspected | null): Promise<Described | null> {
+  private async describe(driver: BrowserDriver, ref: string | null): Promise<Described | null> {
     if (this.deps.trace.isBlocked) {
       return null; // Of no use, and it reads the whole page.
     }
     try {
       const target = await driver.targetFor(ref);
-      if (target === null) {
-        return null;
-      }
-      const element = inspected?.element;
-      if (element !== undefined && (element.secret || element.role !== target.role || shownText(element.name) !== target.name)) {
-        return null; // The focus moved between the two.
-      }
-      return { target, cells: target.row === undefined ? [] : await driver.rowCells(ref) };
+      return target === null ? null : { target, cells: target.row === undefined ? [] : await driver.rowCells(ref) };
     } catch {
       return null;
     }
@@ -309,11 +309,15 @@ export class ToolRunner {
     let described: Described | null = null;
     const look = await this.gate(call, saw, async () => {
       const driver = this.driver();
-      const inspected = driver === this.refsOf ? await driver.inspect(call.ref) : null;
+      if (driver !== this.refsOf) {
+        throw new Error(STALE);
+      }
+      const found = await this.describe(driver, call.ref);
+      const inspected = await driver.inspect(call.ref);
       if (inspected === null) {
         throw new Error(STALE);
       }
-      described = await this.describe(driver, call.ref, inspected);
+      described = fits(found, inspected) ? found : null;
       return this.lookAt(call.name, driver, inspected, { modelFlaggedSensitive: call.sensitive });
     });
     const token = look.inspected?.token ?? "";
@@ -346,11 +350,12 @@ export class ToolRunner {
     let described: Described | null = null;
     const look = await this.gate(call, saw, async () => {
       const driver = this.driver();
+      const found = await this.describe(driver, null);
       const inspected = await driver.inspectFocused();
       if (inspected === null && call.key === "Enter") {
         throw new Error("no element has the focus: Enter was not pressed");
       }
-      described = inspected === null ? null : await this.describe(driver, null, inspected);
+      described = inspected !== null && fits(found, inspected) ? found : null;
       return this.lookAt("press_key", driver, inspected, { key });
     });
     const page = await this.act(look, (driver) => driver.pressKey(key, look.inspected?.token ?? null));
@@ -557,6 +562,11 @@ export class ToolRunner {
       visitedOrigins.push(origin);
     }
   }
+}
+
+/** Whether what was described is what was then inspected: the page or the focus may have changed between. */
+function fits(described: Described | null, { element }: Inspected): boolean {
+  return described !== null && !element.secret && element.role === described.target.role && shownText(element.name) === described.target.name;
 }
 
 function pageOf(driver: BrowserDriver): Page {

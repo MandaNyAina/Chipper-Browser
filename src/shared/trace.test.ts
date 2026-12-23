@@ -81,6 +81,30 @@ describe("what is written", () => {
     expect(JSON.stringify(trace)).not.toMatch(/4111|abc|me:pw|jsessionid/u);
   });
 
+  const JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
+  const GITHUB = `ghp_${"a1B2".repeat(9)}`;
+  it.each<[string, LibraryStep]>([
+    ["typed", { do: "type", target, text: "my key is sk-ant-api03-AbCdEf123456789" }],
+    ["chosen", { do: "select", target, value: GITHUB }],
+    ["expected", { do: "expect", text: `Token: ${JWT}` }],
+    ["in a path", open(`/reset/${JWT}/confirm`)],
+    ["encoded in a path", open(`/x%2F${GITHUB}`)],
+    ["in the name of an element", { do: "click", target: { ...target, name: `Copy ${GITHUB}` } }],
+    ["in a row", { do: "click", target: { ...target, row: GITHUB } }],
+    ["in the name of a read", { do: "read", target: null, as: GITHUB }],
+  ])("a key %s blocks, and is not in the trace", (_name, step) => {
+    const recorder = opened();
+    recorder.add(step, at("/"));
+    expect(recorder.trace()).toMatchObject({ steps: [open("/")], blocked: expect.stringMatching(/^Step 2: /u) as string });
+    expect(JSON.stringify(recorder.trace())).not.toMatch(/sk-ant|ghp_|eyJ/u);
+  });
+
+  it.each(["/sk-sk/hotely-v-bratislave", "/risk-management-software-2026", "/task-list-for-the-week-12345"])("an ordinary path does not block: %s", (path) => {
+    const recorder = new TraceRecorder();
+    recorder.add(open(path), at(path));
+    expect(recorder.trace().blocked).toBeNull();
+  });
+
   it("ordinary parameters do not block", () => {
     const recorder = new TraceRecorder();
     recorder.add(open("/?q=a&code=SUMMER&sort_key=date&page=2#keyboard"), at("/"));

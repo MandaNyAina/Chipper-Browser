@@ -60,6 +60,10 @@ const INVALID = "it cannot be written in a library file.";
 /** Words of a parameter's name that say it holds a credential. */
 const SECRET_WORDS = /^(?:.* )?(?:(?:id|access|auth|refresh)?tokens?|passw(?:or)?d|pwd|secret|session(?: ?id)?|sid|(?:php|j)sess(?:ion)?id|(?:api|access|private) ?key|auth|authorization|sig|signature|jwt|otp|credentials?|ticket)(?: .*)?$/u;
 
+/** The shapes of common keys: `sk-…`, GitHub, Slack, AWS, Google, Shopify, GitLab, and signed tokens (JWT). */
+const KEY =
+  /(?<![\p{L}\p{N}])(?:[spr]k[-_](?=[\w-]*\d)[\w-]{16,}|gh[a-z]_\w{20,}|github_pat_\w{20,}|xox[a-z]-[\w-]{10,}|A[KS]IA[A-Z\d]{16}|AIza[\w-]{30,}|shp[a-z]{2}_\w{20,}|glpat-[\w-]{16,}|eyJ[\w-]{8,}\.eyJ[\w-]{8,})/u;
+
 function addressOf(url: string): string {
   return url.split("#", 1)[0] ?? "";
 }
@@ -108,6 +112,11 @@ function written(step: LibraryStep): LibraryStep | { readonly reason: string } {
   }
   const text = step.do === "type" || step.do === "expect" ? step.text : step.do === "select" ? step.value : "";
   if (holdsCard(text)) {
+    return { reason: SECRET };
+  }
+  // Every string of the step, its element's included.
+  const all = JSON.stringify(step);
+  if (KEY.test(all) || KEY.test(decoded(all))) {
     return { reason: SECRET };
   }
   try {

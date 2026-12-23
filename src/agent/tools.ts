@@ -79,8 +79,10 @@ const SPECS = {
     schema: z.object({ ref, as: z.string().describe("A short name for what is read, such as `sales`. Not its content") }),
   },
   expect: {
-    description: "Check that a text is shown on the page, waiting for it up to 15 seconds. Use it to verify a result.",
-    schema: z.object({ text: z.string().describe("The text, as shown") }),
+    description: 
+      "Check that a text is shown on the page, waiting for it up to 15 seconds. The text may be saved in a file: " +
+      "use only fixed labels of the site, such as `Order confirmed`, never names, personal values, amounts or codes.",
+    schema: z.object({ text: z.string().describe("A fixed label, as shown") }),
   },
   click: { description: "Click an element.", schema: z.object({ ref, sensitive }) },
   type: { description: "Replace the content of a field with text.", schema: z.object({ ref, text: z.string(), sensitive }) },

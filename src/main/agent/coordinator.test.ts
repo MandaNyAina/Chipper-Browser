@@ -67,6 +67,8 @@ class FakeDriver implements BrowserDriver {
   failure: Error | null = null;
   /** No element can be told apart. */
   isVague = false;
+  /** `hasText` only ends when it is aborted. */
+  waits = false;
   row: string | null = null;
   cells: readonly RowCell[] = [];
   /** Where `goBack` leads. */
@@ -117,8 +119,15 @@ class FakeDriver implements BrowserDriver {
   readRegion(ref: string): Promise<string> {
     return this.elements.has(ref) ? Promise.resolve(this.text) : Promise.reject(new Error("this ref is stale"));
   }
-  hasText(text: string): Promise<boolean> {
-    return Promise.resolve(this.text.includes(text));
+  hasText(text: string, _timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+    if (!this.waits || signal === undefined) {
+      return Promise.resolve(this.text.includes(text));
+    }
+    return new Promise((resolve) => {
+      signal.addEventListener("abort", () => {
+        resolve(false);
+      });
+    });
   }
   hasPasswordField(): Promise<boolean> {
     return Promise.resolve(false);
@@ -1189,11 +1198,11 @@ describe("the trace", () => {
     expect(agent.trace().steps[1]).toMatchObject({ do: "click", target: { row: "Bob" } });
   });
 
-  it.each(["click", "type", "press_key", "read"] as const)("%s on an element that cannot be described is done, and blocks", async (name) => {
+  it.each(["click", "type", "press_key"] as const)("%s on an element that cannot be described is done, and blocks", async (name) => {
     await start();
     driver.isVague = true;
     driver.focused = TAB;
-    const args = { click: { ref: "e1" }, type: { ref: "e3", text: "a" }, press_key: { key: "Tab" }, read: { ref: "e3", as: "x" } }[name];
+    const args = { click: { ref: "e1" }, type: { ref: "e3", text: "a" }, press_key: { key: "Tab" } }[name];
     expect((await call(name, args)).ok).toBe(true);
     expect(agent.trace()).toMatchObject({ steps: [OPEN], blocked: expect.stringContaining("Step 2: ") as string });
   });
@@ -1219,6 +1228,56 @@ describe("the trace", () => {
     expect(agent.trace().blocked).toContain("Step 2: ");
   });
 
+  it("a read of an element that cannot be described is one of the whole page", async () => {
+    await start();
+    driver.isVague = true;
+    expect((await call("read", { ref: "e3", as: "note" })).ok).toBe(true);
+    expect(agent.trace()).toMatchObject({ steps: [OPEN, { do: "read", target: null, as: "note" }], blocked: null });
+  });
+
+  it.each(["click", "press_key"] as const)("what %s is decided on is read last, after the description", async (name) => {
+    driver.elements.set("e1", { ...BUTTON, name: "Buy now" });
+    driver.focused = { ...BUTTON, name: "Buy now" };
+    driver.pageText = "Total: 20,00 EUR";
+    await start();
+    driver.during = (operation) => {
+      if (operation === "targetFor") {
+        driver.pageText = "Total: 900,00 EUR";
+      }
+    };
+    send(name, name === "click" ? { ref: "e1" } : { key: "Enter" });
+    expect((await request()).total).toEqual({ value: 900, currency: "EUR" });
+  });
+
+  it("an element that changed between its description and the check blocks", async () => {
+    await start();
+    driver.during = (operation) => {
+      if (operation === "inspect") {
+        driver.elements.set("e1", { ...TAB, name: "Reports" });
+      }
+    };
+    expect((await call("click", { ref: "e1" })).ok).toBe(true);
+    expect(agent.trace()).toMatchObject({ steps: [OPEN], blocked: expect.stringMatching(/^Step 2: /u) as string });
+  });
+
+  it("an address that is still loading after its time blocks, whatever comes next", async () => {
+    await start();
+    driver.failure = new UncertainError("the page is still loading");
+    expect((await call("open_url", { url: `${SHOP}/slow` })).content).toContain("still loading");
+    await call("open_url", { url: `${SHOP}/b` });
+    expect(agent.trace()).toMatchObject({ steps: [OPEN], blocked: expect.stringMatching(/^Step 2: /u) as string });
+  });
+
+  it("a stop ends the wait for a text", async () => {
+    await start();
+    driver.waits = true;
+    send("expect", { text: "Never" });
+    await settle();
+    agent.stop();
+    await agent.flush();
+    expect(agent.trace()).toMatchObject({ steps: [OPEN], blocked: null });
+  });
+
   it("an unknown result blocks, also when it is a scroll", async () => {
     await start();
     driver.failure = new UncertainError("unknown");
@@ -1233,11 +1292,11 @@ describe("the trace", () => {
 
   it("a page that failed to open blocks what is done on it, not the opening of another", async () => {
     await start();
-    driver.failure = new Error("the page is still loading");
+    driver.failure = new Error("ERR_ABORTED (-3)");
     expect((await call("open_url", { url: `${SHOP}/slow` })).ok).toBe(false);
     await call("open_url", { url: `${SHOP}/b` });
     expect(agent.trace()).toMatchObject({ steps: [OPEN, { do: "open", url: `${SHOP}/b` }], blocked: null });
-    driver.failure = new Error("the page is still loading");
+    driver.failure = new Error("ERR_ABORTED (-3)");
     await call("open_url", { url: `${SHOP}/slow` });
     await call("click", { ref: "e1" });
     expect(agent.trace().blocked).toMatch(/^Step 3: /u);

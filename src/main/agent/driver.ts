@@ -86,8 +86,8 @@ export interface BrowserDriver {
   rowCells(ref: string | null): Promise<readonly RowCell[]>;
   /** The visible text of one element, without its secrets. Counts as a read for `sources`. */
   readRegion(ref: string): Promise<string>;
-  /** Waits for a text to be shown, whatever its spaces and line breaks. Counts as a read. */
-  hasText(text: string, timeoutMs: number): Promise<boolean>;
+  /** Waits for a text to be shown, whatever its spaces and line breaks. Counts as a read. `signal` ends the wait. */
+  hasText(text: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean>;
   /** Whether a password field is shown: the site may be asking the user to sign in. */
   hasPasswordField(): Promise<boolean>;
 }
@@ -286,7 +286,7 @@ export class CdpDriver implements BrowserDriver {
       let timer: NodeJS.Timeout | undefined;
       const timeout = new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
-          reject(new Error("the page is still loading: take a snapshot to see what is there"));
+          reject(new UncertainError("the page is still loading: take a snapshot to see what is there"));
         }, OPEN_TIMEOUT_MS);
       });
       try {
@@ -383,7 +383,13 @@ export class CdpDriver implements BrowserDriver {
   select(ref: string, value: string, token: string): Promise<void> {
     return this.exclusive(async () => {
       const { at } = await this.require(ref, token);
-      const failure = await this.tracker.call(at.frame, "choose", at.handle, value);
+      let failure: string | null;
+      try {
+        failure = await this.tracker.call(at.frame, "choose", at.handle, value);
+      } catch {
+        // The choice itself may have led to another page, or made the page's own script fail.
+        throw new UncertainError(UNKNOWN);
+      }
       if (failure !== null) {
         throw new Error(failure);
       }
@@ -504,18 +510,22 @@ export class CdpDriver implements BrowserDriver {
     );
   }
 
-  async hasText(text: string, timeoutMs: number): Promise<boolean> {
+  async hasText(text: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
     const wanted = shownText(text);
     if (wanted === "") {
       throw new Error("there is no text to look for");
     }
     // Of every read of the wait: each one is a part of the answer.
     const from = new Set<string>();
-    return this.waitFor(timeoutMs, async () => {
-      const { text: shown } = await this.reading(() => this.visibleText(), from);
-      const isShown = shownText(shown).includes(wanted);
-      return { done: isShown, value: isShown };
-    });
+    return this.waitFor(
+      timeoutMs,
+      async () => {
+        const { text: shown } = await this.reading(() => this.visibleText(), from);
+        const isShown = shownText(shown).includes(wanted);
+        return { done: isShown, value: isShown };
+      },
+      signal,
+    );
   }
 
   hasPasswordField(): Promise<boolean> {
@@ -536,11 +546,11 @@ export class CdpDriver implements BrowserDriver {
    * Reads until it is done or the time is over, at least twice, and gives the last answer. Each
    * read is an operation of its own: another one may come between two of them.
    */
-  private async waitFor<T>(timeoutMs: number, read: () => Promise<{ readonly done: boolean; readonly value: T }>): Promise<T> {
+  private async waitFor<T>(timeoutMs: number, read: () => Promise<{ readonly done: boolean; readonly value: T }>, signal?: AbortSignal): Promise<T> {
     const deadline = Date.now() + Math.min(Math.max(timeoutMs, 0), MAX_WAIT_MS);
     for (let attempt = 1; ; attempt++) {
       // Written so that a time that is no number is over.
-      const isLast = (): boolean => attempt > 1 && !(Date.now() + READ_RETRY_MS <= deadline);
+      const isLast = (): boolean => signal?.aborted === true || (attempt > 1 && !(Date.now() + READ_RETRY_MS <= deadline));
       try {
         const { done, value } = await this.looking(read, Math.max(deadline - Date.now(), MIN_READ_MS));
         if (done || isLast()) {

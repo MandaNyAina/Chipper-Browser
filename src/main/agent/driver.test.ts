@@ -218,6 +218,9 @@ describe("CdpDriver", () => {
     driver = new CdpDriver(port, {
       load: (url) => {
         loaded.push(url);
+        if (url.includes("slow")) {
+          return new Promise(() => undefined);
+        }
         return url.includes("blocked") ? Promise.reject(new Error("ERR_BLOCKED_BY_CLIENT")) : Promise.resolve();
       },
       url: () => "https://main.example/",
@@ -761,6 +764,39 @@ describe("CdpDriver", () => {
       port.active = 5;
       expect(await driver.rowCells(null)).toEqual([{ column: "0", text: "Order 1", isUnique: true }]);
     });
+  });
+
+  it("a choice that fails in the page may have been made", async () => {
+    add(5, "Size", { role: "combobox" });
+    await driver.snapshot();
+    const token = (await driver.inspect("e1"))?.token ?? "";
+    port.before = ({ params }) => {
+      if (String(params.functionDeclaration).endsWith(".choose(...args)}")) {
+        port.generation += 1; // Choosing led to another page.
+      }
+    };
+    const error = await driver.select("e1", "M", token).then(() => null, (failure: unknown) => failure);
+    expect(mayHaveHappened(error)).toBe(true);
+  });
+
+  it("a page that is still loading after its time may open all the same", async () => {
+    vi.useFakeTimers();
+    const failure = driver.open("https://slow.example/").then(() => null, (error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(mayHaveHappened(await failure)).toBe(true);
+  });
+
+  it("a wait for a text ends when it is aborted", async () => {
+    const end = new AbortController();
+    const reads = (): number => port.sent.filter(({ params }) => String(params.functionDeclaration).endsWith(".text(...args)}")).length;
+    const waiting = driver.hasText("Never", 15_000, end.signal);
+    await vi.waitFor(() => {
+      expect(reads()).toBeGreaterThan(0);
+    });
+    end.abort();
+    const since = Date.now();
+    expect(await waiting).toBe(false);
+    expect(Date.now() - since).toBeLessThan(1000);
   });
 
   it("a page that does not answer a wait or a read did nothing", async () => {

@@ -70,6 +70,10 @@ export class Run implements RunControl {
     this.asked = null;
   }
 
+  get signal(): AbortSignal {
+    return this.end.signal;
+  }
+
   throwIfOver(): void {
     if (this.over) {
       throw new StoppedError();
