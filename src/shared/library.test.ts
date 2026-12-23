@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fill, LibraryError, parseEntry, type Entry, type LibraryStep } from "./library";
+import { escapeTemplate, fill, LibraryError, parseEntry, type Entry, type LibraryStep } from "./library";
 
 const target = { role: "button", name: "Date range", within: ["Analytics"], frame: "https://admin.example.com" };
 
@@ -66,6 +66,22 @@ describe("parseEntry", () => {
   });
 
   it.each([
+    { do: "open", url: "https://example.com/{x}" },
+    { do: "type", target, text: "{x}" },
+    { do: "select", target, value: "{x}" },
+    { do: "expect", text: "{x}" },
+    { do: "click", target: { ...target, row: "{x}" } },
+    { do: "read", target: { ...target, row: "{x}" }, as: "a" },
+    { do: "expect", text: "{{{x}}}" },
+  ])("refuses a placeholder that is not a parameter (%j)", (step) => {
+    expect(() => parseEntry(withStep(step))).toThrow(LibraryError);
+  });
+
+  it("takes doubled braces as text, not as a parameter", () => {
+    expect(() => parseEntry(withStep({ do: "type", target, text: "Hello {{name}} {} {a b}" }))).not.toThrow();
+  });
+
+  it.each([
     "https://{host}/",
     "https://shop.{host}.com/",
     "https://example.com{path}",
@@ -111,5 +127,51 @@ describe("fill", () => {
 
   it("throws on a value that cannot be encoded", () => {
     expect(() => fill(open, { a: "\ud800" })).toThrow(LibraryError);
+  });
+});
+
+describe("templates", () => {
+  const open = (url: string): LibraryStep => ({ do: "open", url });
+
+  it.each([
+    ["https://a.example/x/{x}/y", ".."],
+    ["https://a.example/x/{x}/y", "."],
+    ["https://a.example/x/.{x}/y", "."],
+    ["https://a.example/x/%2E{x}", "."],
+    ["https://a.example/x/%2e{x}?q=1", ""],
+    ["https://a.example/x\\{x}\\y", ".."],
+    ["https://a.example/x/{x}{x}#f", "."],
+  ])("refuses a value that changes the path of %s (%j)", (url, x) => {
+    expect(() => fill(open(url), { x })).toThrow(LibraryError);
+  });
+
+  it("lets dots through elsewhere", () => {
+    expect(fill(open("https://a.example/a/../{x}?q={x}"), { x: "..." })).toEqual(open("https://a.example/a/../...?q=..."));
+    expect(fill(open("https://a.example/?q={x}#/{x}"), { x: ".." })).toEqual(open("https://a.example/?q=..#/.."));
+  });
+
+  it.each(["", " \n"])("refuses a blank expected text or row (%j)", (x) => {
+    expect(() => fill({ do: "expect", text: "{x}" }, { x })).toThrow(LibraryError);
+    expect(() => fill({ do: "click", target: { ...target, row: " {x} " } }, { x })).toThrow(LibraryError);
+    expect(fill({ do: "type", target, text: "{x}" }, { x })).toEqual({ do: "type", target, text: x });
+  });
+
+  it.each(["{name}", "Hi {{name}}!", "{% if a %}{}{", "}}{{", "{{{x}}}", "plain"])("gives back the escaped text %j", (literal) => {
+    const text = escapeTemplate(literal);
+    const values = { name: "no", x: "no" };
+    expect(() => parseEntry(withStep({ do: "type", target, text }))).not.toThrow();
+    expect(fill({ do: "type", target, text }, values)).toEqual({ do: "type", target, text: literal });
+    expect(fill({ do: "expect", text }, values)).toEqual({ do: "expect", text: literal });
+  });
+
+  it("unescapes braces in every templated field", () => {
+    const braces = escapeTemplate("{x}");
+    expect(fill({ do: "select", target: { ...target, row: braces }, value: braces }, {})).toEqual({
+      do: "select",
+      target: { ...target, row: "{x}" },
+      value: "{x}",
+    });
+    expect(fill(open(`https://a.example/${braces}?q=${braces}`), {})).toEqual(open("https://a.example/{x}?q={x}"));
+    expect(fill({ do: "expect", text: "{{{x}}}" }, { x: "1" })).toEqual({ do: "expect", text: "{1}" });
   });
 });

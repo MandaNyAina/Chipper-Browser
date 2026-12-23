@@ -71,7 +71,10 @@ describe("LibraryStore", () => {
     expect(rest).toEqual([]);
     expect(found).toEqual({ id: ID, error: expect.any(String) as string });
     expect(JSON.stringify(found)).not.toContain("secret");
-    await expect(store.get(ID)).rejects.toThrow(LibraryError);
+    const error = await store.get(ID).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(LibraryError);
+    // A parser's own error quotes the file.
+    expect((error as LibraryError).cause).toBeUndefined();
     await expect(store.setLastRun(ID, run)).rejects.toThrow(LibraryError);
     expect(await readFile(library(`${ID}.json`), "utf8")).toBe(text);
   });
@@ -102,6 +105,20 @@ describe("LibraryStore", () => {
     await Promise.all(names.map((name) => writeFile(library(name), JSON.stringify(entry))));
     await expect(store.add(entry)).rejects.toThrow(LibraryError);
     expect(await store.list()).toHaveLength(200);
+  });
+
+  it("lists the files it does not take with why", async () => {
+    await mkdir(library(), { recursive: true });
+    const id = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    await Promise.all(Array.from({ length: 201 }, (_, n) => writeFile(library(`${id(n)}.json`), JSON.stringify(entry))));
+    await writeFile(library("sales report.json"), JSON.stringify(entry));
+    await writeFile(library("notes.txt"), "");
+    const items = await store.list();
+    expect(items).toHaveLength(202);
+    expect(items.filter((item) => "error" in item)).toEqual([
+      { id: id(200), error: expect.any(String) as string },
+      { id: "sales report", error: expect.any(String) as string },
+    ]);
   });
 
   it("deletes an entry and its last run, even an unreadable one", async () => {

@@ -62,8 +62,10 @@ const MAX_WITHIN = 20;
 /** Entry names and the names reads are stored under. */
 const MAX_NAME_CHARS = 200;
 
-/** `{name}`: any other use of braces is plain text. */
-const PLACEHOLDER = /\{([\p{L}\p{N}_-]{1,64})\}/gu;
+/** `{{` and `}}` are literal braces, `{name}` is a placeholder; any other brace is plain text. */
+const TEMPLATE = /\{\{|\}\}|\{([\p{L}\p{N}_-]{1,64})\}/gu;
+/** A path segment a URL parser resolves instead of keeping. */
+const DOT_SEGMENT = /^(?:\.|%2e){1,2}$/iu;
 const PARAM_NAME = /^[\p{L}\p{N}_-]{1,64}$/u;
 /**
  * A scheme and a host written out, without placeholder, up to the path. A value is encoded and can
@@ -124,6 +126,36 @@ function oneOf<T extends string>(raw: unknown, allowed: readonly T[]): T {
   return found;
 }
 
+/** The text with its braces unescaped and each placeholder replaced. */
+function render(template: string, value: (name: string) => string): string {
+  return template.replace(TEMPLATE, (token, name: string | undefined) => (name === undefined ? token.slice(1) : value(name)));
+}
+
+function placeholders(template: string): string[] {
+  return Array.from(template.matchAll(TEMPLATE), (match) => match[1]).filter((name) => name !== undefined);
+}
+
+/** The fields of a step that `fill` renders. */
+function templates(step: LibraryStep): string[] {
+  const row = "target" in step && step.target?.row !== undefined ? [step.target.row] : [];
+  switch (step.do) {
+    case "open":
+      return [step.url];
+    case "type":
+    case "expect":
+      return [...row, step.text];
+    case "select":
+      return [...row, step.value];
+    default:
+      return row;
+  }
+}
+
+/** Writes `text` so that `fill` gives it back as it is: what a recorder must store. */
+export function escapeTemplate(text: string): string {
+  return text.replace(/[{}]/gu, "$&$&");
+}
+
 function webUrl(raw: unknown): string {
   const value = text(raw);
   // Spaces and controls are dropped by URL parsers, which would move where the host ends.
@@ -132,7 +164,7 @@ function webUrl(raw: unknown): string {
   }
   let url: URL;
   try {
-    url = new URL(value.replace(PLACEHOLDER, "x"));
+    url = new URL(render(value, () => "x"));
   } catch {
     throw invalid();
   }
@@ -236,6 +268,11 @@ export function parseEntry(json: unknown): Entry {
   if (data.version !== 1 || typeof data.needsUser !== "boolean" || new Set(params.map((p) => p.name)).size !== params.length) {
     throw invalid();
   }
+  const steps = list(data.steps, MAX_STEPS, step);
+  const declared = new Set(params.map((p) => p.name));
+  if (!steps.flatMap(templates).flatMap(placeholders).every((name) => declared.has(name))) {
+    throw invalid();
+  }
   return {
     version: 1,
     name: label(data.name),
@@ -243,7 +280,7 @@ export function parseEntry(json: unknown): Entry {
     description: text(data.description),
     params,
     needsUser: data.needsUser,
-    steps: list(data.steps, MAX_STEPS, step),
+    steps,
   };
 }
 
@@ -266,22 +303,31 @@ export function parseRunResult(json: unknown): RunResult {
 }
 
 /**
- * The step with each `{name}` replaced in `url` (encoded), `text`, `value` and the target's `row`.
- * A value is not expanded again. Throws {@link LibraryError} when a value is missing.
+ * The step with its templates rendered: `url` (values encoded), `text`, `value` and the target's
+ * `row`. A value is not expanded again. Throws {@link LibraryError} when a value is missing, when it
+ * would leave an expected text or a row blank, or when it would change an address's path.
  */
 export function fill(step: LibraryStep, values: Readonly<Record<string, string>>): LibraryStep {
-  const put = (template: string, encode: (value: string) => string = (value) => value): string =>
-    template.replace(PLACEHOLDER, (_, name: string) => {
-      const value = Object.hasOwn(values, name) ? values[name] : undefined;
-      if (value === undefined) {
-        throw new LibraryError(`No value for \`${name}\`.`);
-      }
-      return encode(value);
-    });
-  const inRow = (found: Target): Target => (found.row === undefined ? found : { ...found, row: put(found.row) });
+  const valueOf = (name: string): string => {
+    const value = Object.hasOwn(values, name) ? values[name] : undefined;
+    if (value === undefined) {
+      throw new LibraryError(`No value for \`${name}\`.`);
+    }
+    return value;
+  };
+  const put = (template: string): string => render(template, valueOf);
+  // Blank would match any page or any row.
+  const putFilled = (template: string): string => {
+    const result = put(template);
+    if (result.trim() === "") {
+      throw new LibraryError("A value is empty where a text is needed.");
+    }
+    return result;
+  };
+  const inRow = (found: Target): Target => (found.row === undefined ? found : { ...found, row: putFilled(found.row) });
   switch (step.do) {
     case "open":
-      return { ...step, url: put(step.url, encodeValue) };
+      return { ...step, url: fillUrl(step.url, valueOf) };
     case "back":
     case "scroll":
       return step;
@@ -295,15 +341,31 @@ export function fill(step: LibraryStep, values: Readonly<Record<string, string>>
     case "read":
       return { ...step, target: step.target === null ? null : inRow(step.target) };
     case "expect":
-      return { ...step, text: put(step.text) };
+      return { ...step, text: putFilled(step.text) };
   }
 }
 
-function encodeValue(value: string): string {
-  try {
-    return encodeURIComponent(value);
-  } catch (cause) {
-    // A lone surrogate has no encoding.
-    throw new LibraryError("A value cannot be put in an address.", { cause });
-  }
+function fillUrl(template: string, valueOf: (name: string) => string): string {
+  const encoded = (name: string): string => {
+    try {
+      return encodeURIComponent(valueOf(name));
+    } catch (error) {
+      // A lone surrogate has no encoding.
+      throw error instanceof LibraryError ? error : new LibraryError("A value cannot be put in an address.");
+    }
+  };
+  const end = template.search(/[?#]/u);
+  const path = end === -1 ? template : template.slice(0, end);
+  // URL parsers take `\` for `/`. A placeholder holds neither, so it is never cut.
+  const filledPath = path
+    .split(/([/\\])/u)
+    .map((segment) => {
+      const result = render(segment, encoded);
+      if (placeholders(segment).length > 0 && DOT_SEGMENT.test(result)) {
+        throw new LibraryError("A value would change the path of an address.");
+      }
+      return result;
+    })
+    .join("");
+  return filledPath + render(template.slice(path.length), encoded);
 }

@@ -38,8 +38,9 @@ async function readJson<T>(file: string, parse: (json: unknown) => T): Promise<T
   try {
     const text = await readCapped(file, MAX_FILE_BYTES);
     return text === null ? null : parse(JSON.parse(text));
-  } catch (cause) {
-    throw new LibraryError(cause instanceof LibraryError ? cause.message : UNREADABLE, { cause });
+  } catch (error) {
+    // No cause: a parser's error quotes the file.
+    throw error instanceof LibraryError ? error : new LibraryError(UNREADABLE);
   }
 }
 
@@ -71,11 +72,22 @@ export class LibraryStore {
     this.dir = join(profileDir, "library");
   }
 
-  /** Every entry file, the unreadable ones with why. A last run that cannot be read shows as none. */
+  /** Every `.json` file, those not taken or unreadable with why. A last run that cannot be read shows as none. */
   async list(): Promise<LibraryItem[]> {
     const items: LibraryItem[] = [];
     // One at a time: bounds the memory held while reading.
-    for (const id of (await this.ids()).slice(0, MAX_ENTRIES)) {
+    const ids = await this.names();
+    let taken = 0;
+    for (const id of ids) {
+      if (!UUID.test(id)) {
+        items.push({ id, error: "This file is not named like a library entry, so it is ignored." });
+        continue;
+      }
+      taken += 1;
+      if (taken > MAX_ENTRIES) {
+        items.push({ id, error: "The library is full, so this file is ignored." });
+        continue;
+      }
       try {
         const entry = await this.get(id);
         if (entry !== null) {
@@ -97,7 +109,7 @@ export class LibraryStore {
   /** Saves a new entry and returns its id. */
   add(entry: Entry): Promise<string> {
     return this.queue(async () => {
-      if ((await this.ids()).length >= MAX_ENTRIES) {
+      if ((await this.names()).filter((name) => UUID.test(name)).length >= MAX_ENTRIES) {
         throw new LibraryError("The library is full. Delete an entry first.");
       }
       const id = randomUUID();
@@ -127,8 +139,8 @@ export class LibraryStore {
     });
   }
 
-  /** The ids of the entry files, in a stable order. */
-  private async ids(): Promise<string[]> {
+  /** The `.json` files without their extension, in a stable order. */
+  private async names(): Promise<string[]> {
     let names: string[];
     try {
       names = await readdir(this.dir);
@@ -141,7 +153,6 @@ export class LibraryStore {
     return names
       .filter((name) => name.endsWith(".json"))
       .map((name) => name.slice(0, -".json".length))
-      .filter((id) => UUID.test(id))
       .sort();
   }
 
