@@ -6,7 +6,7 @@ import { fingerprint, type RequestSpec } from "../../shared/request";
 import { TraceRecorder } from "../../shared/trace";
 import type { BrowserDriver } from "./driver";
 import { type AgentTab, StoppedError } from "./gate";
-import { Refusal, UncertainError } from "./errors";
+import { NetworkError, Refusal, SignInRedirect, UncertainError } from "./errors";
 import type { Answer, Answers, PageNetwork, SeenDetail, SendOptions } from "./page-network";
 import { type ApprovalRequest, requestFor } from "./look";
 import { Run } from "./run";
@@ -587,6 +587,38 @@ describe("a write", () => {
     documentUrl = `${ACCOUNT}/`;
     await tools.execute("request", { ...ORDER, url: `${SHOP}/api/notes` });
     expect(run.conversation.taintedOrigins).toEqual([ACCOUNT]);
+  });
+
+  it.each<[string, Error]>([
+    ["a sign-in page elsewhere", new SignInRedirect("the site redirects to a sign-in page")],
+    ["a network error", new NetworkError("the site gave no answer")],
+    ["a value that changed", new Refusal("a value of the page changed: nothing was sent")],
+  ])("so does a read that failed: %s", async (_name, error) => {
+    failure = error;
+    for (const [from, to] of [[SHOP, ACCOUNT], [ACCOUNT, SHOP]] as const) {
+      run.conversation.taintedOrigins = [];
+      documentUrl = `${from}/`;
+      expect((await tools.execute("request", { method: "GET", url: `${to}/api/list` })).ok).toBe(false);
+      expect(run.conversation.taintedOrigins).toEqual([ACCOUNT]);
+    }
+  });
+
+  it("so does one that could not be prepared: what the page lacks tells something of it", async () => {
+    tab.driver.network.prepare = () => Promise.reject(new Refusal("the page has no meta csrf-token"));
+    for (const [from, to] of [[SHOP, ACCOUNT], [ACCOUNT, SHOP]] as const) {
+      run.conversation.taintedOrigins = [];
+      pageUrl = `${from}/`;
+      expect(await tools.execute("request", { method: "GET", url: `${to}/api/list` })).toMatchObject({ ok: false, content: "the page has no meta csrf-token" });
+      expect(run.conversation.taintedOrigins).toEqual([ACCOUNT]);
+    }
+  });
+
+  it("one that the user or the policy refused marks nothing", async () => {
+    isAgreed = false;
+    await tools.execute("request", ORDER);
+    await tools.execute("request", { method: "GET", url: "http://127.0.0.1/x" });
+    expect(run.conversation.taintedOrigins).toEqual([]);
+    expect(sent).toEqual([]);
   });
 
   it("stopped once it left, its step says that it may have been done", async () => {

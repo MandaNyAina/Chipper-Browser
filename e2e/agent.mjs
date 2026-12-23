@@ -47,7 +47,7 @@ const OTHER = `http://127.0.0.1:${port}`;
 const shop = await requestSite.startSite();
 const SHOP = `http://localhost:${shop.port}`;
 const SHOP_OTHER = `http://127.0.0.1:${shop.port}`;
-const SECRETS = [requestSite.SESSION, requestSite.TOKEN, requestSite.STORED, requestSite.SCOPED];
+const SECRETS = [requestSite.SESSION, requestSite.TOKEN, requestSite.STORED, requestSite.SCOPED, requestSite.DEVICE];
 /** What the shop got as `method` and `path`, from the entry `start` of its log. */
 const got = (method, path, start) => shop.log.slice(start).filter((one) => one.method === method && one.url === path);
 
@@ -612,7 +612,9 @@ const scenarios = {
   "a streamed answer is waited for in full": async () => {
     useOnShop("requests-stream");
     await ask("Read the answer that comes in pieces");
-    await approveAll();
+    // Its page asks for the same: no card. `finished` answers nothing, so with one the task would not end.
+    const error = await finished();
+    assert("the task failed", error === "", error);
     const text = toolResults().at(-1);
     assert("not all the pieces", ["one", "two", "three"].every((piece) => text.includes(`data: ${piece}`)), text);
     assert("told as partial", !/partial/iu.test(text) && statuses(requestsProfile) === "open_url done, request done", { text, steps: saved(requestsProfile).steps });
@@ -628,6 +630,9 @@ const scenarios = {
     assert("the page did not ask for it", results[1].includes("Send the csrf token"), results[1]);
     assert("a call is missing", results.length === 9, results);
     assert("not all refused", results.slice(3, 8).every((text) => text.startsWith("Error:")), results.slice(3, 8));
+    // Each value is there: it is where it would go that is refused.
+    const names = ["meta csrf-token", "meta csrf-token", "local token", "cookie device_token"];
+    assert("not refused for the other site", names.every((name, index) => results[index + 3].includes(`the page was not seen sending ${name} there, and it is another site`)), results.slice(3, 7));
     // An answer that holds them all: the rest of it is given.
     assert("an answer is not masked", results[8].includes("Ana") && results[8].includes("[secret"), results[8]);
     assert("the redirect was not reached", got("GET", "/redirect/other", start).length === 1);

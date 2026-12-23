@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import type { RequestFacts } from "../../shared/agent-types";
 import { digest, fingerprint, isSignInAddress, RequestError, type RequestRef, type RequestSpec, type ResolvedRequest, resolveRequest, sentPlace } from "../../shared/request";
 import { endOfChange, hopRefusal, isToken, mayChange, referenceUse } from "../../shared/request-policy";
+import { isOwnSite } from "../../shared/site";
 import { BUSY_MS, endOf, type StreamEnd } from "../../shared/stream";
 import { Connecting } from "./connecting";
 import { NetworkError, Refusal, SignInRedirect, UncertainError } from "./errors";
@@ -143,6 +144,8 @@ const INITIATOR_MS = 2000;
 const MAX_INITIATORS = 1000;
 /** Longest wait for the page's requests to have their connection, before a write. */
 const CONNECT_MS = 2000;
+/** Longest the page's own requests wait for the headers of a write that was let go. */
+const HEADERS_MS = 5000;
 /** Longest the caller waits for the page to let go of a request that failed. */
 const SETTLE_MS = 5000;
 /** A request of a document that is gone is ended by the browser a moment later. */
@@ -417,6 +420,9 @@ class Flight {
    */
   private isParking = false;
   private parked: Pause[] = [];
+  private parkingTimer: NodeJS.Timeout | undefined;
+  /** The write was let go a while ago, and still has no connection. */
+  private isLate = false;
   /** Commands about our own pauses that have not ended. */
   private readonly running = new Set<Promise<void>>();
   /** Who started each `OPTIONS`, by its id. */
@@ -772,6 +778,11 @@ class Flight {
     } else {
       this.hasLeft = true; // Before the command: were it to fail, the request may have left all the same.
       this.command("Fetch.continueRequest", pause);
+      if (this.isParking) {
+        this.parkingTimer = setTimeout(() => {
+          this.late();
+        }, HEADERS_MS);
+      }
     }
   }
 
@@ -876,8 +887,11 @@ class Flight {
   private goOn(pause: Pause): void {
     const { requestId } = pause;
     this.held.delete(requestId);
-    if (this.isParking) {
+    if (this.isParking && (!this.isLate || isOwnSite(pause.request.url, this.request.url))) {
       this.parked.push(pause);
+      if (this.isLate) {
+        this.fail("the request did not get a connection in time");
+      }
       this.wake();
       return;
     }
@@ -885,7 +899,22 @@ class Flight {
   }
 
   private unpark(): void {
+    clearTimeout(this.parkingTimer);
     this.isParking = false;
+    this.release();
+  }
+
+  /**
+   * The headers of the write do not leave: the page is not to wait for as long as the write may take. What
+   * goes to another site cannot give it a used connection, and goes on. For the rest, the write is given up
+   * first, and its end lets them go: while it waits for a connection, it could take one of theirs.
+   */
+  private late(): void {
+    this.isLate = true;
+    this.release();
+  }
+
+  private release(): void {
     const { parked } = this;
     this.parked = [];
     for (const pause of parked) {

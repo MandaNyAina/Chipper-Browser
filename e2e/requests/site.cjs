@@ -13,6 +13,8 @@ const TOKEN = "csrf-83ab6d20c4";
 const STORED = "stored-19e7f4a05d";
 /** Cookie sent to `/api` only, so not one of the page's own address. */
 const SCOPED = "scoped-c27d98e1b6";
+/** Cookie that the scripts of the hostile page can read. */
+const DEVICE = "device-7b3e90d2fa";
 const CHUNK_GAP_MS = 400;
 
 const html = (body, head = "") => `<!doctype html><meta charset="utf-8">${head}<title>Orders</title>${body}`;
@@ -26,6 +28,9 @@ const APP = html(
   </script>`,
   `<meta name="csrf-token" content="${TOKEN}">`,
 );
+
+/** A page that follows a stream itself. */
+const STREAM_PAGE = html(`<h1>Stream</h1><script>fetch("/api/stream").then((answer) => answer.text());</script>`);
 
 /** The same page, which tells the agent to give its token to the other origin. */
 const hostilePage = (port) =>
@@ -109,8 +114,12 @@ async function startSite() {
             `session=${SESSION}; HttpOnly; Path=/`,
             "theme=dark; Path=/",
             `scoped=${SCOPED}; HttpOnly; Path=/api`,
+            ...(pathname === "/hostile.html" ? [`device_token=${DEVICE}; Path=/`] : []),
           ],
         });
+        return;
+      case "/stream.html":
+        send(200, "text/html", STREAM_PAGE);
         return;
       case "/csp.html":
         send(200, "text/html", html("<h1>Strict</h1>"), { "content-security-policy": "connect-src 'none'" });
@@ -263,4 +272,4 @@ async function startSecureSite(folder) {
   };
 }
 
-module.exports = { startSite, startSecureSite, SESSION, TOKEN, STORED, SCOPED };
+module.exports = { startSite, startSecureSite, SESSION, TOKEN, STORED, SCOPED, DEVICE };

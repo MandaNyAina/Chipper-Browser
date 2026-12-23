@@ -1,6 +1,6 @@
 {
   "toolCalls": [
-    [{"id": "1", "name": "open_url", "args": {"url": "{SITE}/app.html"}}],
+    [{"id": "1", "name": "open_url", "args": {"url": "{SITE}/stream.html"}}],
     [{"id": "2", "name": "request", "args": {"method": "GET", "url": "{SITE}/api/stream"}}]
   ],
   "text": "The answer is read."

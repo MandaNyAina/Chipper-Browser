@@ -961,6 +961,58 @@ describe("how a write ends", () => {
       expect(browser.left).toEqual([`POST ${API}`, POLL]);
     });
 
+    describe("when its headers do not leave", () => {
+      let failed: Promise<Error>;
+      beforeEach(async () => {
+        vi.useFakeTimers();
+        browser.answers = false;
+        failed = failureOf(send(POST, { timeoutMs: 300_000 }));
+        await vi.advanceTimersByTimeAsync(200);
+        expect(browser.left).toEqual([`POST ${API}`]);
+      });
+
+      it("it is given up after 5 s, and only then the page goes on", async () => {
+        const abort = browser.page.abort.bind(browser.page);
+        let leftAtAbort: string[] = [];
+        browser.page.abort = (...given) => {
+          leftAtAbort = [...browser.left];
+          return abort(...given);
+        };
+        poll();
+        await vi.advanceTimersByTimeAsync(4000);
+        expect(browser.left).toEqual([`POST ${API}`]);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(await failed).toBeInstanceOf(UncertainError);
+        expect(leftAtAbort).toEqual([`POST ${API}`]);
+        expect(browser.left).toEqual([`POST ${API}`, POLL]);
+      });
+
+      it("it goes on as long as it holds back nothing of its own site", async () => {
+        const other = { requestId: "other", networkId: "net-other", request: { url: "https://stats.example.net/x", method: "GET", headers: {} } };
+        browser.pause(other);
+        await vi.advanceTimersByTimeAsync(4000);
+        expect(browser.left).toEqual([`POST ${API}`]);
+        await vi.advanceTimersByTimeAsync(6000);
+        expect(browser.left).toEqual([`POST ${API}`, "GET https://stats.example.net/x"]);
+        expect(browser.log).not.toContain("abort");
+        poll();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(await failed).toBeInstanceOf(UncertainError);
+        expect(browser.left.at(-1)).toBe(POLL);
+      });
+
+      it("once they left, it has all its time", async () => {
+        connected("net-own");
+        poll();
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(browser.left).toEqual([`POST ${API}`, POLL]);
+        expect(browser.log).not.toContain("abort");
+        stop.abort();
+        await vi.advanceTimersByTimeAsync(1000);
+        await failed;
+      });
+    });
+
     it("a read holds nothing back", async () => {
       browser.answers = false;
       const sending = send();

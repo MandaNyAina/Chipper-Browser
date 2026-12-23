@@ -62,8 +62,8 @@ if (!app.isPackaged && process.env.CHIPPER_DEBUG_PORT !== undefined) {
 
 app.setName("Chipper Browser");
 
-/** How long quitting waits for an action of the agent: opening a page alone may take 30 s. */
-const AGENT_QUIT_MS = 3000;
+/** How long quitting waits for the history, and for an action of the agent: opening a page alone may take 30 s. */
+const QUIT_MS = 3000;
 
 /**
  * Where everything the browser keeps lives: our files and Chromium's own (cookies, caches).
@@ -334,7 +334,7 @@ async function main(): Promise<void> {
       // Stopped first, so that what the task did is saved, then the process goes.
       coordinator.stop();
       host.stop();
-      return Promise.allSettled([history.flush(), requests, settledWithin(coordinator.flush(), AGENT_QUIT_MS)]);
+      return Promise.allSettled([settledWithin(history.flush(), QUIT_MS), requests, settledWithin(coordinator.flush(), QUIT_MS)]);
     },
     () => {
       app.quit();

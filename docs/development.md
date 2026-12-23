@@ -106,7 +106,8 @@ its body says so. Nothing tries one again:
   before such a request goes on, `connections.ts` makes the browser open new connections, on which it does not. The page's
   own requests are kept back from when the write is paused until its headers leave, and those let go before must have
   their connection first (2 s at most): a page that polls would open a connection and leave it idle. If any of this
-  fails, nothing is sent.
+  fails, nothing is sent. When the headers have not left 5 s after the write was let go, the page's requests to other sites
+  go on; if one to the same site waits, the write is given up first, as uncertain, and then the page goes on.
 - So "leaves once" holds for HTTP/1.1 and HTTP/2 and for the requests of that page. It does **not** cover HTTP/3, which
   stays enabled (the user's choice) and was not tried, nor another tab or a worker that asks the same site for something in
   those milliseconds: the browser may then still repeat a write whose connection is lost.
@@ -162,6 +163,7 @@ and replayed, an order made and replayed (one card and one POST each), an answer
 token to be sent to another origin. Their provider is a stand-in for Ollama, not `CHIPPER_FAKE_MODEL`: it keeps every
 request it gets, so the last check looks for the site's secrets in all the model was told, and in all of `library/`
 and `agent/`. The page's text is not masked, as anywhere else: the site does not show its secrets.
+A reference the page was not seen sending, to its own site (`unseen-reference`), is covered by unit tests only.
 
 ## Ad engine: timing, cost and failure policy
 

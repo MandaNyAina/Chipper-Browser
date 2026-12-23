@@ -117,7 +117,16 @@ export class Gate {
   async pass(call: Action, saw: (look: Look) => void, lookAtPage: () => Promise<Look>): Promise<Look> {
     // Put here, so that no caller can leave out what a rule must know.
     const look = async (): Promise<Look> => {
-      const seen = await lookAtPage();
+      const from = this.shownUrl();
+      let seen: Look;
+      try {
+        seen = await lookAtPage();
+      } catch (error) {
+        if (call.name === "request") {
+          this.mark([from, this.shownUrl(), call.request.url]); // What the page lacks, such as a token, tells something of the account.
+        }
+        throw error;
+      }
       return { ...seen, facts: { ...seen.facts, input: inputOf(call) } };
     };
     let now = await this.undisturbed(look);
@@ -151,17 +160,18 @@ export class Gate {
     if (driver === null) {
       throw new Error(NO_PAGE);
     }
+    const { request, pageUrl, targetUrl } = look.facts;
     try {
       await action(driver);
     } catch (error) {
+      if (request !== null) {
+        // However it failed: a status, a sign-in page or a value that changed tells something of the account.
+        this.mark([pageUrl, targetUrl]);
+      }
       if (!mayHaveHappened(error)) {
         throw error;
       }
       this.doubt(look);
-      const { request, pageUrl, targetUrl } = look.facts;
-      if (request !== null) {
-        this.mark([pageUrl, targetUrl]); // How it failed, such as a status, tells something of the account.
-      }
       throw error instanceof UncertainError ? error : new UncertainError(`${messageOf(error)}: the result is unknown, do not repeat the action`);
     }
   }
@@ -298,8 +308,13 @@ export class Gate {
   }
 
   site(): string | null {
+    return originOf(this.shownUrl());
+  }
+
+  /** `null`: there is no tab, or not any more. */
+  private shownUrl(): string | null {
     const tab = this.deps.tab();
-    return tab === null || tab.closed() ? null : originOf(tab.driver.currentUrl());
+    return tab === null || tab.closed() ? null : tab.driver.currentUrl();
   }
 
   noteVisit(): void {
