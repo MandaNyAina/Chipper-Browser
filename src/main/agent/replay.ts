@@ -92,8 +92,9 @@ class Replay {
   private last: LibraryStep["do"] | null = null;
   /** The page was not seen settled since the last thing done to it. */
   private mayMove = false;
-  /** When the first thing was done since the page was last settled, and when the last one ended. */
+  /** When the first and the last thing were done since the page was last settled, and when the last one ended. */
   private actedAt = 0;
+  private lastActedAt = 0;
   private endedAt = 0;
   /** That last thing, when it may have sent something. */
   private sent: Look | null = null;
@@ -371,6 +372,7 @@ class Replay {
   /** What is done next may lead to another page. `look`: it may also send something. */
   private async moving(look: Look | null, work: () => Promise<void>, since = Date.now()): Promise<void> {
     this.actedAt = this.mayMove ? Math.min(this.actedAt, since) : since;
+    this.lastActedAt = since;
     this.mayMove = true;
     this.sent = look;
     await work();
@@ -448,7 +450,7 @@ class Replay {
 
   /** Whether what was done has a request under way. */
   private isSending(): boolean {
-    return this.deps.tab()?.pendingBetween?.(this.actedAt, this.endedAt + FOLLOW_MS) === true;
+    return this.deps.tab()?.pendingBetween?.(this.actedAt, this.lastActedAt, this.endedAt + FOLLOW_MS) === true;
   }
 
   /** Refs and tokens only mean something in their own tab, and the user watches the one in front. */

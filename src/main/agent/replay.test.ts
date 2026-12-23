@@ -205,7 +205,7 @@ function again(steps: readonly LibraryStep[], values: Record<string, string> = {
         owns: () => true,
         closed: () => closed,
         isLoading: () => front.loading,
-        pendingBetween: (from, to) => front.requests.pendingBetween(from, to),
+        pendingBetween: (from, lastFrom, to) => front.requests.pendingBetween(from, lastFrom, to),
         release: () => undefined,
       };
       return tab;
@@ -629,6 +629,24 @@ describe("a page that changes", () => {
       }
     };
     expect(await played([OPEN, CLICK_TAB])).toMatchObject({ status: "failed", step: 2, reason: expect.stringContaining("may have been done") as string });
+  });
+
+  it("a page that typing led to does not hide what a click then sent from it", async () => {
+    let count = 0;
+    driver.during = (operation) => {
+      if (operation === "act" && count++ === 0) {
+        setTimeout(() => {
+          driver.requests.onEvent("Page.frameNavigated", { frame: { id: "main", loaderId: "page" } }, "");
+        }, 20);
+      } else if (operation === "act") {
+        request("lost", null);
+      } else if (operation === "find" && count === 1) {
+        return new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return undefined;
+    };
+    const result = await played([OPEN, { do: "type", target: targetOf(NOTE), text: "x" }, CLICK_TAB]);
+    expect(result).toMatchObject({ status: "failed", step: 3, reason: expect.stringContaining("may have been done") as string });
   });
 
   it("a page replaced while it is read is read again", async () => {

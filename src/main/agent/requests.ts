@@ -33,11 +33,12 @@ export class PendingRequests {
 
   /**
    * Whether a request that started from `from` to `to` has not ended. Many pages always have one
-   * under way: what an action sent is told from those by its start. A page that came since `from` was
-   * not there to send it: its own requests, which fill it, only count until `to`.
+   * under way: what an action sent is told from those by its start. A page that came since
+   * `lastFrom`, the start of the latest action, was not there to send it: its own requests, which fill
+   * it, only count until `to`.
    */
-  pendingBetween(from: number, to: number, now = Date.now()): boolean {
-    if (this.pageSince >= from && now > to) {
+  pendingBetween(from: number, lastFrom: number, to: number, now = Date.now()): boolean {
+    if (this.pageSince >= lastFrom && now > to) {
       return false;
     }
     return [...this.sent.values()].some(({ startedAt }) => startedAt >= from && startedAt <= to);

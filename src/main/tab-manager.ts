@@ -209,7 +209,7 @@ export class TabManager {
         return isAlive && webContents.isLoadingMainFrame();
       },
       // A click in a popup may send from the page behind it, and the other way round.
-      pendingBetween: (from, to) => group.tabs.some((tab) => this.tabs.has(tab.id) && tab.agent?.control.requests.pendingBetween(from, to) === true),
+      pendingBetween: (from, lastFrom, to) => group.tabs.some((tab) => this.tabs.has(tab.id) && tab.agent?.control.requests.pendingBetween(from, lastFrom, to) === true),
       release: () => {
         this.releaseGroup(group);
       },
