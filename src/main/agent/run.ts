@@ -5,7 +5,7 @@
 
 import type { ActionFacts, AskReason, Conversation } from "../../shared/agent-types";
 import type { AgentLink } from "./coordinator";
-import { type AgentTab, type RunControl, StoppedError } from "./gate";
+import { type AgentTab, type RunControl, StoppedError, type Takeover } from "./gate";
 import { type Action, type ApprovalRequest, type Look, requestFor } from "./look";
 import type { ToolRunner } from "./tool-runner";
 
@@ -41,7 +41,7 @@ export class Run implements RunControl {
   private stored: Conversation | null = null;
   private readonly end = new AbortController();
   private paused = false;
-  private readonly places: (string | null)[] = [];
+  private readonly taken: Takeover[] = [];
   private readonly onResume = new Set<() => void>();
 
   constructor(
@@ -93,14 +93,14 @@ export class Run implements RunControl {
     return this.paused;
   }
 
-  get takeovers(): readonly (string | null)[] {
-    return this.places;
+  get takeovers(): readonly Takeover[] {
+    return this.taken;
   }
 
   /** The user is using the tab, which showed `url`; `null` when that is not known. */
   pause(url: string | null): void {
     this.paused = true;
-    this.places.push(url);
+    this.taken.push({ url, at: Date.now() });
   }
 
   resume(): void {

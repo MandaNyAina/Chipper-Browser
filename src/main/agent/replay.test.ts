@@ -11,6 +11,7 @@ import { type BrowserDriver, type Inspected, Refusal, UncertainError } from "./d
 import { PageTimeoutError } from "./frames";
 import type { AgentTab } from "./gate";
 import { replay } from "./replay";
+import { PendingRequests } from "./requests";
 import { Run } from "./run";
 
 const SHOP = "https://shop.example";
@@ -32,6 +33,7 @@ class FakeDriver implements BrowserDriver {
   focused: ElementFacts | null = null;
   asksPassword = false;
   loading = false;
+  readonly requests = new PendingRequests();
   failure: Error | null = null;
   readonly done: string[] = [];
   /** Runs at the start of every operation. */
@@ -203,6 +205,7 @@ function again(steps: readonly LibraryStep[], values: Record<string, string> = {
         owns: () => true,
         closed: () => closed,
         isLoading: () => front.loading,
+        pendingBetween: (from, to) => front.requests.pendingBetween(from, to),
         release: () => undefined,
       };
       return tab;
@@ -582,6 +585,52 @@ describe("a page that changes", () => {
     expect(clickedOn).toEqual([`${SHOP}/2`]);
   });
 
+  /** A request that starts now, and ends after `ms`, or never. */
+  function request(requestId: string, ms: number | null): void {
+    driver.requests.onEvent("Network.requestWillBeSent", { requestId, type: "Fetch", frameId: "main", loaderId: "page", wallTime: Date.now() / 1000 }, "");
+    if (ms !== null) {
+      setTimeout(() => {
+        driver.requests.onEvent("Network.loadingFinished", { requestId }, "");
+      }, ms);
+    }
+  }
+
+  it("a request under way since before the action does not hold the replay", async () => {
+    request("poll", null);
+    await vi.advanceTimersByTimeAsync(10);
+    expect((await played([OPEN, CLICK_TAB, CLICK_TAB, READ])).status).toBe("passed");
+  });
+
+  it("nor does a page that asks again and again", async () => {
+    let count = 0;
+    const timer = setInterval(() => {
+      request(`poll ${String(count++)}`, 200);
+    }, 400);
+    expect((await played([OPEN, CLICK_TAB, READ])).status).toBe("passed");
+    clearInterval(timer);
+  });
+
+  it("a request the action sent is waited for, and one that never ends is a doubt", async () => {
+    driver.during = (operation) => {
+      if (operation === "act") {
+        setTimeout(() => {
+          request("sent", 5000);
+        }, 500);
+        setTimeout(() => {
+          driver.text = "new";
+        }, 5400);
+      }
+    };
+    expect((await played([OPEN, CLICK_TAB, READ])).reads).toEqual({ page: "new" });
+    run = newRun();
+    driver.during = (operation) => {
+      if (operation === "act") {
+        request("lost", null);
+      }
+    };
+    expect(await played([OPEN, CLICK_TAB])).toMatchObject({ status: "failed", step: 2, reason: expect.stringContaining("may have been done") as string });
+  });
+
   it("a page replaced while it is read is read again", async () => {
     let count = 0;
     driver.during = (operation) => {
@@ -726,12 +775,16 @@ describe("the user in the tab", () => {
   }
 
   it("on another page after that: it fails, and nothing is done there", async () => {
-    expect(await takenTo(`${SHOP}/orders/2`)).toMatchObject({ status: "failed", step: 2, reason: expect.stringContaining("you used the tab") as string });
-    expect(driver.done).toEqual([`open ${SHOP}/`]);
+    for (const url of [`${SHOP}/orders/2`, `${SHOP}/?id=2`]) {
+      run = newRun();
+      driver.done.length = 0;
+      expect(await takenTo(url)).toMatchObject({ status: "failed", step: 2, reason: expect.stringContaining("you used the tab") as string });
+      expect(driver.done).toEqual([`open ${SHOP}/`]);
+    }
   });
 
   it("on the same page, or where a sign-in was expected: it goes on", async () => {
-    expect((await takenTo(`${SHOP}/?tab=2`)).status).toBe("passed");
+    expect((await takenTo(`${SHOP}/#top`)).status).toBe("passed");
     run = newRun();
     needsUser = true;
     driver.done.length = 0;

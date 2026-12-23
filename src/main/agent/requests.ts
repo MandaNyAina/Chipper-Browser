@@ -6,19 +6,41 @@
  * another site, has its own.
  */
 
-/** Open for as long as the page likes: they never tell that something was done. */
-const ENDLESS: ReadonlySet<unknown> = new Set(["WebSocket", "EventSource", "Media"]);
+/** Open for as long as the page likes, or sent even when the page is gone: they never tell that something was done. */
+const ENDLESS: ReadonlySet<unknown> = new Set(["WebSocket", "EventSource", "Media", "Ping"]);
 
 interface Sent {
+  /** In ms since the epoch. */
+  readonly startedAt: number;
   readonly frameId: string | undefined;
   readonly loaderId: string | undefined;
+}
+
+interface Started {
+  readonly requestId: string;
+  readonly type?: string;
+  readonly frameId?: string;
+  readonly loaderId?: string;
+  /** In seconds since the epoch. */
+  readonly wallTime?: number;
 }
 
 export class PendingRequests {
   private readonly sent = new Map<string, Sent>();
 
-  get isPending(): boolean {
-    return this.sent.size > 0;
+  /** When the page shown came. */
+  private pageSince = 0;
+
+  /**
+   * Whether a request that started from `from` to `to` has not ended. Many pages always have one
+   * under way: what an action sent is told from those by its start. A page that came since `from` was
+   * not there to send it: its own requests, which fill it, only count until `to`.
+   */
+  pendingBetween(from: number, to: number, now = Date.now()): boolean {
+    if (this.pageSince >= from && now > to) {
+      return false;
+    }
+    return [...this.sent.values()].some(({ startedAt }) => startedAt >= from && startedAt <= to);
   }
 
   onEvent(method: string, params: unknown, sessionId: string): void {
@@ -27,9 +49,11 @@ export class PendingRequests {
     }
     switch (method) {
       case "Network.requestWillBeSent": {
-        const { requestId, type, frameId, loaderId } = params as { requestId: string; type?: string; frameId?: string; loaderId?: string };
+        const { requestId, type, frameId, loaderId, wallTime } = params as Started;
         if (!ENDLESS.has(type)) {
-          this.sent.set(requestId, { frameId, loaderId }); // Again for each redirect.
+          // Again for each redirect. Not the time of the event, which may come late.
+          const startedAt = this.sent.get(requestId)?.startedAt ?? (wallTime === undefined ? Date.now() : wallTime * 1000);
+          this.sent.set(requestId, { startedAt, frameId, loaderId });
         }
         break;
       }
@@ -40,6 +64,9 @@ export class PendingRequests {
       case "Page.frameNavigated": {
         // The end of the requests of a page that went away is not always told.
         const { frame } = params as { frame: { id: string; parentId?: string; loaderId: string } };
+        if (frame.parentId === undefined) {
+          this.pageSince = Date.now();
+        }
         this.drop((one) => one.loaderId !== frame.loaderId && (frame.parentId === undefined || one.frameId === frame.id));
         break;
       }

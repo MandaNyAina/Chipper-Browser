@@ -43,7 +43,7 @@ function finish(code) {
 setTimeout(() => {
   console.log("FAIL the run took too long");
   finish(1);
-}, 200_000);
+}, 300_000);
 
 const STYLE = "<style>body{margin:0}a,button,iframe{position:fixed;left:0;width:200px;height:40px;border:0}</style>";
 const pages = {
@@ -65,6 +65,14 @@ const pages = {
     <p id="news" style="position:fixed;top:350px">Old news</p>
     <label style="position:fixed;top:150px">Name <input onkeydown="hits.push(event.key);document.title=hits.join()"></label>
     <p style="position:fixed;top:200px">First text</p>`,
+  "/live": `${STYLE}<title>Live</title><script>
+      const poll = () => fetch('/hang').catch(() => undefined);
+      poll();
+      setInterval(() => fetch('/late?' + Math.random()), 700);
+    </script>
+    <button role="tab" style="top:0" onclick="state.textContent='Opened'">Details</button>
+    <button role="tab" style="top:50px" onclick="fetch('/hang')">Poll</button>
+    <p id="state" style="position:fixed;top:100px">Closed</p>`,
   "/slow": "<title>Slow</title>Slow text",
   "/late": "New news",
 };
@@ -370,6 +378,11 @@ async function run() {
   check("a key goes to the element it was recorded on", played.status === "passed", played);
   played = await play(opens, { do: "press", target: name, key: "ArrowDown" });
   check("and to no other", played.status === "failed" && played.step === 2 && /focus/.test(played.reason), played);
+  const live = { do: "open", url: `${site}/live` };
+  played = await play(live, { do: "click", target: target("tab", "Details") }, readsPage, { do: "click", target: target("tab", "Details") });
+  check("a page that always has requests under way is replayed", played.status === "passed" && played.reads.page.includes("Opened"), played);
+  played = await play(live, { do: "click", target: target("tab", "Poll") });
+  check("but what the click itself sent there is waited for", played.status === "failed" && played.step === 2 && /may have been done/.test(played.reason), played);
   const sending = play(opens, { do: "click", target: target("button", "Send") });
   check("a replayed click waits for the user", await until(() => coordinator.state().approval !== null), coordinator.state());
   check("nothing was sent before the answer", !requests.includes("/sent"));

@@ -23,8 +23,10 @@ export interface AgentTab {
   /** Whether this is one of its tabs, the ones behind a popup included. */
   owns(webContentsId: number): boolean;
   closed(): boolean;
-  /** Whether a page, or a request of its tabs, is on its way. Absent: it cannot be told. */
+  /** Whether a page is on its way in the tab in front. Absent: it cannot be told. */
   isLoading?(): boolean;
+  /** Whether a request that one of its tabs started from `from` to `to` has not ended. Absent: it cannot be told. */
+  pendingBetween?(from: number, to: number): boolean;
   /**
    * The agent is done with its tabs. They close, unless the user used or is looking at one: then
    * they stay, as ordinary tabs. Nothing may be done with them after.
@@ -51,13 +53,20 @@ export class RefusedError extends Error {
   }
 }
 
+export interface Takeover {
+  /** What the tab showed; `null` when it is not known. */
+  readonly url: string | null;
+  /** In ms since the epoch. */
+  readonly at: number;
+}
+
 /** The run, as its tools see it. Every wait throws {@link StoppedError} once the run is over. */
 export interface RunControl {
   readonly conversation: Conversation;
   /** Aborted once the run is over. */
   readonly signal: AbortSignal;
-  /** What the tab showed each time the user was seen using it, `null` when not known. */
-  readonly takeovers: readonly (string | null)[];
+  /** Each time the user was seen using the tab. */
+  readonly takeovers: readonly Takeover[];
   isPaused(): boolean;
   /** Settles once the user is not using the tab. */
   resumed(): Promise<void>;

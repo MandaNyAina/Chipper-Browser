@@ -31,6 +31,8 @@ interface Found {
 
 /** Longest wait for what a step needs, the time the user takes left out. */
 const WAIT_MS = 15_000;
+/** What an action sends, it sends within this time after it. Later requests are the page's own. */
+const FOLLOW_MS = 3000;
 /** The page is taken for settled when nothing moved or was under way for this long: a click may lead somewhere late. */
 const QUIET_MS = 1000;
 const POLL_MS = 100;
@@ -90,6 +92,9 @@ class Replay {
   private last: LibraryStep["do"] | null = null;
   /** The page was not seen settled since the last thing done to it. */
   private mayMove = false;
+  /** When the first thing was done since the page was last settled, and when the last one ended. */
+  private actedAt = 0;
+  private endedAt = 0;
   /** That last thing, when it may have sent something. */
   private sent: Look | null = null;
   /** How many of `run.takeovers` there were when the latest page was opened. */
@@ -217,8 +222,7 @@ class Replay {
       return this.gate.lookAt(step.do, driver, inspected, { modelFlaggedSensitive: step.sensitive === true });
     });
     const token = look.inspected?.token ?? "";
-    this.moves(step.do === "type" ? null : look);
-    await this.gate.send(look, () => {
+    const send = (): Promise<void> => {
       switch (step.do) {
         case "click":
           return driver.click(ref, token);
@@ -227,7 +231,8 @@ class Replay {
         case "select":
           return driver.select(ref, step.value, token);
       }
-    });
+    };
+    await this.moving(step.do === "type" ? null : look, () => this.gate.send(look, send));
   }
 
   private async pressOn(target: Target, key: StepOf<"press">["key"]): Promise<void> {
@@ -268,8 +273,7 @@ class Replay {
       this.ensureInFront(driver);
       return this.gate.lookAt("press_key", driver, await focused(), { key });
     });
-    this.moves(look);
-    await this.gate.send(look, () => driver.pressKey(key, look.inspected?.token ?? null));
+    await this.moving(look, () => this.gate.send(look, () => driver.pressKey(key, look.inspected?.token ?? null)));
   }
 
   private async readPart(target: Target): Promise<string> {
@@ -365,20 +369,22 @@ class Replay {
   }
 
   /** What is done next may lead to another page. `look`: it may also send something. */
-  private moves(look: Look | null): void {
+  private async moving(look: Look | null, work: () => Promise<void>, since = Date.now()): Promise<void> {
+    this.actedAt = this.mayMove ? Math.min(this.actedAt, since) : since;
     this.mayMove = true;
     this.sent = look;
+    await work();
+    this.endedAt = Date.now();
   }
 
   private move(work: () => Promise<void>): Promise<void> {
-    this.moves(null);
-    return lasting(work);
+    return this.moving(null, () => lasting(work));
   }
 
   /**
-   * Waits until the tab has shown the same page for a while, with no request under way: what was done
-   * may open a popup or another page late, or still be on its way to the site. `false`: the time is
-   * over, and a page that always has a request under way is no exception.
+   * Waits until the tab has shown the same page for a while, and what was done has no request under
+   * way: it may open a popup or another page late, or still be on its way to the site. `false`: the
+   * time is over.
    */
   private async settle(clock = this.clock): Promise<boolean> {
     if (!this.mayMove) {
@@ -391,7 +397,7 @@ class Replay {
       await this.run.resumed();
       await this.pause(clock);
       const now = this.gate.driver();
-      if (now !== before || now.currentUrl() !== url || this.isLoading()) {
+      if (now !== before || now.currentUrl() !== url || this.isLoading() || this.isSending()) {
         if (clock.left <= 0) {
           if (this.sent !== null) {
             this.gate.doubt(this.sent);
@@ -420,11 +426,12 @@ class Replay {
    */
   private async checkTakeover(): Promise<void> {
     const { takeovers } = this.run;
-    while (this.checked < takeovers.length) {
-      const from = placeOf(takeovers[this.checked] ?? null);
+    for (let takeover = takeovers[this.checked]; takeover !== undefined; takeover = takeovers[this.checked]) {
+      const { url, at } = takeover;
+      const from = placeOf(url);
       const count = takeovers.length;
       // The page they clicked for may still be on its way.
-      this.mayMove = true;
+      await this.moving(this.sent, () => Promise.resolve(), at);
       if (!(await this.settle(new Clock()))) {
         throw new UsedError(LOADING);
       }
@@ -437,6 +444,11 @@ class Replay {
 
   private isLoading(): boolean {
     return this.deps.tab()?.isLoading?.() === true;
+  }
+
+  /** Whether what was done has a request under way. */
+  private isSending(): boolean {
+    return this.deps.tab()?.pendingBetween?.(this.actedAt, this.endedAt + FOLLOW_MS) === true;
   }
 
   /** Refs and tokens only mean something in their own tab, and the user watches the one in front. */
@@ -493,13 +505,13 @@ async function lasting(work: () => Promise<void>): Promise<void> {
   }
 }
 
-/** An address without its query and fragment. */
+/** An address without its fragment. */
 function placeOf(url: string | null): string | null {
   if (url === null || !URL.canParse(url)) {
     return null;
   }
-  const { origin, pathname } = new URL(url);
-  return origin + pathname;
+  const { origin, pathname, search } = new URL(url);
+  return origin + pathname + search;
 }
 
 function callOf(step: StepOf<"click" | "type" | "select">, ref: string): Action {
