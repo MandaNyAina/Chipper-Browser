@@ -23,7 +23,7 @@ export interface AgentTab {
   /** Whether this is one of its tabs, the ones behind a popup included. */
   owns(webContentsId: number): boolean;
   closed(): boolean;
-  /** Whether a page is on its way in the tab in front. Absent: it cannot be told. */
+  /** Whether a page, or a request of its tabs, is on its way. Absent: it cannot be told. */
   isLoading?(): boolean;
   /**
    * The agent is done with its tabs. They close, unless the user used or is looking at one: then
@@ -56,8 +56,8 @@ export interface RunControl {
   readonly conversation: Conversation;
   /** Aborted once the run is over. */
   readonly signal: AbortSignal;
-  /** How many times the user was seen using the tab. */
-  readonly interruptions: number;
+  /** What the tab showed each time the user was seen using it, `null` when not known. */
+  readonly takeovers: readonly (string | null)[];
   isPaused(): boolean;
   /** Settles once the user is not using the tab. */
   resumed(): Promise<void>;
@@ -130,9 +130,14 @@ export class Gate {
       if (!mayHaveHappened(error)) {
         throw error;
       }
-      this.uncertain.add(identityOf(look));
+      this.doubt(look);
       throw error instanceof UncertainError ? error : new UncertainError(`${messageOf(error)}: the result is unknown, do not repeat the action`);
     }
+  }
+
+  /** What was done may not have ended: from now on the user is asked before it is done again. */
+  doubt(look: Pick<Look, "facts">): void {
+    this.uncertain.add(identityOf(look));
   }
 
   /** Does `work` while the user leaves the tab alone, again if they did not. It must not act. */

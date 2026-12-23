@@ -43,7 +43,7 @@ function finish(code) {
 setTimeout(() => {
   console.log("FAIL the run took too long");
   finish(1);
-}, 150_000);
+}, 200_000);
 
 const STYLE = "<style>body{margin:0}a,button,iframe{position:fixed;left:0;width:200px;height:40px;border:0}</style>";
 const pages = {
@@ -60,9 +60,13 @@ const pages = {
     <button role="tab" style="top:0" onclick="setTimeout(()=>{location='/slow'},400)">Go</button>
     <a href="/slow" target="_blank" style="top:50px">Later</a>
     <button style="top:100px" onclick="fetch('/sent')">Send</button>
+    <button role="tab" style="top:250px" onclick="new EventSource('/events');fetch('/late').then((r)=>r.text()).then((t)=>{news.textContent=t})">Update</button>
+    <button role="tab" style="top:300px" onclick="fetch('/hang')">Poll</button>
+    <p id="news" style="position:fixed;top:350px">Old news</p>
     <label style="position:fixed;top:150px">Name <input onkeydown="hits.push(event.key);document.title=hits.join()"></label>
     <p style="position:fixed;top:200px">First text</p>`,
   "/slow": "<title>Slow</title>Slow text",
+  "/late": "New news",
 };
 
 /** "Send" is the fourth element of the page. */
@@ -129,13 +133,27 @@ async function checkPanelLinks() {
 async function run() {
   await checkPanelLinks();
   const requests = [];
+  const cut = [];
   const server = createServer((request, response) => {
     requests.push(request.url);
+    if (request.url === "/hang") {
+      return;
+    }
+    if (request.url === "/events") {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write("data: 1\n\n");
+      return;
+    }
+    response.on("close", () => {
+      if (!response.writableFinished) {
+        cut.push(request.url);
+      }
+    });
     response.setHeader("content-type", "text/html;charset=utf-8");
     // Longer than a replay waits on a page where nothing moves.
     setTimeout(() => {
       response.end((pages[request.url] ?? "none").replaceAll("PORT", String(server.address().port)));
-    }, request.url === "/slow" ? 2500 : 0);
+    }, { "/slow": 2500, "/late": 3000, "/sent": 3000 }[request.url] ?? 0);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const site = `http://localhost:${server.address().port}`;
@@ -357,7 +375,11 @@ async function run() {
   check("nothing was sent before the answer", !requests.includes("/sent"));
   await coordinator.answer(coordinator.state().approval.id, "once", null);
   played = await sending;
-  check("then it is sent, once", played.status === "passed" && requests.filter((url) => url === "/sent").length === 1, played);
+  check("then it is sent, once, and the tab stays until it is answered", played.status === "passed" && requests.filter((url) => url === "/sent").length === 1 && !cut.includes("/sent"), [played, cut]);
+  played = await play(opens, { do: "click", target: target("tab", "Update") }, readsPage);
+  check("a read waits for what the click asked the site for", played.status === "passed" && played.reads.page.includes("New news"), played);
+  played = await play(opens, { do: "click", target: target("tab", "Poll") });
+  check("a last click that is never answered is not passed", played.status === "failed" && played.step === 2 && /may have been done/.test(played.reason), played);
   played = await play(opens, { do: "click", target: target("tab", "Gone") });
   check("an element that is gone fails its step", played.status === "failed" && played.step === 2, played);
   check("the tabs of the replays are closed, and no process was started", tabs.list().length === tabsBefore && processes.length === count0, tabs.list().length);

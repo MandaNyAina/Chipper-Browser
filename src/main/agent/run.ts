@@ -41,7 +41,7 @@ export class Run implements RunControl {
   private stored: Conversation | null = null;
   private readonly end = new AbortController();
   private paused = false;
-  private seen = 0;
+  private readonly places: (string | null)[] = [];
   private readonly onResume = new Set<() => void>();
 
   constructor(
@@ -93,14 +93,14 @@ export class Run implements RunControl {
     return this.paused;
   }
 
-  get interruptions(): number {
-    return this.seen;
+  get takeovers(): readonly (string | null)[] {
+    return this.places;
   }
 
-  /** The user is using the tab. */
-  pause(): void {
+  /** The user is using the tab, which showed `url`; `null` when that is not known. */
+  pause(url: string | null): void {
     this.paused = true;
-    this.seen += 1;
+    this.places.push(url);
   }
 
   resume(): void {

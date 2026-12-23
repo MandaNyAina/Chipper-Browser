@@ -2,13 +2,14 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { AgentToMain, MainToAgent, ToolName } from "../../shared/agent-protocol";
 import type { Entry, LibraryStep } from "../../shared/library";
 import { AgentFiles } from "../stores/agent-files";
 import { AgentSettingsStore } from "../stores/agent-settings-store";
 import { ApprovalStore } from "../stores/approval-store";
 import { LibraryStore } from "../stores/library-store";
 import { AgentCoordinator, type AgentTab } from "./coordinator";
-import type { BrowserDriver, Inspected } from "./driver";
+import { type BrowserDriver, type Inspected, UncertainError } from "./driver";
 
 const SHOP = "https://shop.example";
 const OPEN: LibraryStep = { do: "open", url: `${SHOP}/` };
@@ -27,6 +28,9 @@ let links: number;
 /** Holds the click back until it is called. */
 let land: (() => void) | null;
 let holdsClick: boolean;
+let isLost: boolean;
+let tell: (message: AgentToMain) => void;
+let sent: MainToAgent[];
 
 /** One page with a "Send" button. What a replay does not use is not there. */
 function tabOf(id: number): AgentTab {
@@ -43,6 +47,8 @@ function tabOf(id: number): AgentTab {
       done.push(`open ${to}`);
       return Promise.resolve();
     },
+    snapshot: () => Promise.resolve("Send"),
+    targetFor: () => Promise.resolve(null),
     readText: () => Promise.resolve("Sales: 12"),
     find: () => Promise.resolve({ ref: "e1" }),
     inspect: () => Promise.resolve(inspected),
@@ -51,6 +57,9 @@ function tabOf(id: number): AgentTab {
         await new Promise<void>((resolve) => (land = resolve));
       }
       done.push("click");
+      if (isLost) {
+        throw new UncertainError("unknown");
+      }
     },
   };
   return {
@@ -75,11 +84,12 @@ beforeEach(async () => {
   done = [];
   released = links = 0;
   land = null;
-  holdsClick = false;
+  holdsClick = isLost = false;
+  sent = [];
   agent = new AgentCoordinator({
     link: () => {
       links += 1;
-      return { send: () => undefined, onMessage: () => undefined, onExit: () => undefined };
+      return { send: (message) => sent.push(message), onMessage: (listener) => (tell = listener), onExit: () => undefined };
     },
     openTab: () => tabOf(7),
     settings, approvals, files, library, skillsDir: "/skills", allowLoopback: false, changed: () => undefined,
@@ -183,6 +193,34 @@ it("deleting the conversation shown does not stop a replay", async () => {
   await agent.deleteConversation(agent.state().conversation?.id ?? "");
   expect(agent.state()).toMatchObject({ conversation: null, running: true });
   expect((await result).status).toBe("passed");
+});
+
+it("an unknown result of a replay is known to the agent, and the other way round", async () => {
+  await settings.saveProvider({ provider: "anthropic", model: "", region: null, baseUrl: null }, { apiKey: "sk-secret" });
+  const id = await add(OPEN, SEND);
+  isLost = true;
+  const first = agent.run(id, {});
+  await until(() => agent.state().approval !== null);
+  await agent.answer(agent.state().approval?.id ?? "", "always", null);
+  expect((await first).reason).toContain("may have been done");
+  const doubted = "Click again: it may already have been done, check first";
+
+  await agent.ask("Send it", null);
+  const start = sent.find((message) => message.type === "start");
+  const call = (callId: string, name: ToolName, args: Record<string, unknown>): void => {
+    tell({ type: "tool-call", runId: start?.runId ?? "", callId, name, args });
+  };
+  call("1", "open_url", { url: `${SHOP}/` });
+  call("2", "snapshot", {});
+  call("3", "click", { ref: "e1" });
+  await until(() => agent.state().approval !== null);
+  expect(agent.state().approval?.action).toBe(doubted);
+  agent.stop();
+  const second = agent.run(id, {});
+  await until(() => agent.state().approval !== null);
+  expect(agent.state().approval?.action).toBe(doubted);
+  agent.stop();
+  await second;
 });
 
 it("an entry that is gone, broken or changed by hand into something else is not run", async () => {

@@ -205,7 +205,10 @@ export class TabManager {
       isLoading: () => {
         const { webContents } = current().view;
         // Undefined once the contents are destroyed.
-        return (webContents as WebContents | undefined)?.isDestroyed() === false && webContents.isLoadingMainFrame();
+        const isAlive = (webContents as WebContents | undefined)?.isDestroyed() === false;
+        // A click in a popup may send from the page behind it, and the other way round.
+        const isSending = group.tabs.some((tab) => this.tabs.has(tab.id) && tab.agent?.control.requests.isPending === true);
+        return isSending || (isAlive && webContents.isLoadingMainFrame());
       },
       release: () => {
         this.releaseGroup(group);

@@ -9,7 +9,7 @@
 
 import { type Entry, fill, type LibraryStep, type RunResult, type Target } from "../../shared/library";
 import { shownText } from "../../shared/target";
-import { type BrowserDriver, type Inspected, mayHaveHappened, Refusal } from "./driver";
+import { type BrowserDriver, type Inspected, mayHaveHappened, Refusal, UncertainError } from "./driver";
 import { type AgentTab, Gate, type GateDeps, loadFailure, messageOf, RefusedError, type RunControl, StoppedError, TabClosedError } from "./gate";
 import type { Action, Look } from "./look";
 
@@ -31,7 +31,7 @@ interface Found {
 
 /** Longest wait for what a step needs, the time the user takes left out. */
 const WAIT_MS = 15_000;
-/** The page is taken for settled when nothing moved for this long: a click may lead somewhere late. */
+/** The page is taken for settled when nothing moved or was under way for this long: a click may lead somewhere late. */
 const QUIET_MS = 1000;
 const POLL_MS = 100;
 /** Longest look before checking again which tab is in front. */
@@ -47,7 +47,7 @@ const SEVERAL = "more than one element of the page fits: none was chosen";
 const NOT_SHOWN = "the page does not show this text";
 const NO_FOCUS = "its element does not have the focus: the key was not pressed";
 const OTHER_FOCUS = "an element has the focus, and none had it when this was recorded: the key was not pressed";
-const USED = "you used the tab, so this may not be the page that was recorded";
+const USED = "you used the tab, and this may not be the page that was recorded";
 const UNCERTAIN = "it may have been done, but the result is unknown: check the site before you run it again";
 const STOPPED = "the replay was stopped. An action already under way may still have gone through: check the site";
 const SIGN_IN = "the site asks to sign in";
@@ -87,10 +87,15 @@ class Replay {
   private readonly run: RunControl;
   private readonly reads = new Map<string, string>();
   private clock = new Clock();
-  /** What the last step was: the page may still be moving because of it. */
   private last: LibraryStep["do"] | null = null;
-  /** `run.interruptions` when the latest page was opened. */
-  private interruptions = 0;
+  /** The page was not seen settled since the last thing done to it. */
+  private mayMove = false;
+  /** That last thing, when it may have sent something. */
+  private sent: Look | null = null;
+  /** How many of `run.takeovers` there were when the latest page was opened. */
+  private takeovers = 0;
+  /** How many of them were seen to leave the same page. */
+  private checked = 0;
 
   constructor(
     private readonly entry: Entry,
@@ -123,7 +128,9 @@ class Replay {
       }
       // The tab closes next, which would take back what the last step has just sent.
       this.clock = new Clock();
-      await this.settle();
+      if (!(await this.settle())) {
+        throw this.sent === null ? new Error(LOADING) : new UncertainError(LOADING);
+      }
       this.run.throwIfOver();
       return this.result({ status: "passed" });
     } catch (error) {
@@ -161,11 +168,11 @@ class Replay {
       case "back":
         await this.run.resumed();
         this.throwIfUsed();
-        return this.gate.driver().goBack();
+        return this.move(() => this.gate.driver().goBack());
       case "scroll":
         await this.run.resumed();
         this.throwIfUsed();
-        return this.gate.driver().scroll(step.direction);
+        return lasting(() => this.gate.driver().scroll(step.direction));
       case "click":
       case "type":
       case "select":
@@ -188,19 +195,20 @@ class Replay {
       const isNew = !look.facts.visitedOrigins.includes(new URL(url).origin);
       return Promise.resolve(isComposed && isNew ? this.gate.lookAtAddress(url, { modelFlaggedSensitive: true }) : look);
     });
-    const { interruptions } = this.run;
+    const { length: takeovers } = this.run.takeovers;
     const { driver } = this.deps.tab() ?? this.deps.openTab();
     try {
-      await driver.open(url);
+      await this.move(() => driver.open(url));
     } catch (error) {
       throw loadFailure(error);
     }
-    this.interruptions = interruptions;
+    this.takeovers = this.checked = takeovers;
   }
 
   private async act(step: StepOf<"click" | "type" | "select">): Promise<void> {
     const { driver, ref } = await this.find(step.target);
     const look = await this.gate.pass(callOf(step, ref), unseen, async () => {
+      await this.checkTakeover();
       this.ensureInFront(driver);
       const inspected = await driver.inspect(ref);
       if (inspected === null) {
@@ -209,6 +217,7 @@ class Replay {
       return this.gate.lookAt(step.do, driver, inspected, { modelFlaggedSensitive: step.sensitive === true });
     });
     const token = look.inspected?.token ?? "";
+    this.moves(step.do === "type" ? null : look);
     await this.gate.send(look, () => {
       switch (step.do) {
         case "click":
@@ -255,15 +264,18 @@ class Replay {
 
   private async press(key: StepOf<"press">["key"], driver: BrowserDriver, focused: () => Promise<Inspected | null>): Promise<void> {
     const look = await this.gate.pass({ name: "press_key", key }, unseen, async (): Promise<Look> => {
+      await this.checkTakeover();
       this.ensureInFront(driver);
       return this.gate.lookAt("press_key", driver, await focused(), { key });
     });
+    this.moves(look);
     await this.gate.send(look, () => driver.pressKey(key, look.inspected?.token ?? null));
   }
 
   private async readPart(target: Target): Promise<string> {
     const { driver, ref } = await this.find(target);
-    return this.gate.undisturbed(() => {
+    return this.gate.undisturbed(async () => {
+      await this.checkTakeover();
       this.ensureInFront(driver);
       return this.gate.checkedRead(() => driver.readRegion(ref));
     });
@@ -329,11 +341,12 @@ class Replay {
   ): Promise<{ readonly driver: BrowserDriver; readonly value: T }> {
     for (;;) {
       try {
-        const { driver, done, value } = await this.gate.undisturbed(() =>
-          this.clock.count(() =>
+        const { driver, done, value } = await this.gate.undisturbed(async () => {
+          await this.checkTakeover();
+          return this.clock.count(() =>
             this.gate.checkedRead(async (one) => ({ driver: one, ...(await look(one, Math.min(LOOK_MS, Math.max(this.clock.left, 0)))) }), sourcesOf),
-          ),
-        );
+          );
+        });
         const isInFront = this.gate.driver() === driver;
         if (isInFront && (done || this.clock.left <= 0)) {
           return { driver, value };
@@ -351,12 +364,24 @@ class Replay {
     }
   }
 
+  /** What is done next may lead to another page. `look`: it may also send something. */
+  private moves(look: Look | null): void {
+    this.mayMove = true;
+    this.sent = look;
+  }
+
+  private move(work: () => Promise<void>): Promise<void> {
+    this.moves(null);
+    return lasting(work);
+  }
+
   /**
-   * Waits until the tab has shown the same page for a while: what the last step did may open a popup
-   * or another page late. `false`: it still is loading, or changing.
+   * Waits until the tab has shown the same page for a while, with no request under way: what was done
+   * may open a popup or another page late, or still be on its way to the site. `false`: the time is
+   * over, and a page that always has a request under way is no exception.
    */
-  private async settle(): Promise<boolean> {
-    if (this.last === null || this.last === "read" || this.last === "expect" || this.last === "scroll") {
+  private async settle(clock = this.clock): Promise<boolean> {
+    if (!this.mayMove) {
       return true;
     }
     let before = this.gate.driver();
@@ -364,10 +389,13 @@ class Replay {
     let since = Date.now();
     while (Date.now() - since < QUIET_MS) {
       await this.run.resumed();
-      await this.pause();
+      await this.pause(clock);
       const now = this.gate.driver();
       if (now !== before || now.currentUrl() !== url || this.isLoading()) {
-        if (this.clock.left <= 0) {
+        if (clock.left <= 0) {
+          if (this.sent !== null) {
+            this.gate.doubt(this.sent);
+          }
           return false;
         }
         before = now;
@@ -377,11 +405,34 @@ class Replay {
     }
     // Where it led is a site visited, as when the agent looks at the page.
     this.gate.noteVisit();
+    this.mayMove = false;
+    this.sent = null;
     return true;
   }
 
-  private pause(): Promise<void> {
-    return this.clock.count(() => this.run.sleep(POLL_MS));
+  private pause(clock = this.clock): Promise<void> {
+    return clock.count(() => this.run.sleep(POLL_MS));
+  }
+
+  /**
+   * After the user gave the tab back: the same names may be on the page of another record. Only an
+   * entry that was recorded with the user's help, such as to sign in, goes on from another page.
+   */
+  private async checkTakeover(): Promise<void> {
+    const { takeovers } = this.run;
+    while (this.checked < takeovers.length) {
+      const from = placeOf(takeovers[this.checked] ?? null);
+      const count = takeovers.length;
+      // The page they clicked for may still be on its way.
+      this.mayMove = true;
+      if (!(await this.settle(new Clock()))) {
+        throw new UsedError(LOADING);
+      }
+      if (!this.entry.needsUser && (from === null || from !== placeOf(this.gate.driver().currentUrl()))) {
+        throw new UsedError(USED);
+      }
+      this.checked = count;
+    }
   }
 
   private isLoading(): boolean {
@@ -395,16 +446,16 @@ class Replay {
     }
   }
 
-  /** A step that names no element cannot tell that the user went to another page. */
+  /** A step that names no element cannot tell what the user did to the page. */
   private throwIfUsed(): void {
-    if (this.run.interruptions !== this.interruptions) {
+    if (!this.entry.needsUser && this.run.takeovers.length !== this.takeovers) {
       throw new UsedError(USED);
     }
   }
 
   private endOf(error: unknown): Pick<RunResult, "status" | "reason"> {
     // First: that the tab is closed or the replay stopped must not hide it.
-    if (mayHaveHappened(error)) {
+    if (error instanceof UncertainError) {
       return { status: "failed", reason: UNCERTAIN };
     }
     if (error instanceof StoppedError || this.run.signal.aborted) {
@@ -432,6 +483,24 @@ class Replay {
 class UsedError extends Error {}
 
 const unseen = (): void => undefined;
+
+/** Does what cannot be taken back. Only here does a page that stops responding leave a doubt. */
+async function lasting(work: () => Promise<void>): Promise<void> {
+  try {
+    await work();
+  } catch (error) {
+    throw mayHaveHappened(error) ? new UncertainError(messageOf(error)) : error;
+  }
+}
+
+/** An address without its query and fragment. */
+function placeOf(url: string | null): string | null {
+  if (url === null || !URL.canParse(url)) {
+    return null;
+  }
+  const { origin, pathname } = new URL(url);
+  return origin + pathname;
+}
 
 function callOf(step: StepOf<"click" | "type" | "select">, ref: string): Action {
   const sensitive = step.sensitive === true;

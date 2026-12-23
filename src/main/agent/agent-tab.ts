@@ -3,10 +3,12 @@
 import type { WebContents } from "electron";
 import { type BrowserDriver, CdpDriver, Refusal } from "./driver";
 import { OwnInputs } from "./own-inputs";
+import { PendingRequests } from "./requests";
 
 export interface AgentControl {
   readonly driver: BrowserDriver;
   readonly inputs: OwnInputs;
+  readonly requests: PendingRequests;
   /** Loads an address in the tab. Fails when it is blocked, or does not load. */
   load(url: string): Promise<void>;
   /** Gives the tab up: the page is no longer driven, nor told that it has the focus. */
@@ -20,11 +22,17 @@ export interface AgentControl {
 export function controlTab(contents: WebContents, isListed: (url: string) => boolean, pressed: () => void): AgentControl {
   const cdp = contents.debugger;
   const inputs = new OwnInputs(pressed);
+  const requests = new PendingRequests();
+  cdp.on("message", (_event, method: string, params: unknown, sessionId: string | undefined) => {
+    requests.onEvent(method, params, sessionId ?? "");
+  });
   // An empty view does not answer: it needs a page before focus emulation.
   const ready = contents.loadURL("about:blank").then(async () => {
     cdp.attach("1.3");
     // A page that knows it is in the background may not react to what the agent does.
     await cdp.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+    // Only which requests are under way: no answer is kept.
+    await cdp.sendCommand("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 });
   });
   ready.catch(() => undefined); // Told by the first command, which waits for it.
 
@@ -64,7 +72,7 @@ export function controlTab(contents: WebContents, isListed: (url: string) => boo
         }
       });
   };
-  return { driver, inputs, load, release };
+  return { driver, inputs, requests, load, release };
 }
 
 /** Settles once the page's process is gone, at once when it already is. */

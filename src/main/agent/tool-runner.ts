@@ -21,6 +21,8 @@ export interface ToolDeps {
   readonly approvals: Pick<ApprovalStore, "list">;
   readonly files: Pick<AgentFiles, "appendMemory" | "saveReport">;
   readonly allowLoopback: boolean;
+  /** Actions of earlier runs with an unknown result: no remembered approval lets them through. */
+  readonly uncertain?: Set<string>;
   /** Told of everything that was done. */
   readonly trace: TraceRecorder;
   /** The tab of the run, or `null` before its first page. */
@@ -68,8 +70,8 @@ export class ToolRunner {
     private readonly deps: ToolDeps,
     private readonly run: RunControl,
   ) {
-    const { approvals, allowLoopback, settings } = deps;
-    this.gate = new Gate({ approvals, allowLoopback, accounts: () => accountsOf(settings), tab: () => deps.tab() }, run);
+    const { approvals, allowLoopback, settings, uncertain } = deps;
+    this.gate = new Gate({ approvals, allowLoopback, accounts: () => accountsOf(settings), tab: () => deps.tab() }, run, uncertain);
   }
 
   /** Does one call. Throws only {@link StoppedError} and {@link TabClosedError}. */

@@ -92,7 +92,7 @@ export class AgentCoordinator {
   private memory = newTabMemory();
   /** The last action and the last save of the runs before. Never rejects. */
   private previous: Promise<void> = Promise.resolve();
-  /** Actions of the replays with an unknown result. For as long as the browser runs: an entry is easily run again. */
+  /** Actions of any run with an unknown result. For as long as the browser runs: an entry is easily run again. */
   private readonly uncertain = new Set<string>();
   private readonly known = new WeakSet<AgentLink>();
   private readonly tests = new Map<string, Test>();
@@ -251,7 +251,8 @@ export class AgentCoordinator {
   userActed(webContentsId: number): void {
     const { current, tab } = this;
     if (current?.tab?.owns(webContentsId) === true) {
-      current.pause(); // Each time: the replay counts them.
+      // Each time: the replay looks at where each was.
+      current.pause(current.tab.closed() ? null : current.tab.driver.currentUrl());
       this.notify();
       return;
     }
@@ -272,7 +273,7 @@ export class AgentCoordinator {
     const wasAsked = run.asked !== null;
     this.recorder.userActed(url, wasAsked);
     if (!wasAsked && !run.isPaused()) {
-      run.pause();
+      run.pause(url);
       this.notify();
     }
   }
@@ -418,6 +419,7 @@ export class AgentCoordinator {
       {
         ...this.deps,
         trace: this.recorder,
+        uncertain: this.uncertain,
         tab: () => this.tab,
         openTab: () => (this.tab = this.deps.openTab()),
       },

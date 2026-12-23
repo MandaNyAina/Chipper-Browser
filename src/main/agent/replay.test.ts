@@ -8,6 +8,7 @@ import { type Entry, type LibraryStep, parseEntry, type RunResult, type Target }
 import type { RowCell } from "../../shared/target";
 import { LibraryStore } from "../stores/library-store";
 import { type BrowserDriver, type Inspected, Refusal, UncertainError } from "./driver";
+import { PageTimeoutError } from "./frames";
 import type { AgentTab } from "./gate";
 import { replay } from "./replay";
 import { Run } from "./run";
@@ -164,6 +165,7 @@ beforeEach(() => {
   driver = front = new FakeDriver();
   driver.elements = [TAB, SEND, NOTE];
   closed = false;
+  needsUser = false;
   opened = 0;
   rules = [];
   run = newRun();
@@ -178,8 +180,9 @@ function newRun(): Run {
   return made;
 }
 
+let needsUser = false;
 function entryOf(steps: readonly LibraryStep[], params: Entry["params"] = []): Entry {
-  return parseEntry({ version: 1, name: "Check", kind: "test", description: "", params, needsUser: false, steps });
+  return parseEntry({ version: 1, name: "Check", kind: "test", description: "", params, needsUser, steps });
 }
 
 const uncertain = new Set<string>();
@@ -533,9 +536,50 @@ describe("a page that changes", () => {
       driver.loading ||= operation === "act";
     };
     expect(await played([OPEN, CLICK_TAB, READ])).toMatchObject({ status: "failed", step: 3 });
-    run = newRun();
-    driver.loading = false;
-    expect((await played([OPEN, CLICK_TAB])).status).toBe("passed");
+  });
+
+  it("a last step whose effect is still on its way is not passed, and no rule lifts the next question", async () => {
+    driver.focused = NOTE;
+    const steps: LibraryStep[] = [CLICK_TAB, { do: "press", target: targetOf(NOTE), key: "ArrowDown" }];
+    for (const step of steps) {
+      run = newRun();
+      driver.loading = false;
+      driver.during = (operation) => {
+        driver.loading ||= operation === "act";
+      };
+      const result = await played([OPEN, step]);
+      expect(result).toMatchObject({ status: "failed", step: 2, reason: expect.stringContaining("may have been done") as string });
+      expect(uncertain.size).toBe(1);
+    }
+    for (const step of [OPEN, { do: "type", target: targetOf(NOTE), text: "x" }, { do: "back" }] as LibraryStep[]) {
+      run = newRun();
+      driver.loading = false;
+      driver.during = (operation) => {
+        driver.loading ||= operation === (step.do === "type" ? "act" : step.do === "back" ? "goBack" : "open");
+      };
+      const steps = step.do === "open" ? [step] : [OPEN, step];
+      expect(await played(steps)).toMatchObject({ status: "failed", step: steps.length, reason: "the page did not finish loading" });
+    }
+  });
+
+  it("a read of a part after typing does not hide that the page may still move", async () => {
+    driver.during = (operation) => {
+      if (operation === "act") {
+        driver.loading = true;
+        setTimeout(() => {
+          driver.loading = false;
+          driver.url = `${SHOP}/2`;
+        }, 3000);
+      }
+    };
+    const clickedOn: string[] = [];
+    const click = driver.click.bind(driver);
+    driver.click = (ref, token) => {
+      clickedOn.push(driver.url);
+      return click(ref, token);
+    };
+    await played([OPEN, { do: "type", target: targetOf(NOTE), text: "x" }, { do: "read", target: targetOf(TAB), as: "part" }, CLICK_TAB]);
+    expect(clickedOn).toEqual([`${SHOP}/2`]);
   });
 
   it("a page replaced while it is read is read again", async () => {
@@ -641,12 +685,78 @@ describe("the end", () => {
   });
 });
 
+it("a page that does not answer a look did nothing; one that does not answer an action may have", async () => {
+  driver.during = (operation) => {
+    if (operation === "inspect") {
+      throw new PageTimeoutError();
+    }
+  };
+  expect(await played([OPEN, CLICK_TAB])).toMatchObject({ status: "failed", step: 2, reason: "the page does not respond" });
+  for (const [operation, step] of [["scroll", { do: "scroll", direction: "up" }], ["goBack", { do: "back" }], ["open", OPEN]] as [string, LibraryStep][]) {
+    run = newRun();
+    driver.during = (one) => {
+      if (one === operation && (step !== OPEN || driver.done.length > 0)) {
+        throw new PageTimeoutError();
+      }
+    };
+    expect((await played([OPEN, step])).reason).toContain("may have been done");
+  }
+});
+
 describe("the user in the tab", () => {
+  /** The user takes the tab while "Send" waits for an answer, goes to `url`, and gives it back. */
+  async function takenTo(url: string): Promise<RunResult> {
+    const result = begin([OPEN, CLICK_SEND]);
+    const pending = await asked();
+    run.pause(driver.url);
+    pending.settle(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    run.resume();
+    // The page they clicked for may come after they gave the tab back.
+    setTimeout(() => {
+      driver.url = url;
+    }, 300);
+    let isOver = false;
+    void result.finally(() => {
+      isOver = true;
+    });
+    await until(() => run.approval !== null || isOver);
+    run.approval?.settle(true);
+    return ended(result);
+  }
+
+  it("on another page after that: it fails, and nothing is done there", async () => {
+    expect(await takenTo(`${SHOP}/orders/2`)).toMatchObject({ status: "failed", step: 2, reason: expect.stringContaining("you used the tab") as string });
+    expect(driver.done).toEqual([`open ${SHOP}/`]);
+  });
+
+  it("on the same page, or where a sign-in was expected: it goes on", async () => {
+    expect((await takenTo(`${SHOP}/?tab=2`)).status).toBe("passed");
+    run = newRun();
+    needsUser = true;
+    driver.done.length = 0;
+    expect((await takenTo(`${SHOP}/home`)).status).toBe("passed");
+  });
+
+  it("a whole page is read after the user signed in as expected", async () => {
+    needsUser = true;
+    driver.during = (operation) => {
+      if (operation === "act") {
+        run.pause(driver.url);
+      }
+    };
+    const result = begin([OPEN, CLICK_TAB, READ]);
+    await until(() => run.isPaused());
+    driver.url = `${SHOP}/home`;
+    run.resume();
+    expect((await ended(result)).status).toBe("passed");
+  });
+
   it("pauses it: nothing is done until it resumes, however long that takes", async () => {
     driver.elements = [];
     const result = begin([OPEN, CLICK_TAB]);
     await vi.advanceTimersByTimeAsync(3000);
-    run.pause();
+    run.pause(driver.url);
     await vi.advanceTimersByTimeAsync(120_000);
     driver.elements = [TAB];
     await vi.advanceTimersByTimeAsync(5000);
@@ -664,7 +774,7 @@ describe("the user in the tab", () => {
   ] as [string, LibraryStep][])("a step on the whole page then fails, as it may be another page: %s", async (_name, step) => {
     driver.during = (operation) => {
       if (operation === "act") {
-        run.pause();
+        run.pause(driver.url);
       }
     };
     const result = begin([OPEN, CLICK_TAB, step]);
@@ -677,7 +787,7 @@ describe("the user in the tab", () => {
   it("until another page is opened", async () => {
     driver.during = (operation) => {
       if (operation === "act") {
-        run.pause();
+        run.pause(driver.url);
       }
     };
     const result = begin([OPEN, CLICK_TAB, OPEN, READ]);
