@@ -278,6 +278,10 @@ export class CdpDriver implements BrowserDriver {
   private readonly recorder: RequestRecorder;
   /** What the secret fields held each time they were looked at, for as long as the tab: a request may hold it later. */
   private readonly typed = new Set<string>();
+  /** The user has the tab. */
+  private isHeld = false;
+  /** How many times the user took it: a look at the fields begun before the last one is too old. */
+  private holds = 0;
   private readonly tracker: FrameTracker;
   /** The frames of the latest snapshot: a ref is only looked up in the documents it was made from. */
   private frames: readonly Frame[] = [];
@@ -311,9 +315,22 @@ export class CdpDriver implements BrowserDriver {
     });
   }
 
-  /** While the user has the tab, nothing is recorded. */
+  /**
+   * While the user has the tab, nothing is recorded, nor after until the secret fields were looked
+   * at: the page may send what the user just typed there.
+   */
   hold(on: boolean): void {
-    this.recorder.hold(on);
+    if (on === this.isHeld) {
+      return;
+    }
+    this.isHeld = on;
+    if (on) {
+      this.holds += 1;
+      this.recorder.hold(true);
+    } else {
+      // When it fails, the next look at the fields does it.
+      this.looking(() => this.settled(async () => this.scan((await this.tracker.frames()).list))).catch(() => undefined);
+    }
   }
 
   currentUrl(): string {
@@ -1101,6 +1118,7 @@ export class CdpDriver implements BrowserDriver {
   private async scan(frames: readonly Frame[]): Promise<Scan> {
     const fields = new Map<string, Field>();
     let hidesText = false;
+    const holds = this.isHeld ? null : this.holds;
     for (const root of frames.filter((frame) => frame.isSessionRoot)) {
       const { sessionId } = root;
       const document = await this.tracker.send<{ root: DomNode }>("DOM.getDocument", { depth: -1, pierce: true }, sessionId);
@@ -1129,6 +1147,9 @@ export class CdpDriver implements BrowserDriver {
           fields.set(keyOf(sessionId, node.backendNodeId), field);
         }
       }
+    }
+    if (!this.isHeld && holds === this.holds) {
+      this.recorder.hold(false); // All that the user typed is known now.
     }
     return { fields, hidesText };
   }

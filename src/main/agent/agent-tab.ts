@@ -4,6 +4,7 @@ import type { WebContents } from "electron";
 import { isAllowedTarget } from "../../shared/agent-policy";
 import { type BrowserDriver, CdpDriver, Refusal } from "./driver";
 import { OwnInputs } from "./own-inputs";
+import { MAX_BODY_BYTES } from "./request-recorder";
 import { PendingRequests } from "./requests";
 
 export interface AgentControl {
@@ -19,7 +20,7 @@ export interface AgentControl {
 }
 
 /** Kept by the browser until the recorder asks, right after an answer ended. More than it keeps itself. */
-const BUFFERS = { maxTotalBufferSize: 16 * 1024 * 1024, maxResourceBufferSize: 2 * 1024 * 1024 };
+const BUFFERS = { maxTotalBufferSize: 16 * 1024 * 1024, maxResourceBufferSize: 2 * 1024 * 1024, maxPostDataSize: MAX_BODY_BYTES };
 
 /**
  * Takes control of `contents`, which must be a tab made for the agent, never one of the user's.

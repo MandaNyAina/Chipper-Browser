@@ -48,6 +48,10 @@ function begin(requestId: string, url: string, options: Options = {}): void {
     sessionId,
   );
 }
+/** The headers as sent, which alone tell the size of a body. */
+function sent(requestId: string, length: number | null): void {
+  recorder.onEvent("Network.requestWillBeSentExtraInfo", { requestId, headers: length === null ? {} : { "Content-Length": String(length) } }, "");
+}
 function end(requestId: string, body = "{}", headers: Record<string, string> = { "Content-Type": "application/json" }): void {
   bodies.set(requestId, { body, base64Encoded: false });
   recorder.onEvent("Network.responseReceived", { requestId, response: { status: 200, headers, mimeType: "application/json" } }, "");
@@ -102,8 +106,8 @@ describe("what is kept", () => {
     for (let index = 0; index < 40; index++) {
       begin(String(index), `${SITE}/${String(index)}`);
       end(String(index), "x".repeat(512 * KIB));
+      await recorder.settled();
     }
-    await recorder.settled();
     const kept = recorder.exchanges();
     expect(kept.length).toBeLessThan(32);
     expect(kept.length).toBeGreaterThan(29);
@@ -113,10 +117,60 @@ describe("what is kept", () => {
   it("asks for a request body the event leaves out, and says when there is none", async () => {
     posts.set("1", "whole");
     begin("1", `${SITE}/1`, { method: "POST", hasPostData: true });
+    sent("1", 5);
+    sent("2", 5); // It may come first.
     begin("2", `${SITE}/2`, { method: "POST", hasPostData: true });
     await recorder.settled();
     expect(recorder.exchanges().map(({ requestBody }) => requestBody)).toEqual(["whole", null]);
     expect(recorder.exchanges()[1]?.notes.join()).toContain("request body");
+  });
+
+  it("does not ask for a request body that is too large, or of an unknown size", async () => {
+    for (const [id, length] of [["large", 512 * KIB + 1], ["unknown", null]] as const) {
+      begin(id, `${SITE}/${id}`, { method: "POST", hasPostData: true });
+      sent(id, length);
+    }
+    begin("untold", `${SITE}/untold`, { method: "POST", hasPostData: true });
+    await recorder.settled();
+    expect(asked).toEqual([]);
+    for (const { requestBody, notes } of recorder.exchanges()) {
+      expect(requestBody).toBeNull();
+      expect(notes.join()).toContain("request body");
+    }
+  });
+
+  it("does not ask for an answer that is too large", async () => {
+    begin("1", `${SITE}/1`);
+    for (let index = 0; index < 3; index++) {
+      recorder.onEvent("Network.dataReceived", { requestId: "1", dataLength: 200 * KIB }, "");
+    }
+    end("1");
+    await recorder.settled();
+    expect(asked).toEqual([]);
+    expect(recorder.exchanges()[0]).toMatchObject({ status: 200, responseBody: null, size: 600 * KIB, notes: [expect.stringContaining("512 KiB")] });
+  });
+
+  it("asks for few bodies at once, and few bytes", async () => {
+    const finish = (id: string, bytes: number): void => {
+      begin(id, `${SITE}/${id}`);
+      recorder.onEvent("Network.dataReceived", { requestId: id, dataLength: bytes }, "");
+      end(id);
+    };
+    for (let index = 0; index < 100; index++) {
+      finish(`s${String(index)}`, 10);
+    }
+    expect(asked).toHaveLength(32);
+    await recorder.settled();
+    expect(recorder.exchanges().at(-1)?.notes.join()).toContain("too many");
+    asked.length = 0;
+    for (let index = 0; index < 32; index++) {
+      finish(`b${String(index)}`, 512 * KIB);
+    }
+    expect(asked).toHaveLength(16);
+    await recorder.settled();
+    asked.length = 0;
+    finish("last", 10);
+    expect(asked).toHaveLength(1);
   });
 
   it("reads text sent as base64, and leaves out what is no text", async () => {

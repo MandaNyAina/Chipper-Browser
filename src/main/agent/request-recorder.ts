@@ -17,7 +17,15 @@ import { cookieValues, isSecretName } from "../../shared/secrets";
 export const OWN_FRAGMENT = "#chipper-";
 
 const MAX_REQUESTS = 200;
-const MAX_BODY_BYTES = 512 * 1024;
+/** A larger body is not kept, nor asked for. */
+export const MAX_BODY_BYTES = 512 * 1024;
+/** Bodies on their way from the browser: more, and the next ones are not asked for. */
+const MAX_ASKED = 32;
+const MAX_ASKED_BYTES = 8 * 1024 * 1024;
+/** After this, a body that did not come no longer counts. */
+const ASK_MS = 10_000;
+/** Sizes of request bodies told before the request itself. */
+const MAX_LENGTHS = 200;
 const MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 /** Values of headers waiting to be learned by the masker. */
 const MAX_SECRETS = 2000;
@@ -28,6 +36,12 @@ const BROWSER_HEADERS: ReadonlySet<string> = new Set([
   ...["accept", "accept-encoding", "accept-language", "cache-control", "content-type", "cookie", "dnt", "origin", "pragma", "priority"],
   ...["referer", "save-data", "upgrade-insecure-requests", "user-agent"],
 ]);
+
+const UNSIZED = "the request body was not kept: its size is not known";
+
+function tooLarge(what: "request" | "response"): string {
+  return `the ${what} body is over 512 KiB: it was not kept`;
+}
 
 type Headers = Readonly<Record<string, string>>;
 
@@ -70,6 +84,8 @@ interface Entry extends Exchange {
   responseBody: string | null;
   readonly notes: string[];
   readonly requestId: string;
+  /** Bytes of the answer so far. */
+  received: number;
   /** Where a redirect led: the site chose it, not the page. */
   readonly isHop: boolean;
 }
@@ -135,6 +151,11 @@ export class RequestRecorder {
   /** Those whose answer is still to come, by the id of DevTools. */
   private readonly open = new Map<string, Entry>();
   private readonly asking = new Set<Promise<void>>();
+  private askedBytes = 0;
+  /** Those with a body that the event left out, until its size is told. By the id of DevTools. */
+  private readonly unsized = new Map<string, Entry>();
+  /** The size of the body, or `null`, of requests that were not told yet. */
+  private readonly lengths = new Map<string, number | null>();
   private readonly secrets = new Map<string, RequestRef | null>();
   private isHeld = false;
   private nextId = 1;
@@ -153,6 +174,8 @@ export class RequestRecorder {
         entry.notes.push("the answer came while the user was using the tab: it was not recorded");
       }
       this.open.clear();
+      this.lengths.clear();
+      this.giveUpBodies();
     }
   }
 
@@ -164,7 +187,12 @@ export class RequestRecorder {
       case "Network.requestWillBeSent":
         this.begin(params as Begun);
         break;
-      case "Network.requestWillBeSentExtraInfo":
+      case "Network.requestWillBeSentExtraInfo": {
+        const { requestId, headers } = params as { requestId: string; headers: Headers };
+        this.learn(headers, false);
+        this.sized(requestId, headers);
+        break;
+      }
       case "Network.responseReceivedExtraInfo":
         this.learn((params as { headers: Headers }).headers, false);
         break;
@@ -173,6 +201,14 @@ export class RequestRecorder {
         const entry = this.open.get(requestId);
         if (entry !== undefined) {
           this.answered(entry, response);
+        }
+        break;
+      }
+      case "Network.dataReceived": {
+        const { requestId, dataLength } = params as { requestId: string; dataLength: number };
+        const entry = this.open.get(requestId);
+        if (entry !== undefined) {
+          entry.received += dataLength;
         }
         break;
       }
@@ -204,7 +240,11 @@ export class RequestRecorder {
   exchanges(): readonly Exchange[] {
     return this.entries.map((entry) => {
       const { id, method, url, documentUrl, status, contentType, size, requestHeaders, requestBody, responseHeaders, responseBody } = entry;
-      const notes = this.open.get(entry.requestId) === entry ? [...entry.notes, "the answer has not ended"] : [...entry.notes];
+      const notes = [
+        ...entry.notes,
+        ...(this.open.get(entry.requestId) === entry ? ["the answer has not ended"] : []),
+        ...(this.unsized.get(entry.requestId) === entry ? [UNSIZED] : []),
+      ];
       return { id, method, url, documentUrl, status, contentType, size, requestHeaders, requestBody, responseHeaders, responseBody, notes };
     });
   }
@@ -219,6 +259,7 @@ export class RequestRecorder {
   clear(): void {
     this.entries = [];
     this.open.clear();
+    this.unsized.clear();
   }
 
   /**
@@ -264,6 +305,10 @@ export class RequestRecorder {
   private begin({ requestId, documentURL, type, request, redirectResponse }: Begun): void {
     const before = this.open.get(requestId);
     this.open.delete(requestId);
+    this.unsized.get(requestId)?.notes.push(UNSIZED);
+    this.unsized.delete(requestId);
+    const length = this.lengths.get(requestId);
+    this.lengths.delete(requestId);
     if (redirectResponse !== undefined) {
       if (before === undefined) {
         return; // Ours, begun while the user had the tab, or forgotten since.
@@ -292,6 +337,7 @@ export class RequestRecorder {
       responseBody: null,
       notes: [],
       requestId,
+      received: 0,
       isHop: redirectResponse !== undefined,
     };
     this.entries.push(entry);
@@ -299,11 +345,12 @@ export class RequestRecorder {
     if (request.postData !== undefined) {
       entry.requestBody = this.fitting(entry, request.postData, "request");
     } else if (request.hasPostData === true) {
-      // The event leaves out a large body, a blob and a form with a file.
-      this.askFor(entry, "request", async () => {
-        const { postData } = (await this.ask("Network.getRequestPostData", { requestId })) as { postData: string };
-        entry.requestBody = this.fitting(entry, postData, "request");
-      });
+      // The event leaves out a large body, a blob and a form with a file. Its size comes apart.
+      if (length === undefined) {
+        this.unsized.set(requestId, entry);
+      } else {
+        this.askRequest(entry, length);
+      }
     }
     this.evict();
   }
@@ -316,9 +363,47 @@ export class RequestRecorder {
     this.evict();
   }
 
+  /** The headers as sent tell the size of a body that may be a whole file. */
+  private sized(requestId: string, headers: Headers): void {
+    const told = valueOf(lowerCase(headers), "content-length") ?? "";
+    const length = /^\d{1,15}$/u.test(told) ? Number(told) : null;
+    const entry = this.unsized.get(requestId);
+    if (entry !== undefined) {
+      this.unsized.delete(requestId);
+      this.askRequest(entry, length);
+    } else if (!this.open.has(requestId)) {
+      this.lengths.set(requestId, length);
+      const [oldest] = this.lengths.keys();
+      if (this.lengths.size > MAX_LENGTHS && oldest !== undefined) {
+        this.lengths.delete(oldest);
+      }
+    }
+  }
+
+  private giveUpBodies(): void {
+    for (const entry of this.unsized.values()) {
+      entry.notes.push(UNSIZED);
+    }
+    this.unsized.clear();
+  }
+
+  private askRequest(entry: Entry, length: number | null): void {
+    if (length === null) {
+      entry.notes.push(UNSIZED);
+      return;
+    }
+    this.askFor(entry, "request", length, async () => {
+      const { postData } = (await this.ask("Network.getRequestPostData", { requestId: entry.requestId })) as { postData: string };
+      entry.requestBody = this.fitting(entry, postData, "request");
+    });
+  }
+
   /** At once: the browser forgets the answer when the page goes. */
   private askAnswer(entry: Entry): void {
-    this.askFor(entry, "response", async () => {
+    if (entry.received > 0) {
+      entry.size = entry.received;
+    }
+    this.askFor(entry, "response", entry.received, async () => {
       const { body, base64Encoded } = (await this.ask("Network.getResponseBody", { requestId: entry.requestId })) as { body: string; base64Encoded: boolean };
       entry.size = Buffer.byteLength(body, base64Encoded ? "base64" : "utf8");
       const text = base64Encoded ? textOf(body) : body;
@@ -330,13 +415,30 @@ export class RequestRecorder {
     });
   }
 
-  private askFor(entry: Entry, what: "request" | "response", work: () => Promise<void>): void {
-    const asked: Promise<void> = work()
+  private askFor(entry: Entry, what: "request" | "response", bytes: number, work: () => Promise<void>): void {
+    if (bytes > MAX_BODY_BYTES) {
+      entry.notes.push(tooLarge(what));
+      return;
+    }
+    if (this.asking.size >= MAX_ASKED || this.askedBytes + bytes > MAX_ASKED_BYTES) {
+      entry.notes.push(`the ${what} body was not kept: too many came at once`);
+      return;
+    }
+    this.askedBytes += bytes;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error("too late"));
+      }, ASK_MS);
+    });
+    const asked: Promise<void> = Promise.race([work(), timeout])
       .catch(() => {
         entry.notes.push(`the ${what} body is not available`);
       })
       .finally(() => {
+        clearTimeout(timer);
         this.asking.delete(asked);
+        this.askedBytes -= bytes;
         this.evict();
       });
     this.asking.add(asked);
@@ -346,7 +448,7 @@ export class RequestRecorder {
     if (Buffer.byteLength(body) <= MAX_BODY_BYTES) {
       return body;
     }
-    entry.notes.push(`the ${what} body is over 512 KiB: it was not kept`);
+    entry.notes.push(tooLarge(what));
     return null;
   }
 
@@ -360,6 +462,9 @@ export class RequestRecorder {
       total -= bytesOf(oldest);
       if (this.open.get(oldest.requestId) === oldest) {
         this.open.delete(oldest.requestId);
+      }
+      if (this.unsized.get(oldest.requestId) === oldest) {
+        this.unsized.delete(oldest.requestId);
       }
     }
   }

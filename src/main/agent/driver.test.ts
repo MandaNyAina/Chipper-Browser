@@ -176,7 +176,7 @@ class FakePort implements DebuggerPort {
       case "prepare":
         return { result: { value: this.prepared } };
       case "stores":
-        return { result: { value: { meta: [], local: [["token", "stored-value"]], session: [] } } };
+        return { result: { value: { meta: [], local: [["token", "stored-value"]], session: [], isComplete: true } } };
       case "mask":
         return { result: { value: "color: red" } };
       case "address":
@@ -261,6 +261,66 @@ describe("CdpDriver", () => {
     driver.hold(true);
     request("1", "x");
     driver.hold(false);
+    expect(await driver.network.list()).toEqual([]);
+    request("2", "x");
+    expect(await driver.network.list()).toHaveLength(1);
+  });
+
+  it("looks at the secret fields when a hold ends, before it records again", async () => {
+    driver.hold(true);
+    addSecret(5, "Password", "pass1");
+    driver.hold(false);
+    driver.hold(false); // Told again at each change of the run.
+    request("1", '{"p":"pass1"}');
+    await driver.readText();
+    port.main.elements.clear();
+    request("2", '{"p":"pass1"}');
+    const [only, ...others] = await driver.network.list();
+    expect(others).toEqual([]);
+    expect((await driver.network.detail(only?.id ?? ""))?.requestBody).toBeNull();
+  });
+
+  it("does not record after a hold until the fields could be looked at", async () => {
+    port.failing.add(":DOM.getDocument");
+    driver.hold(true);
+    driver.hold(false);
+    await expect(driver.readText()).rejects.toThrow();
+    request("1", "x");
+    port.failing.clear();
+    expect(await driver.network.list()).toEqual([]);
+    request("2", "x");
+    expect(await driver.network.list()).toHaveLength(1);
+  });
+
+  it("a hold that begins again while the fields are looked at stays", async () => {
+    driver.hold(true);
+    driver.hold(false);
+    driver.hold(true);
+    await driver.readText();
+    request("1", "x");
+    expect(await driver.network.list()).toEqual([]);
+  });
+
+  it("a look at the fields begun before the last hold does not start the recording", async () => {
+    let looks = 0;
+    port.before = ({ method }) => {
+      if (method !== "DOM.getDocument") {
+        return;
+      }
+      looks += 1;
+      if (looks === 1) {
+        driver.hold(true); // The user types after this look, and gives the tab back before its end.
+        driver.hold(false);
+      } else {
+        port.failing.add(":DOM.getDocument");
+      }
+    };
+    driver.hold(true);
+    driver.hold(false);
+    await expect(driver.readText()).rejects.toThrow();
+    request("1", "x");
+    port.before = () => undefined;
+    port.failing.clear();
     expect(await driver.network.list()).toEqual([]);
   });
 

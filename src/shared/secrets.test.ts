@@ -180,7 +180,7 @@ describe("storedSecrets", () => {
   it("gives a plain value whole and the leaves of a JSON one, JSON in JSON too", () => {
     const inner = JSON.stringify({ refresh: "refresh-value-1" });
     const user = JSON.stringify({ user: { id: 1234567890, name: "short", list: ["leaf-value-1"] }, inner, on: true });
-    expect(storedSecrets([["plain", "plain-value-1"], ["user", user]], 100)).toEqual(
+    expect(storedSecrets([["plain", "plain-value-1"], ["user", user]], 100).secrets).toEqual(
       expect.arrayContaining([
         { name: "plain", value: "plain-value-1", isWhole: true },
         { name: "user", value: "1234567890", isWhole: false },
@@ -188,18 +188,23 @@ describe("storedSecrets", () => {
         { name: "user", value: "refresh-value-1", isWhole: false },
       ]),
     );
-    expect(storedSecrets([["user", user]], 100)).toHaveLength(3);
+    expect(storedSecrets([["user", user]], 100)).toMatchObject({ isComplete: true, secrets: { length: 3 } });
   });
 
   it("reads JSON that is URL-encoded, as in a cookie", () => {
-    expect(storedSecrets([["c", encodeURIComponent('{"a":"leaf-value-1"}')]], 9)).toContainEqual({ name: "c", value: "leaf-value-1", isWhole: false });
+    expect(storedSecrets([["c", encodeURIComponent('{"a":"leaf-value-1"}')]], 9).secrets).toContainEqual({ name: "c", value: "leaf-value-1", isWhole: false });
   });
 
   it("is bounded, and keeps first what is named as a secret", () => {
     const cache = JSON.stringify(Array.from({ length: 5000 }, (_, index) => `article-${String(index)}`));
-    const found = storedSecrets([["cache", cache], ["state", JSON.stringify({ accessToken: "token-value-1" })]], 10);
+    const { secrets: found, isComplete } = storedSecrets([["cache", cache], ["state", JSON.stringify({ accessToken: "token-value-1" })]], 10);
     expect(found).toHaveLength(10);
     expect(found[0]?.value).toBe("token-value-1");
+    expect(isComplete).toBe(false);
+  });
+
+  it.each([['"token-value-1"'], ["%22token-value-1%22"], [JSON.stringify('"token-value-1"')]])("reads a JSON string without its quotes: %s", (stored) => {
+    expect(storedSecrets([["token", stored]], 9).secrets).toEqual([{ name: "token", value: "token-value-1", isWhole: false }]);
   });
 
   it("survives JSON nested too deep", () => {
@@ -221,4 +226,45 @@ describe("holdsAny", () => {
   it("finds nothing else", () => {
     expect(holdsAny('{"p":"other"}', [typed])).toBe(false);
   });
+});
+
+describe("many values that start alike", () => {
+  const timed = (work: () => void): number => {
+    const start = performance.now();
+    work();
+    return performance.now() - start;
+  };
+
+  it.each([
+    ["short", (index: number) => `prefix--${String(index).padStart(6, "0")}`],
+    ["of all lengths", (index: number) => `prefix--${"prefix--".repeat(index % 31)}${String(index)}`],
+    ["the same for long", (index: number) => `${"prefix--".repeat(60)}${String(index)}`],
+  ])("are masked in a short time: %s", (_name, valueAt) => {
+    const masker = new Masker();
+    for (let index = 0; index < 1000; index++) {
+      masker.learn(valueAt(index), null);
+    }
+    let masked = "";
+    const text = `${"prefix--".repeat(64 * 1024 - 100)} ${valueAt(7)} `;
+    expect(timed(() => (masked = masker.mask(text)))).toBeLessThan(2000);
+    expect(masked).not.toContain(valueAt(7));
+    expect(masked).toContain("[secret]");
+  });
+
+  it("leave ordinary texts readable", () => {
+    const masker = new Masker();
+    for (let index = 0; index < 1000; index++) {
+      masker.learn(`https://shop.example/${"p/".repeat(index % 50)}${String(index)}`, null);
+    }
+    const text = Array.from({ length: 5000 }, (_, index) => `"https://shop.example/other/${String(index)}"`).join();
+    expect(masker.mask(text)).toBe(text);
+    expect(masker.mask(`a https://shop.example/${"p/".repeat(7)}7 b`)).toBe("a [secret] b");
+  });
+});
+
+it("masks only the start of a text, and never shows a secret cut there", () => {
+  const masker = knowing("secret-value-1");
+  expect(masker.mask("0123456789 secret-value-1 more", 15)).toBe(`0123456789 ${SHOWN}`);
+  expect(masker.mask("0123456789 secret-value-1 more", 5)).toBe("01234");
+  expect(masker.mask("short", 15)).toBe("short");
 });

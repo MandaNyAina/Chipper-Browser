@@ -690,6 +690,9 @@ async function run() {
       const encoded = `[${JSON.stringify(TOKEN)}, encodeURIComponent(${JSON.stringify(TOKEN)}), btoa(${JSON.stringify(STORED)}), ${JSON.stringify(SESSION)}, btoa(${JSON.stringify(SCOPED)})]`;
       await js(`fetch("/api/echo?t=${TOKEN}", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(${encoded}) }).then(() => 0)`);
       await js(`fetch("/api/echo?blob", { method: "POST", body: new Blob([${JSON.stringify(`blob ${STORED}`)}]) }).then(() => 0)`);
+      await js(`fetch("/api/echo?file", { method: "POST", body: new Blob(["x".repeat(600 * 1024)]) }).then(() => 0)`);
+      await js(`fetch("/api/echo?text", { method: "POST", body: "x".repeat(600 * 1024) }).then(() => 0)`);
+      await js(`fetch("/api/big?bytes=700000").then((answer) => answer.text()).then(() => 0)`);
       const list = await network.list();
       const sources = network.sources();
       const orders = list.find(({ url }) => url.includes("/api/orders"));
@@ -699,14 +702,15 @@ async function run() {
       return {
         expect: {
           "the list has /api/orders": orders?.url === `${home}/api/orders?from=2026-01-01` && orders.status === 200 && orders.documentUrl === `${home}/app.html`,
-          "and all that was sent": list.length === 3,
+          "and all that was sent": list.length === 6,
+          "what is too large is told, not kept": ["?file", "?text", "?bytes=700000"].every((end) => details.some((one) => one.url.endsWith(end) && one.requestBody === null && one.note?.includes("over 512 KiB"))),
           "it comes from the page": sources.join() === `${home}/`,
           "the detail has the answer": detail?.responseBody?.includes('"orders"') === true,
           "and names the token": /^\[secret: \w+ [\w-]+\]$/u.test(detail?.requestHeaders["x-csrf-token"] ?? ""),
           "a blob is read": details.some((one) => one.requestBody?.startsWith("blob [secret") === true),
           "no secret, however written": holds([list, details], [SESSION, TOKEN, STORED, SCOPED]).length === 0,
         },
-        seen: { list, detail, found: holds([list, details], [SESSION, TOKEN, STORED, SCOPED]) },
+        seen: { list, detail, notes: details.map(({ note }) => note), found: holds([list, details], [SESSION, TOKEN, STORED, SCOPED]) },
       };
     }));
 
@@ -721,6 +725,8 @@ async function run() {
       await js(`document.querySelector("[name=p]").value = ${JSON.stringify(password)}; 0`);
       await send("during");
       control.hold(false);
+      await send("before-the-look");
+      await control.driver.snapshot(); // As the agent does first: by then the fields were looked at.
       // Sent once the agent acts again, as when it is the one to press "Sign in".
       await js(`fetch("/api/echo?after", { method: "POST", body: JSON.stringify({ p: document.querySelector("[name=p]").value }) }).then(() => 0)`);
       const list = await network.list();
@@ -729,7 +735,7 @@ async function run() {
       const after = details.find(({ url }) => url.endsWith("?after"));
       return {
         expect: {
-          "the one sent meanwhile is not there": !list.some(({ url }) => url.includes("during")) && logged("/api/echo").some(({ url }) => url.includes("during")),
+          "the one sent meanwhile is not there": !list.some(({ url }) => url.includes("during") || url.includes("before-the-look")) && logged("/api/echo").some(({ url }) => url.includes("during")),
           "the one sent after is, without its body": after !== undefined && after.requestBody === null && after.note !== null,
           "the password appears nowhere": holds([list, details], [password, JSON.stringify(password).slice(1, -1)]).length === 0,
         },

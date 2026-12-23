@@ -15,7 +15,7 @@ let stores: PageStores[];
 let typed: string[];
 let answers: Map<string, string>;
 
-const EMPTY: PageStores = { meta: [], local: [], session: [] };
+const EMPTY: PageStores = { meta: [], local: [], session: [], isComplete: true };
 
 beforeEach(() => {
   cookies = [{ name: "sid", value: SESSION, domain: "shop.example", httpOnly: true }];
@@ -67,7 +67,7 @@ describe("the list", () => {
 
 describe("the detail", () => {
   it("masks cookies, storage, meta tags and headers wherever they are", async () => {
-    stores = [{ meta: [["csrf-token", TOKEN], ["description", "A nice shop"]], local: [["token", "stored-19e7f4a0"], ["user", '{"mail":"me@shop.example"}']], session: [["tab", "tab-value-1"]] }];
+    stores = [{ ...EMPTY, meta: [["csrf-token", TOKEN], ["description", "A nice shop"]], local: [["token", "stored-19e7f4a0"], ["user", '{"mail":"me@shop.example"}']], session: [["tab", "tab-value-1"]] }];
     add("1", `${SITE}/api`, `A nice shop ${SESSION} ${encodeURIComponent(SESSION)} ${Buffer.from(SESSION).toString("base64")} stored-19e7f4a0 me@shop.example tab-value-1`, {
       headers: { "X-Csrf-Token": TOKEN, authorization: "Bearer short-1" },
     });
@@ -109,9 +109,52 @@ describe("the detail", () => {
     typed = ['a"b1'];
     add("1", `${SITE}/api?p=a%22b1`, "card 4111 1111 1111 1111", { method: "POST", postData: JSON.stringify({ password: 'a"b1' }), headers: { "x-p": 'a"b1' } });
     const detail = await network.detail("r1");
-    expect(detail).toMatchObject({ url: "[secret]", requestBody: null, responseBody: null, requestHeaders: { "x-p": "[secret]" } });
+    expect(detail).toMatchObject({ url: `${SITE}/[secret]`, requestBody: null, responseBody: null, requestHeaders: { "x-p": "[secret]" } });
     expect(detail?.note).toContain("request body");
     expect(detail?.note).toContain("response body");
+  });
+
+  it("masks a value stored as a JSON string, without its quotes", async () => {
+    stores = [{ ...EMPTY, local: [["token", '"quoted-value"'], ["other", "%22encoded-value%22"]] }];
+    cookies = [{ name: "c", value: "%22cookie-value%22" }];
+    add("1", `${SITE}/api`, "Bearer quoted-value encoded-value cookie-value", { headers: { "x-plain": "quoted-value" } });
+    expect(await network.detail("r1")).toMatchObject({ responseBody: "Bearer [secret] [secret] [secret]", requestHeaders: { "x-plain": "[secret]" } });
+  });
+
+  it("a short text typed in a secret field does not hide the site of every address", async () => {
+    typed = ["shop"];
+    add("1", `${SITE}/api`);
+    add("2", `${SITE}/shop?x=1`);
+    expect((await network.list()).map(({ url }) => url)).toEqual([`${SITE}/api`, `${SITE}/[secret]`]);
+  });
+
+  it("cuts a long address or header without showing the start of a secret", async () => {
+    const value = "a readable phrase, but one kept in the storage";
+    stores = [{ ...EMPTY, local: [["phrase", value]] }];
+    const filler = "x ".repeat(990);
+    add("1", `${SITE}/${"y/".repeat(980)}${encodeURIComponent(value)}${"&z".repeat(1_000_000)}`, "{}", { headers: { "x-long": `${filler}${value}${" z".repeat(100_000)}` } });
+    const start = performance.now();
+    const text = JSON.stringify([await network.list(), await network.detail("r1")]);
+    expect(performance.now() - start).toBeLessThan(1000);
+    expect(text).not.toContain("a readable");
+    expect(text).not.toContain("a%20readable");
+    expect(text.length).toBeLessThan(15_000);
+  });
+
+  it("bounds the headers in all, and says so", async () => {
+    add("1", `${SITE}/api`, "{}", { headers: Object.fromEntries(Array.from({ length: 90 }, (_, index) => [`x-${String(index)}`, "a b ".repeat(400)])) });
+    const { requestHeaders = {}, note } = (await network.detail("r1")) ?? {};
+    expect(JSON.stringify(requestHeaders).length).toBeLessThan(12_000);
+    expect(note).toContain("headers");
+  });
+
+  it("says when what the page stores could not all be learned", async () => {
+    add("1", `${SITE}/api`);
+    expect((await network.detail("r1"))?.note).toBeNull();
+    stores = [{ ...EMPTY, isComplete: false }];
+    expect((await network.detail("r1"))?.note).toContain("stores");
+    stores = [{ ...EMPTY, local: [["cache", JSON.stringify(Array.from({ length: 9000 }, (_, index) => `article-${String(index)}`))]] }];
+    expect((await network.detail("r1"))?.note).toContain("stores");
   });
 
   it("cuts a body after it was masked", async () => {

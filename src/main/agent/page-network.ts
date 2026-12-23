@@ -55,6 +55,8 @@ export interface PageStores {
   readonly meta: Entries;
   readonly local: Entries;
   readonly session: Entries;
+  /** False when a part was too large to be read. */
+  readonly isComplete: boolean;
 }
 
 export interface PageSecrets {
@@ -77,19 +79,26 @@ const SECRET = "[secret]";
 /** Longest wait for bodies still on their way from the browser. */
 const BODIES_MS = 2000;
 /** Values learned from what the pages store, at each read. */
-const MAX_STORED = 1000;
+const MAX_STORED = 5000;
 /** Past these, everything learned is forgotten, with the requests that may hold it. */
 const MAX_LEARNED = 30_000;
 const MAX_LEARNED_CHARS = 8_000_000;
 const MAX_VALUE_CHARS = 2000;
 const MAX_NAME_CHARS = 200;
+/** Of an address or a header, looked at for what was typed. Well over what is shown. */
+const MAX_READ_CHARS = 10_000;
 const MAX_HEADERS = 100;
+/** Of the headers of a request, or of an answer, in all. */
+const MAX_HEADERS_CHARS = 10_000;
+const CUT = "… [cut]";
 
 export class RecordedNetwork implements PageNetwork {
   private masker = new Masker();
   private learned = new Set<string>();
   private learnedChars = 0;
   private typed: readonly string[] = [];
+  /** Whether all that the pages store was learned at the last read. */
+  private knowsStores = true;
   private from: readonly string[] = [];
 
   constructor(
@@ -123,11 +132,21 @@ export class RecordedNetwork implements PageNetwork {
       }
       return cut;
     };
+    const headers = (all: Readonly<Record<string, string>>, what: string): Record<string, string> => {
+      const shown = this.headers(all);
+      if (Object.keys(shown).length < Object.keys(all).length) {
+        notes.push(`some ${what} headers are left out`);
+      }
+      return shown;
+    };
+    if (!this.knowsStores) {
+      notes.push("the page stores too much to check all of it: a secret may be shown as it is, do not repeat one");
+    }
     return {
       ...this.masked(one),
-      requestHeaders: this.headers(one.requestHeaders),
+      requestHeaders: headers(one.requestHeaders, "request"),
       requestBody: body(one.requestBody, "request"),
-      responseHeaders: this.headers(one.responseHeaders),
+      responseHeaders: headers(one.responseHeaders, "response"),
       responseBody: body(one.responseBody, "response"),
       note: notes.length === 0 ? null : notes.join("; "),
     };
@@ -175,16 +194,18 @@ export class RecordedNetwork implements PageNetwork {
       const site = domain.replace(/^\./u, "");
       const isReadable = !httpOnly && site !== "" && (host === site || (domain.startsWith(".") && host.endsWith(`.${site}`)));
       this.learn(value, isReadable ? { ref: "cookie", name } : null);
-      for (const leaf of storedSecrets([[name, value]], MAX_STORED)) {
+      for (const leaf of storedSecrets([[name, value]], MAX_STORED).secrets) {
         this.learn(leaf.value, null);
       }
     }
     let left = MAX_STORED;
+    this.knowsStores = stores.every(({ isComplete }) => isComplete);
     stores.forEach((store, index) => {
       for (const kind of ["local", "session"] as const) {
-        const found = storedSecrets(store[kind], left);
-        left -= found.length;
-        for (const { name, value, isWhole } of found) {
+        const { secrets, isComplete } = storedSecrets(store[kind], left);
+        this.knowsStores &&= isComplete;
+        left -= secrets.length;
+        for (const { name, value, isWhole } of secrets) {
           this.learn(value, index === 0 && isWhole ? { ref: kind, name } : null);
         }
       }
@@ -209,8 +230,8 @@ export class RecordedNetwork implements PageNetwork {
     return {
       id,
       method: this.text(method, MAX_NAME_CHARS),
-      url: this.text(url),
-      documentUrl: this.text(documentUrl),
+      url: this.address(url),
+      documentUrl: this.address(documentUrl),
       status,
       contentType: contentType === null ? null : this.text(contentType, MAX_NAME_CHARS),
       size,
@@ -218,21 +239,37 @@ export class RecordedNetwork implements PageNetwork {
   }
 
   private headers(headers: Readonly<Record<string, string>>): Record<string, string> {
-    return Object.fromEntries(
-      Object.entries(headers)
-        .slice(0, MAX_HEADERS)
-        .map(([name, value]) => {
-          const text = this.text(value);
-          // Too short to be learned, it would show.
-          const isHidden = /^\[secret(?:: [^\]]*)?\]$/u.test(text);
-          const mustHide = isSecretName(name) || name === "cookie" || name === "set-cookie";
-          return [this.text(name, MAX_NAME_CHARS), mustHide && !isHidden ? SECRET : text];
-        }),
-    );
+    const shown: [string, string][] = [];
+    let left = MAX_HEADERS_CHARS;
+    for (const [key, value] of Object.entries(headers).slice(0, MAX_HEADERS)) {
+      const name = this.text(key, MAX_NAME_CHARS);
+      const text = this.text(value);
+      // Too short to be learned, it would show.
+      const isHidden = /^\[secret(?:: [^\]]*)?\]$/u.test(text);
+      const mustHide = isSecretName(key) || key === "cookie" || key === "set-cookie";
+      const given = mustHide && !isHidden ? SECRET : text;
+      left -= name.length + given.length;
+      if (left < 0) {
+        break;
+      }
+      shown.push([name, given]);
+    }
+    return Object.fromEntries(shown);
+  }
+
+  /** Its site is always told: a short text typed in a secret field may be a part of the name. */
+  private address(url: string): string {
+    const { origin } = new URL(url);
+    return this.isTyped(url.slice(origin.length, MAX_READ_CHARS)) ? `${this.masker.mask(origin)}/${SECRET}` : this.maskedText(url, MAX_VALUE_CHARS);
   }
 
   private text(text: string, max = MAX_VALUE_CHARS): string {
-    return this.isTyped(text) ? SECRET : clipText(this.masker.mask(text), max);
+    return this.isTyped(text.slice(0, MAX_READ_CHARS)) ? SECRET : this.maskedText(text, max);
+  }
+
+  /** At most `max` characters of the text are looked at, and shown. */
+  private maskedText(text: string, max: number): string {
+    return text.length > max ? `${this.masker.mask(text, max)}${CUT}` : this.masker.mask(text);
   }
 
   private isTyped(text: string): boolean {

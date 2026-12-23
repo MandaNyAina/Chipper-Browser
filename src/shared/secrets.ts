@@ -18,6 +18,14 @@ const MAX_KEY_CHARS = 1024;
 /** JSON in JSON in an address. */
 const MAX_ESCAPES = 3;
 const MAX_NAME_CHARS = 200;
+/**
+ * Work for each character of a text, and for any text. Stored addresses, which all start alike, take
+ * far less. Past it the whole text is hidden: a page must not hold the browser, nor get past the mask.
+ */
+const WORK_PER_CHAR = 400;
+const MIN_WORK = 100_000;
+/** Read past the end of what is shown: more than the head of a secret takes, escaped three times. */
+const AHEAD_CHARS = 8192;
 
 /** Of an address, of JSON and scripts, and of HTML. */
 const ESCAPE = /(?:%[\da-f]{2})+|\\(?:u[\da-f]{4}|x[\da-f]{2}|["'\\/bfnrt])|&(?:#\d{1,8}|#x[\da-f]{1,8}|amp|quot|apos|lt|gt);/giu;
@@ -29,6 +37,19 @@ const UUID = /(?<![A-Za-z\d])[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}(?![A-Za-z\
 
 interface Secret {
   ref: RequestRef | null;
+}
+
+/** Work left for one text, in characters compared. */
+interface Budget {
+  left: number;
+}
+
+/** The needles with the same first {@link MIN_CHARS} characters. */
+interface Bucket {
+  /** By their first {@link HEAD_CHARS} characters, or by all of them. */
+  readonly byHead: Map<string, Needle[]>;
+  /** The lengths of these heads, longest first: each is looked up once, however many needles have it. */
+  lengths: readonly number[];
 }
 
 /** A way a secret is written. */
@@ -82,12 +103,12 @@ export function cookieValues(header: "cookie" | "set-cookie", text: string): str
   return pairs.map((pair) => pair.slice(pair.indexOf("=") + 1).trim().replace(/^"(.*)"$/u, "$1")).filter((value) => value !== "");
 }
 
-/** The object or list that a text is as JSON, encoded or not. */
-function containerOf(text: string): object | null {
-  const json = /^\s*[{[]/u.test(text) ? text : /^%(?:7b|5b)/iu.test(text) ? decoded(text) : null;
+/** The object, list or string that a text is as JSON, encoded or not. */
+function jsonIn(text: string): object | string | null {
+  const json = /^\s*[{["]/u.test(text) ? text : /^%(?:7b|5b|22)/iu.test(text) ? decoded(text) : null;
   try {
     const value: unknown = json === null ? null : JSON.parse(json);
-    return typeof value === "object" ? value : null;
+    return typeof value === "object" || typeof value === "string" ? value : null;
   } catch {
     return null;
   }
@@ -108,16 +129,25 @@ export interface StoredSecret {
  * What to hide of the entries a page stores: a plain value whole, the leaves of a JSON one. At most
  * `max`, those named as secrets first: a page may keep all its articles there.
  */
-export function storedSecrets(entries: readonly (readonly [name: string, text: string])[], max: number): StoredSecret[] {
+export function storedSecrets(
+  entries: readonly (readonly [name: string, text: string])[],
+  max: number,
+): { readonly secrets: StoredSecret[]; /** False when some were left out. */ readonly isComplete: boolean } {
   const named: StoredSecret[] = [];
   const others: StoredSecret[] = [];
   let count = 0;
+  let isComplete = true;
   // The small entries first: a token is not in the largest one.
   for (const [name, text] of [...entries].sort(([, a], [, b]) => a.length - b.length)) {
     const stack: { readonly value: unknown; readonly isNamed: boolean; readonly isWhole: boolean }[] = [{ value: text, isNamed: isSecretName(name), isWhole: true }];
     for (let item = stack.pop(); item !== undefined && count < MAX_LEAVES; item = stack.pop()) {
       const { value, isNamed, isWhole } = item;
-      const inside = typeof value === "string" ? containerOf(value) : typeof value === "object" ? value : null;
+      const inside = typeof value === "string" ? jsonIn(value) : typeof value === "object" ? value : null;
+      if (typeof inside === "string") {
+        // Without its quotes, as the page sends it.
+        stack.push({ value: inside, isNamed, isWhole: false });
+        continue;
+      }
       if (inside !== null) {
         for (const [key, child] of Object.entries(inside)) {
           stack.push({ value: child, isNamed: isNamed || isSecretName(key), isWhole: false });
@@ -130,8 +160,10 @@ export function storedSecrets(entries: readonly (readonly [name: string, text: s
         (isNamed ? named : others).push({ name, value: leaf, isWhole });
       }
     }
+    isComplete &&= count < MAX_LEAVES;
   }
-  return [...named, ...others].slice(0, Math.max(0, max));
+  const secrets = [...named, ...others];
+  return { secrets: secrets.slice(0, Math.max(0, max)), isComplete: isComplete && secrets.length <= max };
 }
 
 /** Whether a text holds one of `values`, however it is escaped. For values too short to be masked. */
@@ -252,7 +284,9 @@ function* randomSpans(text: string): Generator<Span> {
 export class Masker {
   private readonly secrets = new Map<string, Secret>();
   /** By their first characters, so that a text is read once however many there are. */
-  private readonly needles = new Map<string, Needle[]>();
+  private readonly needles = new Map<string, Bucket>();
+  /** What is shown for each secret, until another one is learned. */
+  private readonly labels = new Map<Secret, string>();
 
   /** `ref`: how a request can name this value. The first one given is kept. */
   learn(value: string, ref: RequestRef | null): void {
@@ -263,8 +297,10 @@ export class Masker {
     const known = this.secrets.get(plain);
     if (known !== undefined) {
       known.ref ??= ref;
+      this.labels.delete(known);
       return;
     }
+    this.labels.clear();
     const secret: Secret = { ref };
     this.secrets.set(plain, secret);
     // A cookie is often kept encoded, and sent decoded in a header.
@@ -285,14 +321,21 @@ export class Masker {
     }
   }
 
-  mask(text: string): string {
+  /**
+   * With `until`, only what starts before it is given, and little more is read: a secret that goes
+   * past it is hidden, not cut.
+   */
+  mask(text: string, until = text.length): string {
     let result = "";
     let end = 0;
-    for (const span of this.spans(text)) {
+    for (const span of this.spans(text.slice(0, until + AHEAD_CHARS))) {
+      if (span.start >= until) {
+        break;
+      }
       result += text.slice(end, span.start) + this.shown(span.secret);
       end = span.end;
     }
-    return result + text.slice(end);
+    return result + text.slice(end, Math.max(end, until));
   }
 
   /** Whether `mask` would hide something. */
@@ -305,26 +348,36 @@ export class Masker {
       return;
     }
     const key = needle.text.slice(0, MIN_CHARS);
-    const alike = this.needles.get(key);
+    const head = needle.text.slice(0, HEAD_CHARS);
+    const bucket: Bucket = this.needles.get(key) ?? { byHead: new Map(), lengths: [] };
+    this.needles.set(key, bucket);
+    const alike = bucket.byHead.get(head);
     if (alike === undefined) {
-      this.needles.set(key, [needle]);
+      bucket.byHead.set(head, [needle]);
     } else {
       alike.push(needle);
+    }
+    if (!bucket.lengths.includes(head.length)) {
+      bucket.lengths = [...bucket.lengths, head.length].sort((a, b) => b - a);
     }
   }
 
   /** What to hide, in order. Those that overlap are one, so that no end of a secret is left. */
   private spans(text: string): Span[] {
     const found: Span[] = [];
+    const budget: Budget = { left: MIN_WORK + WORK_PER_CHAR * text.length };
     let view: View | null = { text, starts: null, ends: null };
     for (let level = 0; view !== null && level <= MAX_ESCAPES; level++) {
       const { starts, ends }: View = view;
       // The end of an escape is no part of the text after it: `%2F<id>` is an id. The next view reads both.
       const plain = level < MAX_ESCAPES ? view.text.replace(ESCAPE, (escape) => " ".repeat(escape.length)) : view.text;
-      for (const search of [this.knownSpans(view.text), keySpans(view.text), randomSpans(plain)]) {
+      for (const search of [this.knownSpans(view.text, budget), keySpans(view.text), randomSpans(plain)]) {
         for (const { start, end, secret } of search) {
           found.push({ start: starts?.[start] ?? start, end: ends?.[end - 1] ?? end, secret });
         }
+      }
+      if (budget.left < 0) {
+        return [{ start: 0, end: text.length, secret: null }];
       }
       view = unescaped(view);
     }
@@ -344,18 +397,14 @@ export class Masker {
     return merged;
   }
 
-  private *knownSpans(text: string): Generator<Span> {
+  /** Ends early once the budget is spent. */
+  private *knownSpans(text: string, budget: Budget): Generator<Span> {
     if (this.needles.size === 0) {
       return;
     }
-    for (let start = 0; start + MIN_CHARS <= text.length; ) {
-      let longest: Span | null = null;
-      for (const needle of this.needles.get(text.slice(start, start + MIN_CHARS)) ?? []) {
-        const span = this.spanOf(text, start, needle);
-        if (span !== null && (longest === null || span.end > longest.end || (span.end === longest.end && (longest.secret?.ref ?? null) === null))) {
-          longest = span;
-        }
-      }
+    for (let start = 0; start + MIN_CHARS <= text.length && budget.left >= 0; ) {
+      const bucket = this.needles.get(text.slice(start, start + MIN_CHARS));
+      const longest = bucket === undefined ? null : this.longestAt(text, start, bucket, budget);
       if (longest !== null) {
         yield longest;
       }
@@ -364,14 +413,35 @@ export class Masker {
     }
   }
 
-  private spanOf(text: string, start: number, { text: needle, secret, isBase64 }: Needle): Span | null {
-    if (!text.startsWith(needle.slice(0, HEAD_CHARS), start)) {
-      return null;
+  private longestAt(text: string, start: number, { byHead, lengths }: Bucket, budget: Budget): Span | null {
+    for (const length of lengths) {
+      budget.left -= length;
+      const alike = start + length > text.length ? undefined : byHead.get(text.slice(start, start + length));
+      if (alike === undefined) {
+        continue;
+      }
+      let longest: Span | null = null;
+      for (const needle of alike) {
+        const span = this.spanOf(text, start, needle, budget);
+        if (longest === null || span.end > longest.end || (span.end === longest.end && (longest.secret?.ref ?? null) === null)) {
+          longest = span;
+        }
+        if (budget.left < 0) {
+          break;
+        }
+      }
+      return longest; // A shorter head is within this one.
     }
+    return null;
+  }
+
+  /** From `start`, where the head of the needle is. */
+  private spanOf(text: string, start: number, { text: needle, secret, isBase64 }: Needle, budget: Budget): Span {
     let length = Math.min(needle.length, HEAD_CHARS);
     while (length < needle.length && text[start + length] === needle[length]) {
       length++;
     }
+    budget.left -= length - Math.min(needle.length, HEAD_CHARS) + 1;
     // The start of a long secret, cut or changed after that, is hidden too.
     const isWhole = length === needle.length;
     let end = start + length;
@@ -383,11 +453,17 @@ export class Masker {
 
   private shown(secret: Secret | null): string {
     const ref = secret?.ref ?? null;
-    return ref === null || this.isUnsafeName(ref.name) ? "[secret]" : `[secret: ${ref.ref} ${ref.name}]`;
+    if (secret === null || ref === null) {
+      return "[secret]";
+    }
+    const label = this.labels.get(secret) ?? (this.isUnsafeName(ref.name) ? "[secret]" : `[secret: ${ref.ref} ${ref.name}]`);
+    this.labels.set(secret, label);
+    return label;
   }
 
   /** Whether a name, which the page chose, holds a secret itself or could be read as something else. */
   private isUnsafeName(name: string): boolean {
-    return name.length > MAX_NAME_CHARS || /[[\]\p{C}]/u.test(name) || !this.knownSpans(name).next().done || !keySpans(name).next().done;
+    const budget: Budget = { left: MIN_WORK };
+    return name.length > MAX_NAME_CHARS || /[[\]\p{C}]/u.test(name) || !this.knownSpans(name, budget).next().done || budget.left < 0 || !keySpans(name).next().done;
   }
 }
