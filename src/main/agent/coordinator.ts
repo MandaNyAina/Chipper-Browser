@@ -228,7 +228,9 @@ export class AgentCoordinator {
     );
     this.current = run;
     this.error = null;
-    this.replays.clear();
+    if (from === null) {
+      this.replays.clear();
+    }
     this.record();
     this.notify();
     try {
@@ -524,6 +526,11 @@ export class AgentCoordinator {
     );
     run.link = this.connect();
     run.link.send({ type: "start", runId: run.id, config, skillsDir, memory, history, prompt });
+    if (from !== null) {
+      // Only now: if the analysis could not start, what was read is still there for another try.
+      this.replays.clear();
+      this.notify();
+    }
   }
 
   private async replay(run: Run, id: string, values: Readonly<Record<string, string>>): Promise<RunResult> {

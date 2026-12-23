@@ -100,7 +100,7 @@ class Replay {
   private actedAt = 0;
   private lastActedAt = 0;
   private endedAt = 0;
-  /** That last thing, when it may have sent something. */
+  /** That last thing, when it may have sent something. Kept once the page settled: a request may start later. */
   private sent: Look | null = null;
   /** How many of `run.takeovers` there were when the latest page was opened. */
   private takeovers = 0;
@@ -139,7 +139,7 @@ class Replay {
       }
       // The tab closes next, which would take back what the last step has just sent.
       this.clock = new Clock();
-      if (!(await this.settle())) {
+      if (!(await this.settle(this.clock, this.endedAt + FOLLOW_MS))) {
         throw this.sent === null ? new Error(LOADING) : new UncertainError(LOADING);
       }
       this.run.throwIfOver();
@@ -299,25 +299,30 @@ class Replay {
       this.throwIfUsed();
       const url = driver.currentUrl();
       const text = await driver.readText();
+      // Signed out, a site shows its sign-in page at the same address: that is not what was to be read.
+      const asksToSignIn = await driver.hasPasswordField();
       const isSame = driver.currentUrl() === url && !this.isLoading();
-      return { done: isSame, value: isSame ? text : null };
+      return { done: isSame, value: isSame ? { text, asksToSignIn } : null };
     });
     this.throwIfUsed();
     if (value === null) {
       throw new Error(CHANGED);
     }
-    return value;
+    if (value.asksToSignIn) {
+      throw new SignInError();
+    }
+    return value.text;
   }
 
   private async expect(text: string): Promise<void> {
-    const { value: isShown } = await this.until(async (driver, ms) => {
+    const { driver: shownBy, value: isShown } = await this.until(async (driver, ms) => {
       this.throwIfUsed();
       const found = await driver.hasText(text, ms, this.run.signal);
       return { done: found, value: found };
     });
     this.throwIfUsed();
     if (!isShown) {
-      throw new Error(NOT_SHOWN);
+      throw (await this.asksToSignIn(shownBy)) ? new SignInError() : new Error(NOT_SHOWN);
     }
   }
 
@@ -337,10 +342,15 @@ class Replay {
     if (typeof found === "object") {
       return { driver, ref: found.ref };
     }
-    if (found === "none" && (await this.gate.undisturbed(() => driver.hasPasswordField().catch(() => false)))) {
+    if (found === "none" && (await this.asksToSignIn(driver))) {
       throw new SignInError();
     }
     throw new Error(found === "none" ? NOT_FOUND : SEVERAL);
+  }
+
+  /** For a step that failed: when it cannot be told, the failure is reported as it is. */
+  private asksToSignIn(driver: BrowserDriver): Promise<boolean> {
+    return this.gate.undisturbed(() => driver.hasPasswordField().catch(() => false));
   }
 
   /**
@@ -394,16 +404,17 @@ class Replay {
   /**
    * Waits until the tab has shown the same page for a while, and what was done has no request under
    * way: it may open a popup or another page late, or still be on its way to the site. `false`: the
-   * time is over.
+   * time is over. `until`, for the end: not before then, even when the page was seen settled, as a
+   * request may still start.
    */
-  private async settle(clock = this.clock): Promise<boolean> {
-    if (!this.mayMove) {
+  private async settle(clock = this.clock, until: number | null = null): Promise<boolean> {
+    if (!this.mayMove && until === null) {
       return true;
     }
     let before = this.gate.driver();
     let url = before.currentUrl();
     let since = Date.now();
-    while (Date.now() - since < QUIET_MS) {
+    while (Date.now() - since < QUIET_MS || Date.now() <= (until ?? 0)) {
       await this.run.resumed();
       await this.pause(clock);
       const now = this.gate.driver();
@@ -422,7 +433,6 @@ class Replay {
     // Where it led is a site visited, as when the agent looks at the page.
     this.gate.noteVisit();
     this.mayMove = false;
-    this.sent = null;
     return true;
   }
 
@@ -441,7 +451,7 @@ class Replay {
       const from = placeOf(url);
       const count = takeovers.length;
       // The page they clicked for may still be on its way.
-      await this.moving(this.sent, () => Promise.resolve(), at);
+      await this.moving(this.mayMove ? this.sent : null, () => Promise.resolve(), at);
       if (!(await this.settle(new Clock()))) {
         throw new UsedError(LOADING);
       }

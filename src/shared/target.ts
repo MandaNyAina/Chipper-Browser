@@ -355,6 +355,21 @@ export function holdsCard(text: string): boolean {
   });
 }
 
+/** Whether the last of some digits is the check digit of a card number (Luhn). */
+function passesCheck(digits: readonly number[]): boolean {
+  const sum = digits.toReversed().reduce((total, digit, index) => {
+    const doubled = index % 2 === 1 ? digit * 2 : digit;
+    return total + (doubled > 9 ? doubled - 9 : doubled);
+  }, 0);
+  return sum % 10 === 0;
+}
+
+/** Whether a text is a card number and nothing else: 13 to 19 digits as issuers give them. */
+export function isCard(text: string): boolean {
+  const digits = text.replace(/[ -]/gu, "");
+  return /^[2-6]\d{12,18}$/u.test(digits) && passesCheck(Array.from(digits, Number));
+}
+
 /** What names the row of an element in a target. `null`: nothing does, or it cannot be read. */
 function rowOf(layout: Layout, node: AxNode, alike: readonly AxNode[]): Pick<Target, "row" | "column"> | null {
   const names = rowNames(layout, node);

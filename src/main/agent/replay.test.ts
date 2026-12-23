@@ -320,6 +320,24 @@ describe("the steps", () => {
     expect(await played([OPEN, CLICK_TAB])).toMatchObject({ status: "sign-in", step: 2 });
   });
 
+  it("a whole page with a password field is not what was to be read: it asks to sign in", async () => {
+    driver.asksPassword = true;
+    expect(await played([OPEN, READ])).toMatchObject({ status: "sign-in", step: 2, reads: {} });
+  });
+
+  it("whether a page asks to sign in is looked at again when it cannot be told", async () => {
+    let count = 0;
+    driver.hasPasswordField = () => (count++ === 0 ? Promise.reject(new Error("the page changed")) : Promise.resolve(true));
+    expect(await played([OPEN, READ])).toMatchObject({ status: "sign-in", step: 2, reads: {} });
+  });
+
+  it("a text that is not shown on a page with a password field asks to sign in; one that is shown passes", async () => {
+    driver.asksPassword = true;
+    expect(await played([OPEN, { do: "expect", text: "Paid" }])).toMatchObject({ status: "sign-in", step: 2 });
+    run = newRun();
+    expect((await played([OPEN, { do: "expect", text: "Hello" }])).status).toBe("passed");
+  });
+
   it("never tells the user to do what only the agent can", async () => {
     driver.during = (operation) => {
       if (operation === "act") {
@@ -629,6 +647,49 @@ describe("a page that changes", () => {
       }
     };
     expect(await played([OPEN, CLICK_TAB])).toMatchObject({ status: "failed", step: 2, reason: expect.stringContaining("may have been done") as string });
+  });
+
+  it.each([
+    ["the last step", [CLICK_TAB]],
+    ["a step before a read", [CLICK_TAB, READ]],
+    ["typing, which may save by itself", [{ do: "type", target: targetOf(NOTE), text: "x" }]],
+  ] as [string, LibraryStep[]][])("a request that starts late is waited for before the end: after %s", async (_name, steps) => {
+    for (const delay of [1500, 1900, 2900]) {
+      run = newRun();
+      let endsAt = Infinity;
+      driver.during = (operation) => {
+        if (operation === "act") {
+          endsAt = Date.now() + delay + 4000;
+          setTimeout(() => {
+            request(`late ${String(delay)}`, 4000);
+          }, delay);
+        }
+      };
+      expect((await played([OPEN, ...steps])).status).toBe("passed");
+      expect(Date.now()).toBeGreaterThanOrEqual(endsAt);
+    }
+  });
+
+  it("a late request that never ends is a doubt, even when the page was read since", async () => {
+    driver.during = (operation) => {
+      if (operation === "act") {
+        setTimeout(() => {
+          request("late", null);
+        }, 1900);
+      }
+    };
+    expect(await played([OPEN, CLICK_TAB, READ])).toMatchObject({ status: "failed", reason: expect.stringContaining("may have been done") as string });
+    expect(uncertain.size).toBe(1);
+  });
+
+  it("with nothing under way, the end comes soon after the time a request may take to start", async () => {
+    let actedAt = 0;
+    driver.during = (operation) => {
+      actedAt = operation === "act" ? Date.now() : actedAt;
+    };
+    expect((await played([OPEN, CLICK_TAB])).status).toBe("passed");
+    expect(Date.now() - actedAt).toBeGreaterThanOrEqual(3000);
+    expect(Date.now() - actedAt).toBeLessThan(4000);
   });
 
   it("a page that typing led to does not hide what a click then sent from it", async () => {

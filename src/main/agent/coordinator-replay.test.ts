@@ -16,6 +16,9 @@ const OPEN: LibraryStep = { do: "open", url: `${SHOP}/` };
 const READ: LibraryStep = { do: "read", target: null, as: "page" };
 const SEND: LibraryStep = { do: "click", target: { role: "button", name: "Send", within: [], frame: SHOP } };
 
+// In real time, and a replay waits 3 s after its last action before it ends.
+vi.setConfig({ testTimeout: 30_000 });
+
 let dir: string;
 let settings: AgentSettingsStore;
 let approvals: ApprovalStore;
@@ -53,6 +56,7 @@ function tabOf(id: number): AgentTab {
     snapshot: () => Promise.resolve("Send"),
     targetFor: () => Promise.resolve(null),
     readText: () => Promise.resolve("Sales: 12"),
+    hasPasswordField: () => Promise.resolve(false),
     find: ({ role }) => Promise.resolve({ ref: role === "textbox" ? "e2" : "e1" }),
     inspect: (ref) => Promise.resolve(ref === "e2" ? { ...inspected, element: { ...inspected.element, role: "textbox", name: "Note", tag: "input", inputType: "text" } } : inspected),
     type: (_ref, text) => {
@@ -113,7 +117,7 @@ const add = (...steps: LibraryStep[]): Promise<string> => {
   const entry: Entry = { version: 1, name: "Sales", kind: "action", description: "", params: [], needsUser: false, steps };
   return library.add(entry);
 };
-const until = (check: () => boolean): Promise<void> => vi.waitFor(() => { expect(check()).toBe(true); }, { interval: 5, timeout: 4000 });
+const until = (check: () => boolean): Promise<void> => vi.waitFor(() => { expect(check()).toBe(true); }, { interval: 5, timeout: 10_000 });
 async function lastRun(id: string) {
   const item = (await library.list()).find((one) => one.id === id);
   return item !== undefined && "lastRun" in item ? item.lastRun : null;
@@ -333,6 +337,19 @@ it("an analysis sends what was read as data, in a conversation that knows the ac
   expect(agent.state().approval).toMatchObject({ reason: "leaves-account", site: "https://other.example" });
 });
 
+it("an analysis that could not start leaves the run and what it read", async () => {
+  await provider();
+  await agent.run(await add(OPEN, READ), {});
+  const runId = agent.state().replay?.runId ?? "";
+  vi.spyOn(files, "save").mockRejectedValueOnce(new Error("disk full"));
+  await expect(agent.analyze(runId)).rejects.toThrow("could not be saved");
+  expect(sent).toEqual([]);
+  expect(agent.state()).toMatchObject({ running: false, replay: { runId, result: { status: "passed" } } });
+  await agent.analyze(runId);
+  expect(sent.map(({ type }) => type)).toEqual(["start"]);
+  expect(agent.state().replay).toBeNull();
+});
+
 it("a site listed as an account after the replay is one for the analysis", async () => {
   await provider();
   await agent.run(await add(OPEN, READ), {});
@@ -499,6 +516,9 @@ it("a card within an entry the agent runs says which one, with what values, and 
   ]);
   await agent.answer(agent.state().approval?.id ?? "", "once", null);
   await until(() => answerTo(callId) !== undefined);
+  const summary = agent.state().conversation?.steps.at(-1)?.summary;
+  expect(summary).toContain(`to: "Bob\\" \ufffd", ref: ${hidden}`);
+  expect(summary).not.toContain("4111");
   // What the agent then does itself is no part of the entry.
   send("open_url", { url: `${SHOP}/` });
   send("remember", { note: "x" });

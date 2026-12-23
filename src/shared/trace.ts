@@ -7,7 +7,7 @@
  */
 
 import { escapeTemplate, type LibraryStep, parseEntry } from "./library";
-import { holdsCard, type RowCell } from "./target";
+import { holdsCard, isCard, type RowCell } from "./target";
 
 export interface Trace {
   readonly steps: readonly LibraryStep[];
@@ -91,6 +91,16 @@ export function holdsSecret(text: string): boolean {
   return [text, decoded(text)].some((one) => KEY.test(one) || holdsCard(one));
 }
 
+/**
+ * Whether an address holds a key, or a card number as a whole value. Not any digits in it: one long
+ * id in ten passes the check of a card, and most sites have such ids in their paths.
+ */
+function holdsSecretValue({ href, search, hash }: URL): boolean {
+  // `?4111…` alone is a name to the parser. `#/pay?n=4111…` has values too.
+  const values = [...new URLSearchParams(search)].flat().concat(hash.split(/[?#]/u).flatMap((part) => [...new URLSearchParams(part).values()]));
+  return [href, decoded(href)].some((text) => KEY.test(text)) || values.some(isCard);
+}
+
 /** Whether an address holds a credential, by the names of its parameters. */
 function holdsCredential(url: URL): boolean {
   // `#/path?token=x` and `/path;jsessionid=x` too.
@@ -116,7 +126,7 @@ function written(step: LibraryStep): LibraryStep | { readonly reason: string } {
       return { reason: INVALID };
     }
     const url = new URL(step.url);
-    if (holdsCredential(url) || url.username !== "" || url.password !== "" || holdsSecret(url.href)) {
+    if (holdsCredential(url) || url.username !== "" || url.password !== "" || holdsSecretValue(url)) {
       return { reason: SECRET };
     }
     result = { ...step, url: escapeTemplate(url.href) };
@@ -125,7 +135,8 @@ function written(step: LibraryStep): LibraryStep | { readonly reason: string } {
   } else if (step.do === "select") {
     result = { ...step, value: escapeTemplate(step.value) };
   }
-  if (stringsOf(step).some(holdsSecret)) {
+  // An address was checked above, in its own way.
+  if (step.do !== "open" && stringsOf(step).some(holdsSecret)) {
     return { reason: SECRET };
   }
   try {

@@ -67,6 +67,9 @@ describe("what is written", () => {
     ["a card number typed", { do: "type", target, text: "4111 1111 1111 1111" }],
     ["a card number expected", { do: "expect", text: "Card 4111111111111111" }],
     ["a card number in an address", open("/?n=4111%201111%201111%201111")],
+    ["a card number with dashes in an address", open("/?a=1&n=4111-1111-1111-1111")],
+    ["a card number after the hash", open("/#/pay?n=4111111111111111")],
+    ["a card number alone in a query", open("/?4111111111111111")],
     ["a token in an address", open("/?access_token=abc")],
     ["a session in an address", open("/a;jsessionid=12")],
     ["a token after the hash", open("/#id=1&idToken=abc")],
@@ -120,6 +123,24 @@ describe("what is written", () => {
     const recorder = new TraceRecorder();
     recorder.add(open(path), at(path));
     expect(recorder.trace().blocked).toBeNull();
+  });
+
+  // Each passes the check of a card number, as one long id in ten does.
+  it.each([
+    "/orders/4222222222222", "/orders/4111111111111111", "/orders/4000000000000000006/edit", "/p/shoes-4111111111111111.html", "/a%204111111111111111",
+    "/#/orders/4111111111111111", "/?ref=order-4111111111111111", "/?ids=4111111111111111,4222222222222", "/?at=1111111111111117",
+  ])("a long number that is no card on its own does not block: %s", (path) => {
+    const recorder = new TraceRecorder();
+    recorder.add(open(path), at(path));
+    expect(recorder.trace()).toMatchObject({ steps: [open(path)], blocked: null });
+  });
+
+  it("the same number still blocks when it is typed or names an element", () => {
+    for (const step of [{ do: "type", target, text: "order 4111111111111111" }, { do: "click", target: { ...target, row: "4222222222222" } }] as const) {
+      const recorder = opened();
+      recorder.add(step, at("/"));
+      expect(recorder.trace().blocked).toMatch(/^Step 2: /u);
+    }
   });
 
   it("ordinary parameters do not block", () => {
