@@ -476,6 +476,17 @@ describe("a write", () => {
     expect(await repeated()).toBe(true);
   });
 
+  it("one that failed marks the accounts of the page and of the site: its status tells something of them", async () => {
+    failure = new UncertainError("the site answered with status 503: the result is unknown");
+    documentUrl = `${SHOP}/`;
+    await tools.execute("request", ORDER);
+    expect(run.conversation.taintedOrigins).toEqual([ACCOUNT]);
+    run.conversation.taintedOrigins = [];
+    documentUrl = `${ACCOUNT}/`;
+    await tools.execute("request", { ...ORDER, url: `${SHOP}/api/notes` });
+    expect(run.conversation.taintedOrigins).toEqual([ACCOUNT]);
+  });
+
   it("stopped once it left, its step says that it may have been done", async () => {
     tab.driver.network.send = () => {
       run.finish();

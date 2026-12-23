@@ -865,6 +865,113 @@ describe("how a write ends", () => {
     expect(browser.left).toEqual([]);
   });
 
+  describe("while the page polls", () => {
+    const POLL = `GET ${SITE}/poll`;
+    let count = 0;
+    /** The page asks for something: its request is told, then paused. */
+    const poll = (): string => {
+      const id = `page-${String(++count)}`;
+      const request = { url: `${SITE}/poll`, method: "GET", headers: {} };
+      sender.onEvent("Network.requestWillBeSent", { requestId: `net-${id}`, request, loaderId: "l", frameId: "f" }, "");
+      browser.pause({ requestId: id, networkId: `net-${id}`, request });
+      return `net-${id}`;
+    };
+    const connected = (requestId: string): void => { sender.onEvent("Network.requestWillBeSentExtraInfo", { requestId }, ""); };
+    const during = (name: string, work: () => void): void => {
+      let isDone = false;
+      browser.before = async (method) => {
+        if (method === name && !isDone) {
+          isDone = true;
+          work();
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      };
+    };
+
+    it("what it sends during the renewal waits until the write has its connection", async () => {
+      browser.answers = false;
+      during("renew", poll);
+      const sending = send(POST);
+      await vi.waitFor(() => { expect(browser.left).toEqual([`POST ${API}`]); });
+      poll();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(browser.left).toEqual([`POST ${API}`]);
+      connected("net-own");
+      await vi.waitFor(() => { expect(browser.left).toEqual([`POST ${API}`, POLL, POLL]); });
+      browser.answer();
+      expect(await sending).toMatchObject({ status: 200 });
+    });
+
+    it("one let go before that has its connection first, or ends", async () => {
+      let early = "";
+      const begin = browser.page.begin.bind(browser.page);
+      browser.page.begin = async (...given) => {
+        early = poll();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return begin(...given);
+      };
+      const sending = send(POST);
+      await vi.waitFor(() => { expect(browser.left).toEqual([POLL]); });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(browser.log).not.toContain("renew");
+      connected(early);
+      expect(await sending).toMatchObject({ status: 200 });
+      expect(browser.left).toEqual([POLL, `POST ${API}`]);
+    });
+
+    it("when that takes too long, nothing is sent, and the page goes on", async () => {
+      vi.useFakeTimers();
+      sender.onEvent("Network.requestWillBeSent", { requestId: "stuck", request: { url: `${SITE}/x`, method: "GET" }, loaderId: "l", frameId: "f" }, "");
+      const failed = failureOf(send(POST));
+      await vi.advanceTimersByTimeAsync(500);
+      poll();
+      await vi.advanceTimersByTimeAsync(4000);
+      const error = await failed;
+      expect(error).toBeInstanceOf(Refusal);
+      expect(error.message).toContain("nothing was sent");
+      expect(browser.left).toEqual([POLL]);
+    });
+
+    it.each(["the renewal fails", "the user stops it"])("the page goes on when %s", async (how) => {
+      browser.before = async (method) => {
+        if (method === "renew") {
+          poll();
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          if (how === "the renewal fails") throw new Error("no");
+          stop.abort();
+        }
+      };
+      expect(await failureOf(send(POST))).toBeInstanceOf(Refusal);
+      expect(browser.left).toEqual([POLL]);
+    });
+
+    it("and when the write ends without telling its connection", async () => {
+      let first = "";
+      during("renew", () => { first = poll(); });
+      await send(POST);
+      expect(browser.left).toEqual([`POST ${API}`, POLL]);
+      connected(first); // Or the next write would wait for it.
+      browser.answers = false;
+      browser.left.length = 0;
+      during("renew", poll);
+      const failed = failureOf(send(POST));
+      await vi.waitFor(() => { expect(browser.left).toHaveLength(1); });
+      stop.abort();
+      expect(await failed).toBeInstanceOf(UncertainError);
+      expect(browser.left).toEqual([`POST ${API}`, POLL]);
+    });
+
+    it("a read holds nothing back", async () => {
+      browser.answers = false;
+      const sending = send();
+      await vi.waitFor(() => { expect(browser.left).toHaveLength(1); });
+      poll();
+      await vi.waitFor(() => { expect(browser.left).toEqual([`GET ${API}`, POLL]); });
+      browser.answer();
+      await sending;
+    });
+  });
+
   it("whatever fails before it starts was not sent", async () => {
     const { token } = await prepare({ ...POST, ...WITH_TOKEN });
     browser.meta = "a\nb"; // Cannot be in a header.

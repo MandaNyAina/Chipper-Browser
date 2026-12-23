@@ -9,7 +9,7 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { AGENT_VIEW_PREFERENCES } = require("../../dist/main/agent/driver.js");
 const { controlTab } = require("../../dist/main/agent/agent-tab.js");
-const { startSite, SESSION, TOKEN, STORED, SCOPED } = require("./site.cjs");
+const { startSite, startSecureSite, SESSION, TOKEN, STORED, SCOPED } = require("./site.cjs");
 
 const MIB = 1024 * 1024;
 const BUFFERS = { maxTotalBufferSize: 16 * MIB, maxResourceBufferSize: 2 * MIB };
@@ -668,7 +668,7 @@ async function run() {
     view.setBounds({ x: 0, y: 0, width: 900, height: 700 });
     const control = controlTab(view.webContents, { isListed: () => false, isAd: (url) => new URL(url).pathname === "/ad" }, () => undefined, true);
     try {
-      await control.driver.open(home + path);
+      await control.driver.open(path.startsWith("https") ? path : home + path);
       return await body({ control, network: control.driver.network, js: (code) => view.webContents.executeJavaScript(code) });
     } finally {
       control.release();
@@ -995,6 +995,25 @@ async function run() {
   const writesTo = (path, start) => log.slice(start).filter(({ method, url }) => method !== "GET" && url === path);
   const ORDER = { method: "POST", ...HOLE, body: { type: "json", value: { item: 7 } } };
 
+  /** Sends writes that lose their connection while the page always asks for something. `counts`: how often each was received. */
+  const whilePolling = async ({ network, js, log: received, url, poll, times }) => {
+    await js(`window.polls = 0; window.isOn = true; for (let i = 0; i < 4; i++) (async () => {
+      while (window.isOn) await fetch(${JSON.stringify(poll)}).then((answer) => answer.text()).then(() => (window.polls += 1), () => 0);
+    })(); 0`);
+    let counts = "";
+    for (let index = 0; index < times; index++) {
+      const prepared = await network.prepare(parseRequest({ method: "POST", url: `${url}?${index}`, body: { type: "json", value: {} } }), new Map());
+      await network.send(prepared.token, { timeoutMs: 5000, endMarker: null, signal: new AbortController().signal, accounts: [] }).catch(() => undefined);
+      await sleep(15);
+      counts += String(received.filter((entry) => entry.method === "POST" && entry.url.endsWith(`/cut?${index}`)).length);
+    }
+    const before = await js("window.polls");
+    await sleep(200);
+    const isPolling = (await js("window.polls")) > before;
+    await js("window.isOn = false; 0");
+    return { counts, isPolling };
+  };
+
   await probe(24, "a write leaves once, also when the site cuts the connection", () =>
     withAgentTab("/app.html", async ({ control, network, js }) => {
       await js("loaded");
@@ -1018,6 +1037,21 @@ async function run() {
         seen[method] = { count, error: cut.error };
         expect[`${method} once, and uncertain`] = count === 1 && cut.error?.includes("the result is unknown") === true;
         expect[`${method} leaves the page's requests alone`] = (await own).includes("three");
+      }
+      const polled = await whilePolling({ network, js, log, url: `${home}/api/orders/cut`, poll: "/api/echo?poll", times: 60 });
+      seen.polling = polled.counts;
+      expect["once each while the page polls"] = polled.counts === "1".repeat(60);
+      expect["and the page goes on polling"] = polled.isPolling;
+      const secure = await startSecureSite(profile);
+      try {
+        session.defaultSession.setCertificateVerifyProc((_request, done) => done(0));
+        const over = await withAgentTab(`https://localhost:${secure.port}/`, (tab) =>
+          whilePolling({ ...tab, log: secure.log, url: `https://localhost:${secure.port}/cut`, poll: "/poll", times: 40 }));
+        seen.http2 = over.counts;
+        expect["the same over HTTP/2"] = over.counts === "1".repeat(40) && over.isPolling && secure.log.every(({ version }) => version === "2.0");
+      } finally {
+        session.defaultSession.setCertificateVerifyProc(null);
+        secure.close();
       }
       const trace = new TraceRecorder();
       const tools = toolsOn(control, trace);

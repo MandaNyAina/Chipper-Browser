@@ -2,7 +2,11 @@
 // another origin (both are secure contexts, which a service worker needs).
 "use strict";
 
+const { execFileSync } = require("node:child_process");
+const { readFileSync } = require("node:fs");
 const { createServer } = require("node:http");
+const { createSecureServer } = require("node:http2");
+const { join } = require("node:path");
 
 const SESSION = "session-5f0c1b7e92";
 const TOKEN = "csrf-83ab6d20c4";
@@ -210,4 +214,41 @@ async function startSite() {
   };
 }
 
-module.exports = { startSite, SESSION, TOKEN, STORED, SCOPED };
+/**
+ * The same loss of a connection over HTTP/2: `/cut` receives a request and drops the whole connection.
+ * Its certificate is made in `folder`, for this run only.
+ */
+async function startSecureSite(folder) {
+  const [key, cert] = [join(folder, "key.pem"), join(folder, "cert.pem")];
+  execFileSync("/usr/bin/openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "2", "-subj", "/CN=localhost"], { stdio: "ignore" });
+  const log = [];
+  const server = createSecureServer({ key: readFileSync(key), cert: readFileSync(cert) }, (request, response) => {
+    request.resume();
+    request.on("end", () => {
+      log.push({ method: request.method, url: request.url, version: request.httpVersion });
+      if (request.url.startsWith("/cut")) {
+        request.stream.session.destroy();
+        return;
+      }
+      response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
+      response.end(html("<h1>Secure</h1>"));
+    });
+  });
+  const sessions = new Set();
+  server.on("session", (session) => {
+    sessions.add(session);
+    session.on("error", () => undefined);
+    session.on("close", () => sessions.delete(session));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    port: server.address().port,
+    log,
+    close() {
+      for (const session of sessions) session.destroy();
+      server.close();
+    },
+  };
+}
+
+module.exports = { startSite, startSecureSite, SESSION, TOKEN, STORED, SCOPED };

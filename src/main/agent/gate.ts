@@ -150,6 +150,10 @@ export class Gate {
         throw error;
       }
       this.doubt(look);
+      const { request, pageUrl, targetUrl } = look.facts;
+      if (request !== null) {
+        this.mark([pageUrl, targetUrl]); // How it failed, such as a status, tells something of the account.
+      }
       throw error instanceof UncertainError ? error : new UncertainError(`${messageOf(error)}: the result is unknown, do not repeat the action`);
     }
   }
@@ -190,6 +194,12 @@ export class Gate {
     if (this.isForbidden(url) || sources.some((source) => /^https?:/iu.test(source) && this.isForbidden(source))) {
       throw new Error(NO_PAGE);
     }
+    this.mark(sources);
+    return content;
+  }
+
+  /** From now on, what leaves to a site other than these accounts is asked about. */
+  private mark(sources: readonly (string | null)[]): void {
     const { taintedOrigins } = this.run.conversation;
     const accounts = this.deps.accounts();
     for (const source of sources) {
@@ -198,7 +208,6 @@ export class Gate {
         taintedOrigins.push(origin);
       }
     }
-    return content;
   }
 
   lookAtAddress(url: string, more: Partial<ActionFacts> = {}): Look {

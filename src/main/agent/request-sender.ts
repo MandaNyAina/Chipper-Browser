@@ -13,6 +13,7 @@ import type { RequestFacts } from "../../shared/agent-types";
 import { fingerprint, isSignInAddress, RequestError, type RequestRef, type RequestSpec, type ResolvedRequest, resolveRequest, sentPlace } from "../../shared/request";
 import { endOfChange, hopRefusal, mayChange, referenceUse } from "../../shared/request-policy";
 import { BUSY_MS, endOf, type StreamEnd } from "../../shared/stream";
+import { Connecting } from "./connecting";
 import { NetworkError, Refusal, SignInRedirect, UncertainError } from "./errors";
 import type { Frame } from "./frames";
 import type { RequestState } from "./page-library";
@@ -125,6 +126,8 @@ const STREAM_POLL_MS = 250;
 /** Longest wait for who started an `OPTIONS`. */
 const INITIATOR_MS = 2000;
 const MAX_INITIATORS = 1000;
+/** Longest wait for the page's requests to have their connection, before a write. */
+const CONNECT_MS = 2000;
 /** Longest the caller waits for the page to let go of a request that failed. */
 const SETTLE_MS = 5000;
 /** A request of a document that is gone is ended by the browser a moment later. */
@@ -154,12 +157,14 @@ export class RequestSender {
   private turn: Promise<void> = Promise.resolve();
   private flight: Flight | null = null;
   private isClosed = false;
+  private readonly connecting = new Connecting();
 
   constructor(private readonly deps: SenderDeps) {}
 
   /** To be called at once for each event of the tab. */
   onEvent(method: string, params: unknown, sessionId: string): void {
     if (sessionId === "") {
+      this.connecting.onEvent(method, params);
       this.flight?.onEvent(method, params);
     }
   }
@@ -217,7 +222,7 @@ export class RequestSender {
       if (this.isClosed || options.signal.aborted) {
         throw new Refusal(`${STOPPED}: ${NOTHING_SENT}`);
       }
-      this.flight = new Flight(this.deps, ready, request, options, deadline);
+      this.flight = new Flight(this.deps, ready, request, options, deadline, this.connecting);
     } catch (error) {
       free();
       // Whatever it is: nothing was started. The words of any other error are not known, and may quote the request.
@@ -390,6 +395,12 @@ class Flight {
   private isOver = false;
   /** Paused while something is looked up. */
   private readonly held = new Map<string, Pause>();
+  /**
+   * From when a write is paused until it has its connection, the page's own requests are kept here: one of
+   * them could open a connection and leave it idle, and on a used one the browser may send a write twice.
+   */
+  private isParking = false;
+  private parked: Pause[] = [];
   /** Commands about our own pauses that have not ended. */
   private readonly running = new Set<Promise<void>>();
   /** Who started each `OPTIONS`, by its id. */
@@ -402,6 +413,7 @@ class Flight {
     private readonly request: ResolvedRequest,
     private readonly options: SendOptions,
     private readonly deadline: number,
+    private readonly connecting: Connecting,
   ) {
     this.ended = new Promise((resolve) => {
       this.end = resolve;
@@ -428,8 +440,16 @@ class Flight {
       }
       case "Network.loadingFailed":
       case "Network.loadingFinished":
-        this.isOver ||= this.networkId !== null && (params as { requestId: string }).requestId === this.networkId;
+      case "Network.responseReceived":
+      case "Network.requestWillBeSentExtraInfo": {
+        const isOurs = this.networkId !== null && (params as { requestId: string }).requestId === this.networkId;
+        this.isOver ||= isOurs && method.startsWith("Network.loading");
+        if (isOurs && this.hasLeft) {
+          this.unpark(); // Its headers are leaving, or it has ended: it takes no other connection.
+        }
+        this.wake();
         break;
+      }
       case "Inspector.detached":
       case "Inspector.targetCrashed":
         // What was paused then has left, or may have.
@@ -447,6 +467,9 @@ class Flight {
       this.cause = cause;
     }
     this.isStopping = true;
+    if (!this.hasLeft) {
+      this.unpark(); // It never will. Once it was let go, only its end tells.
+    }
     this.wake();
   }
 
@@ -675,6 +698,7 @@ class Flight {
   private async disable(): Promise<void> {
     if (this.isIntercepting) {
       this.isIntercepting = false;
+      this.unpark();
       this.held.clear();
       await this.deps.protocol.send("Fetch.disable").catch(() => undefined); // Then DevTools is gone, and interception with it.
     }
@@ -717,9 +741,9 @@ class Flight {
   /** The request itself, before it leaves for the first time. */
   private async first(pause: Pause, networkId: string): Promise<void> {
     this.held.set(pause.requestId, pause);
+    this.isParking = this.changes && !this.isStopping;
     const isSame = await this.isApproved(pause, networkId).catch(() => false);
-    // Last of all: other requests may use the new connections, and leave them idle.
-    const isOnce = !isSame || !this.changes || (await this.deps.renewConnections().then(() => true, () => false));
+    const isOnce = !isSame || !this.changes || (await this.hasNewConnection(networkId).catch(() => false));
     if (!this.held.has(pause.requestId)) {
       return; // Refused meanwhile.
     }
@@ -733,6 +757,23 @@ class Flight {
       this.hasLeft = true; // Before the command: were it to fail, the request may have left all the same.
       this.command("Fetch.continueRequest", pause);
     }
+  }
+
+  /** Makes sure that a write leaves on a new connection, as far as the requests of this page go. `false`: it may not. */
+  private async hasNewConnection(networkId: string): Promise<boolean> {
+    const { origin } = new URL(this.request.url);
+    const until = Date.now() + CONNECT_MS;
+    // Those let go before: with a connection by now, theirs is an old one.
+    const isWaiting = (): boolean =>
+      this.connecting.isAny(origin, new Set([networkId, ...[...this.parked, ...this.held.values()].flatMap((pause) => pause.networkId ?? [])]));
+    while (isWaiting()) {
+      if (this.isStopping || Date.now() >= until) {
+        return false;
+      }
+      await this.awake(until - Date.now());
+    }
+    await this.deps.renewConnections();
+    return true;
   }
 
   private async isApproved({ request }: Pause, networkId: string): Promise<boolean> {
@@ -816,9 +857,24 @@ class Flight {
   }
 
   /** The page may have given up on it meanwhile: that is its own affair. */
-  private goOn({ requestId }: Pause): void {
+  private goOn(pause: Pause): void {
+    const { requestId } = pause;
     this.held.delete(requestId);
+    if (this.isParking) {
+      this.parked.push(pause);
+      this.wake();
+      return;
+    }
     void this.deps.protocol.send("Fetch.continueRequest", { requestId }).catch(() => undefined);
+  }
+
+  private unpark(): void {
+    this.isParking = false;
+    const { parked } = this;
+    this.parked = [];
+    for (const pause of parked) {
+      this.goOn(pause);
+    }
   }
 
   // --- Waiting ---
