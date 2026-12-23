@@ -9,8 +9,19 @@ export function valueText({ parts }) {
   return text;
 }
 
+/** A value of a request, or where it is taken from: a secret is never in the file. */
+export function fieldText(value) {
+  const line = node("p", "muted", `${value.label}: `);
+  line.append(value.source ?? valueText(value));
+  return line;
+}
+
 export function stepText(step) {
   const line = node("p", "", step.label);
+  if (step.address) {
+    line.append(" ", valueText({ parts: step.address }));
+    return line;
+  }
   const own = step.values.find(({ field }) => field !== "row");
   if (own) line.append(...(own.field === "url" ? [" ", valueText(own)] : [" “", valueText(own), "”"]));
   if (step.element) line.append(own ? " in " : /^Press|^Read/.test(step.label) ? ": " : " ", step.element);
@@ -30,6 +41,10 @@ export function rowText(step) {
 export function stepItem(step) {
   const item = node("li", "step");
   item.append(stepText(step));
+  if (step.address) {
+    // The address shows its own already.
+    for (const value of step.values) if (!/^\/(?:path|query)\//.test(value.field)) item.append(fieldText(value));
+  }
   if (step.where) item.append(node("p", "muted", step.where));
   const row = rowText(step);
   if (row) item.append(row);

@@ -4,7 +4,7 @@
 export function statusText(kind, run) {
   if (run === null) return "Never run";
   if (run.status === "passed") return kind === "test" ? "Passed" : "Done";
-  const text = { failed: "Failed", refused: "Refused", "sign-in": "Sign-in needed" }[run.status];
+  const text = { failed: "Failed", refused: "Refused", "sign-in": "Sign-in needed", partial: "Partial" }[run.status];
   return run.step === undefined ? text : `${text} at step ${run.step}`;
 }
 

@@ -4,14 +4,19 @@
  * The file may come from another machine and have been changed by hand, and it runs in the accounts
  * the user is signed in to. So each action goes through the same {@link Gate} as the agent's, on an
  * element that must be found alone, and at the least doubt about the page the replay fails. Nothing
- * is ever tried twice.
+ * is ever tried twice, but for a request that only reads.
  */
 
-import { type Entry, fill, type LibraryStep, isFixed, putsValueInPath, type RunResult, type Target } from "../../shared/library";
+import { MAX_PAGE_TEXT_CHARS } from "../../shared/ax-snapshot";
+import { type Entry, fill, type LibraryStep, isFixed, putsValueInPath, readNames, type RunResult, type Target } from "../../shared/library";
+import { isWrite } from "../../shared/request-policy";
 import { shownText } from "../../shared/target";
 import { type BrowserDriver, type Inspected, mayHaveHappened, Refusal, UncertainError } from "./driver";
 import { type AgentTab, Gate, type GateDeps, loadFailure, messageOf, RefusedError, type RunControl, StoppedError, TabClosedError } from "./gate";
 import type { Action, Look } from "./look";
+import { RequestReplay } from "./replay-request";
+import { Clock, PartialError, SignInError, UsedError } from "./replay-wait";
+import { readUntilStill, SETTLE_MS } from "./settled";
 
 export interface ReplayDeps extends GateDeps {
   /** Its conversation says which sites were visited, and which accounts were read. */
@@ -33,8 +38,6 @@ interface Found {
   readonly ref: string;
 }
 
-/** Longest wait for what a step needs, the time the user takes left out. */
-const WAIT_MS = 15_000;
 /** What an action sends, it sends within this time after it. Later requests are the page's own. */
 const FOLLOW_MS = 3000;
 /** The page is taken for settled when nothing moved or was under way for this long: a click may lead somewhere late. */
@@ -56,32 +59,15 @@ const OTHER_FOCUS = "an element has the focus, and none had it when this was rec
 const USED = "you used the tab, and this may not be the page that was recorded";
 const UNCERTAIN = "it may have been done, but the result is unknown: check the site before you run it again";
 const STOPPED = "the replay was stopped. An action already under way may still have gone through: check the site";
+const READS_ONLY = "only GET and HEAD requests can be run";
+const STILL_CHANGING = `the text was still changing after ${String(SETTLE_MS / 1000)} seconds`;
+const TOO_LONG = "the text is too long to tell whether it stopped changing";
 const SIGN_IN = "the site asks to sign in";
 
 const DENIED = {
   "forbidden-target": "this address is not allowed: only public http and https sites are",
   "secret-field": "a password or card field is never filled by a replay",
 } as const;
-
-class SignInError extends Error {}
-
-/** The time a step may wait. */
-class Clock {
-  private spent = 0;
-
-  get left(): number {
-    return WAIT_MS - this.spent;
-  }
-
-  async count<T>(work: () => Promise<T>): Promise<T> {
-    const since = Date.now();
-    try {
-      return await work();
-    } finally {
-      this.spent += Date.now() - since;
-    }
-  }
-}
 
 /** Settles once the entry ended, one way or another. Never rejects. The tab is left to the caller. */
 export function replay(entry: Entry, values: Readonly<Record<string, string>>, deps: ReplayDeps): Promise<RunResult> {
@@ -106,6 +92,7 @@ class Replay {
   private takeovers = 0;
   /** How many of them were seen to leave the same page. */
   private checked = 0;
+  private readonly requests: RequestReplay;
 
   constructor(
     private readonly entry: Entry,
@@ -113,6 +100,15 @@ class Replay {
   ) {
     this.run = deps.run;
     this.gate = new Gate(deps, deps.run, deps.uncertain);
+    this.requests = new RequestReplay({
+      gate: this.gate,
+      run: this.run,
+      checkPage: async () => {
+        await this.checkTakeover();
+        this.throwIfUsed();
+      },
+      read: (name, text) => this.reads.set(name, text),
+    });
   }
 
   async play(values: Readonly<Record<string, string>>): Promise<RunResult> {
@@ -130,12 +126,16 @@ class Replay {
         if (template.do === "read" && names.size === names.add(template.as).size) {
           throw new Error("another step reads under the same name");
         }
+        if (template.do === "request" && isWrite(template.request.method)) {
+          throw new Error(READS_ONLY);
+        }
         ready.push({ step: fill(template, all), template });
       }
+      const readsAs = readNames(this.entry.steps);
       for (const [at, { step, template }] of ready.entries()) {
         index = at;
         this.deps.onStep?.(at + 1);
-        await this.take(step, template);
+        await this.take(step, template, readsAs[at]?.[0] ?? "");
       }
       // The tab closes next, which would take back what the last step has just sent.
       this.clock = new Clock();
@@ -158,7 +158,8 @@ class Replay {
     );
   }
 
-  private async take(step: LibraryStep, template: LibraryStep): Promise<void> {
+  /** `name`: what the step reads under, when it is one thing. */
+  private async take(step: LibraryStep, template: LibraryStep, name: string): Promise<void> {
     this.run.throwIfOver();
     this.clock = new Clock();
     const aimsAt = "target" in step ? step.target : null;
@@ -167,12 +168,12 @@ class Replay {
       throw new Error(LOADING);
     }
     this.last = step.do;
-    await this.perform(step, template);
+    await this.perform(step, template, name);
     this.run.throwIfOver();
     this.gate.noteVisit();
   }
 
-  private async perform(step: LibraryStep, template: LibraryStep): Promise<void> {
+  private async perform(step: LibraryStep, template: LibraryStep, name: string): Promise<void> {
     switch (step.do) {
       case "open":
         return this.open(step.url, template.do === "open" ? template.url : step.url);
@@ -191,10 +192,15 @@ class Replay {
       case "press":
         return step.target === null ? this.pressOnPage(step.key) : this.pressOn(step.target, step.key);
       case "read":
-        this.reads.set(step.as, step.target === null ? await this.readPage() : await this.readPart(step.target));
+        if (step.settled === true) {
+          return this.readStill(step);
+        }
+        this.reads.set(step.as, await this.readOnce(step.target));
         return;
       case "expect":
         return this.expect(step.text);
+      case "request":
+        return this.requests.send(step, name);
     }
   }
 
@@ -288,6 +294,25 @@ class Replay {
       return this.gate.lookAt("press_key", driver, await focused(), { key });
     });
     await this.moving(look, () => this.gate.send(look, () => driver.pressKey(key, look.inspected?.token ?? null)));
+  }
+
+  private readOnce(target: Target | null): Promise<string> {
+    return target === null ? this.readPage() : this.readPart(target);
+  }
+
+  /** Reads once the text stopped changing. What came is kept even when it did not. */
+  private async readStill({ target, as }: StepOf<"read">): Promise<void> {
+    const { last, isStill } = await readUntilStill(
+      async () => {
+        this.clock = new Clock(); // Of one read: the text has a time of its own.
+        return { text: await this.readOnce(target) };
+      },
+      (ms) => this.run.sleep(ms),
+    );
+    this.reads.set(as, last.text);
+    if (!isStill || last.text.length >= MAX_PAGE_TEXT_CHARS) {
+      throw new Error(isStill ? TOO_LONG : STILL_CHANGING);
+    }
   }
 
   private async readPart(target: Target): Promise<string> {
@@ -504,6 +529,9 @@ class Replay {
     if (error instanceof SignInError) {
       return { status: "sign-in", reason: SIGN_IN };
     }
+    if (error instanceof PartialError) {
+      return { status: "partial", reason: error.message };
+    }
     if (error instanceof RefusedError) {
       return error.denied === null ? { status: "refused", reason: "you refused this action" } : { status: "failed", reason: DENIED[error.denied] };
     }
@@ -516,8 +544,6 @@ class Replay {
   }
 }
 
-/** The user used the tab, and the step cannot tell which page this is. */
-class UsedError extends Error {}
 
 const unseen = (): void => undefined;
 

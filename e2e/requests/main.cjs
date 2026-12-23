@@ -4,7 +4,7 @@
 "use strict";
 
 const { app, BaseWindow, WebContentsView, session } = require("electron");
-const { mkdtempSync, rmSync } = require("node:fs");
+const { mkdtempSync, readFileSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { AGENT_VIEW_PREFERENCES } = require("../../dist/main/agent/driver.js");
@@ -915,6 +915,71 @@ async function run() {
     return {
       expect: Object.fromEntries(Object.entries({ stopped, closing }).map(([name, { wasOpen, closed, error }]) => [name, wasOpen && closed === true && error?.includes("stopped") === true])),
       seen: { stopped, closing },
+    };
+  });
+
+  await probe(23, "a saved read is replayed with another date, without a model", async () => {
+    const { ToolRunner } = require("../../dist/main/agent/tool-runner.js");
+    const { entryOf } = require("../../dist/main/agent/saving.js");
+    const { replay } = require("../../dist/main/agent/replay.js");
+    const { LibraryStore } = require("../../dist/main/stores/library-store.js");
+    const { TraceRecorder } = require("../../dist/shared/trace.js");
+    const asked = [];
+    /** The run as the tools see it, with a user who agrees to all. */
+    const newRun = () => ({
+      conversation: { visitedOrigins: [], taintedOrigins: [] },
+      signal: new AbortController().signal,
+      takeovers: [],
+      isPaused: () => false,
+      resumed: () => Promise.resolve(),
+      throwIfOver: () => undefined,
+      sleep,
+      approve: (_call, _look, reason) => {
+        asked.push(reason);
+        return Promise.resolve(true);
+      },
+      question: () => Promise.reject(new Error("no question")),
+    });
+    const tabOf = ({ driver }) => ({ webContentsId: 1, driver, owns: () => false, closed: () => false, hold: () => undefined, release: () => undefined });
+    const approvals = { list: () => [] };
+    const request = { method: "GET", url: `${home}/api/orders?from=2026-01-01`, extract: [{ path: "orders", as: "orders" }] };
+    /** Does the task as the model would, and gives what was recorded. */
+    const record = (headers) =>
+      withAgentTab("/app.html", async ({ control }) => {
+        const trace = new TraceRecorder();
+        const tab = tabOf(control);
+        const settings = { view: () => ({ accounts: [], lockedReason: null }) };
+        const tools = new ToolRunner({ settings, approvals, files: {}, allowLoopback: true, trace, library: {}, tab: () => tab, openTab: () => tab }, newRun());
+        await tools.execute("open_url", { url: `${home}/app.html` });
+        const { ok, content } = await tools.execute("request", { ...request, ...headers });
+        return { trace: trace.trace(), ok, content };
+      });
+    const { trace, ok } = await record(HOLE);
+    const written = await record({ headers: { "x-csrf-token": TOKEN } });
+    const params = [{ step: 1, field: "/query/0", part: "2026-01-01", name: "from" }];
+    const entry = entryOf(trace, { drop: [], params, rows: [], cleared: [] }, { name: "Orders", kind: "action", description: "" });
+    const store = new LibraryStore(profile);
+    const id = await store.add(entry);
+    const file = readFileSync(join(profile, "library", `${id}.json`), "utf8");
+    const start = log.length;
+    const result = await withAgentTab("/login.html", async ({ control }) => {
+      const tab = tabOf(control);
+      return replay(await store.get(id), { from: "2026-02-03" }, { run: newRun(), approvals, allowLoopback: true, accounts: () => [], tab: () => tab, openTab: () => tab });
+    });
+    await store.setLastRun(id, result);
+    const sent = log.slice(start).filter(({ url }) => url === "/api/orders?from=2026-02-03");
+    const secrets = [SESSION, TOKEN, STORED, SCOPED];
+    return {
+      expect: {
+        "the task is recorded": ok && trace.blocked === null && trace.steps.length === 2,
+        "a token written out keeps it from being saved": written.trace.blocked?.includes("it holds") === true && holds(written.trace.steps, secrets).length === 0,
+        "version 2": entry.version === 2,
+        "no secret of the site in the file": holds(file, secrets).length === 0,
+        "nor in what is kept of the run": holds(result, secrets).length === 0,
+        "the replay passes": result.status === "passed" && "orders" in result.reads,
+        "one request, with the other date": sent.length === 1,
+      },
+      seen: { status: result.status, reason: result.reason, step: result.step, reads: Object.keys(result.reads), blocked: trace.blocked, asked },
     };
   });
 

@@ -6,7 +6,9 @@
  * saved. A reason never repeats what it is about.
  */
 
-import { escapeTemplate, type LibraryStep, parseEntry } from "./library";
+import { entryVersion, escapeTemplate, type LibraryStep, parseEntry, readNames, type RequestStep, unusedName } from "./library";
+import { fieldsOf, type Json, type RequestRef, type RequestSpec } from "./request";
+import { isSecretName } from "./secrets";
 import { holdsCard, isCard, type RowCell } from "./target";
 
 export interface Trace {
@@ -55,8 +57,8 @@ const TOUCHED = "it continues on a page that was already changed before this tas
 const TAB_CHANGED = "another tab came to the front in a way that cannot be repeated.";
 const BACK_TOO_FAR = "it went back to a page that this task did not open.";
 const SECRET = "it holds what may be a card number, a key or a session.";
-const SENT_REQUEST = "it sent a request, which cannot be saved yet.";
-const WAITED = "it waited for a text to stop changing, which cannot be saved yet.";
+const LOST_ANSWER = "it sent a value of an answer that is not among these steps.";
+const WAITED = "it waited for a text to stop changing, and that text did not, or was too long to tell.";
 const RAN_ENTRY = "it ran a saved action or test, which cannot be saved within another one.";
 const INVALID = "it cannot be written in a library file.";
 
@@ -117,15 +119,71 @@ export function holdsCredential(url: URL): boolean {
   const isSignIn = names.includes("code") && names.includes("state");
   return (
     isSignIn ||
-    names.some((name) => {
-      const words = name.replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2").replace(/[^\p{L}\p{N}]+/gu, " ").trim().toLowerCase();
-      return words === "key" || SECRET_WORDS.test(words);
-    })
+    names.some(isCredentialName)
   );
 }
 
-/** The step as a library file holds it: its texts escaped. Its target is already as it must be. */
-function written(step: LibraryStep): LibraryStep | { readonly reason: string } {
+function isCredentialName(name: string): boolean {
+  const words = name.replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2").replace(/[^\p{L}\p{N}]+/gu, " ").trim().toLowerCase();
+  return words === "key" || SECRET_WORDS.test(words);
+}
+
+function isRef(value: Json | RequestRef): value is RequestRef {
+  return typeof value === "object" && value !== null && "ref" in value;
+}
+
+/**
+ * All that a file would hold of a request and that the page or the model chose, but the site itself:
+ * names as well as values, each as it reads.
+ */
+export function requestTexts({ request, extract, stream }: RequestStep): string[] {
+  const fields = fieldsOf(request).flatMap(({ label, value }) => [
+    label,
+    ...(isRef(value) ? [value.name] : typeof value === "object" ? [] : [String(value)]),
+  ]);
+  return [...fields, ...extract.flatMap(({ path, as }) => [path, as]), ...(typeof stream?.endMarker === "string" ? [stream.endMarker] : [])];
+}
+
+/** The leaves of a JSON, each with the names it is under. */
+function namedLeaves(json: unknown, names: readonly string[]): [names: readonly string[], value: unknown][] {
+  return typeof json === "object" && json !== null ? Object.entries(json).flatMap(([name, value]) => namedLeaves(value, [...names, name])) : [[names, json]];
+}
+
+/** The values of a body with their names, whichever way it is written. */
+function namedInBody(body: RequestSpec["body"]): [names: readonly string[], value: unknown][] {
+  switch (body?.type) {
+    case undefined:
+      return [];
+    case "json":
+      return namedLeaves(body.value, []);
+    case "form":
+      return body.fields.map(([name, value]) => [[name], value]);
+    case "text":
+      try {
+        return namedLeaves(JSON.parse(body.text), []);
+      } catch {
+        return [...new URLSearchParams(body.text)].map(([name, value]) => [[name], value]);
+      }
+  }
+}
+
+/** Whether a request has a credential written out, by the names of its values. What a reference stands for is not there. */
+function requestHoldsCredential({ url, headers, body }: RequestSpec): boolean {
+  const isWritten = (names: readonly string[], value: unknown): boolean =>
+    // `max_tokens: 100` is no credential.
+    (typeof value === "string" && value !== "") || (typeof value === "number" && !/tokens$/iu.test(names.at(-1) ?? ""));
+  return (
+    holdsCredential(new URL(url)) ||
+    Object.entries(headers).some(([name, value]) => value !== "" && (isCredentialName(name) || isSecretName(name))) ||
+    namedInBody(body).some(([names, value]) => isWritten(names, value) && names.some(isCredentialName))
+  );
+}
+
+/**
+ * The step as a library file holds it: its texts escaped. Its target is already as it must be.
+ * `before`: the requests recorded, whose answers it may use.
+ */
+function written(step: LibraryStep, before: readonly LibraryStep[]): LibraryStep | { readonly reason: string } {
   let result = step;
   if (step.do === "open") {
     if (!URL.canParse(step.url)) {
@@ -142,11 +200,13 @@ function written(step: LibraryStep): LibraryStep | { readonly reason: string } {
     result = { ...step, value: escapeTemplate(step.value) };
   }
   // An address was checked above, in its own way.
-  if (step.do !== "open" && stringsOf(step).some(holdsSecret)) {
+  const texts = step.do === "open" ? [] : step.do === "request" ? requestTexts(step) : stringsOf(step);
+  if (texts.some(holdsSecret) || (step.do === "request" && requestHoldsCredential(step.request))) {
     return { reason: SECRET };
   }
   try {
-    parseEntry({ version: 1, name: "check", kind: "action", description: "", params: [], needsUser: false, steps: [result] });
+    const steps = step.do === "request" ? [...before, result] : [result];
+    parseEntry({ version: entryVersion(steps), name: "check", kind: "action", description: "", params: [], needsUser: false, steps });
   } catch {
     return { reason: INVALID };
   }
@@ -170,6 +230,8 @@ export class TraceRecorder {
   private readonly seen = new Set<string>();
   /** A page may be loading, or be there, that no step opens. */
   private isLost = false;
+  /** The name in the trace of each answer the task can send again, by the one it gave it. */
+  private readonly answers = new Map<string, string>();
 
   constructor(private readonly memory: TabMemory = newTabMemory()) {
     this.touchedBefore = new Set(memory.touched);
@@ -231,12 +293,17 @@ export class TraceRecorder {
     this.block(RAN_ENTRY);
   }
 
-  /** Without it, what is saved would not do what the task did. */
-  sentRequest(): void {
-    this.block(SENT_REQUEST);
+  /** What the task is about to be recorded with is a secret of the page or of the browser. */
+  heldSecret(): void {
+    this.block(SECRET);
   }
 
-  /** A read that waited for its text: a replay would read it too early. */
+  /** These answers are not what a step of the trace reads any more. */
+  forgetAnswers(names: readonly string[]): void {
+    names.forEach((name) => this.answers.delete(name));
+  }
+
+  /** A read that waited for its text in vain: a replay could only fail there. */
   waitedForText(): void {
     this.block(WAITED);
   }
@@ -281,7 +348,30 @@ export class TraceRecorder {
       this.block(UNDESCRIBED);
       return;
     }
-    this.push(step.do === "read" ? { ...step, as: this.unusedName(step.as) } : step, cells);
+    if (step.do === "request") {
+      this.addRequest(step);
+    } else {
+      this.push(step.do === "read" ? { ...step, as: this.unusedNames([step.as])[0] ?? step.as } : step, cells);
+    }
+  }
+
+  /** Each answer gets a name of its own, and the references to it follow. */
+  private addRequest(step: RequestStep): void {
+    const holes = step.request.holes.map((hole) => {
+      if (!("value" in hole) || hole.value.ref !== "answer") {
+        return hole;
+      }
+      const name = this.answers.get(hole.value.name);
+      return name === undefined ? null : { ...hole, value: { ...hole.value, name } };
+    });
+    if (holes.includes(null)) {
+      this.block(LOST_ANSWER);
+      return;
+    }
+    const names = this.unusedNames(step.extract.map(({ as }) => as));
+    const extract = step.extract.map(({ path, as }, index) => ({ path, as: names[index] ?? as }));
+    this.push({ ...step, request: { ...step.request, holes: holes.filter((hole) => hole !== null) }, extract }, []);
+    step.extract.forEach(({ as }, index) => this.answers.set(as, names[index] ?? as));
   }
 
   /** Whether a replay is on `page` too when it comes to the next step. Else the trace is blocked. */
@@ -315,7 +405,7 @@ export class TraceRecorder {
   }
 
   private push(step: LibraryStep, cells: readonly RowCell[]): void {
-    const result = written(step);
+    const result = written(step, this.steps.filter((one) => one.do === "request"));
     if ("reason" in result) {
       this.block(result.reason);
       return;
@@ -325,13 +415,13 @@ export class TraceRecorder {
   }
 
   /** Two reads under one name would leave only the last. */
-  private unusedName(name: string): string {
-    const used = new Set(this.steps.flatMap((step) => (step.do === "read" ? [step.as] : [])));
-    let result = name;
-    for (let count = 2; used.has(result); count++) {
-      result = `${name} (${String(count)})`;
-    }
-    return result;
+  private unusedNames(names: readonly string[]): string[] {
+    const used = new Set(readNames(this.steps).flat());
+    return names.map((name) => {
+      const result = unusedName(name, used);
+      used.add(result);
+      return result;
+    });
   }
 
   private told(reason: string): string {

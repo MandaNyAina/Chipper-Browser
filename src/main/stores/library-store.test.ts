@@ -63,7 +63,7 @@ describe("LibraryStore", () => {
 
   it.each([
     ["not JSON", "secret {"],
-    ["an unknown version", JSON.stringify({ ...entry, version: 2 })],
+    ["an unknown version", JSON.stringify({ ...entry, version: 3 })],
     ["too large", JSON.stringify({ ...entry, description: "a".repeat(256 * 1024) })],
   ])("lists a file that is %s with its error and leaves it as is", async (_, text) => {
     await plant(`${ID}.json`, text);
@@ -108,7 +108,7 @@ describe("LibraryStore", () => {
   });
 
   it("refuses what it could not read back", async () => {
-    await expect(store.add({ ...entry, version: 2 } as unknown as Entry)).rejects.toThrow(LibraryError);
+    await expect(store.add({ ...entry, version: 3 } as unknown as Entry)).rejects.toThrow(LibraryError);
     await expect(store.add({ ...entry, description: "a".repeat(256 * 1024) })).rejects.toThrow(LibraryError);
     const id = await store.add(entry);
     await expect(store.setLastRun(id, { ...run, reads: { page: "a".repeat(256 * 1024) } })).rejects.toThrow(LibraryError);

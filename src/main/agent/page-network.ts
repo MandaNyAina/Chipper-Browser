@@ -59,6 +59,8 @@ export interface PageNetwork {
   send(token: string, options: SendOptions): Promise<Answer>;
   /** `values`: parts of the answer to show with it. */
   shown(answer: Answer, values: readonly string[]): Promise<ShownAnswer>;
+  /** Whether one of these texts, about to be written in a file, holds a secret of the page or of the browser. `true` on doubt. */
+  holdsSecret(texts: readonly string[]): Promise<boolean>;
   /** Before DevTools leaves the tab. `null`: nothing is on its way. No request is sent after. */
   stop(): Promise<void> | null;
 }
@@ -105,6 +107,8 @@ const MAX_STORED = 5000;
 /** Past these, everything learned is forgotten, with the requests that may hold it. */
 const MAX_LEARNED = 30_000;
 const MAX_LEARNED_CHARS = 8_000_000;
+/** A cookie shorter than this, such as `1`, is no secret whatever it is called. */
+const MIN_COOKIE_CHARS = 4;
 const MAX_VALUE_CHARS = 2000;
 const MAX_NAME_CHARS = 200;
 /** Of an address or a header, looked at for what was typed. Well over what is shown. */
@@ -122,6 +126,8 @@ export class RecordedNetwork implements PageNetwork {
   private typed: readonly string[] = [];
   /** Whether all that the pages store was learned at the last read. */
   private knowsStores = true;
+  /** The values that are secrets by their name, too short ones for the mask among them. */
+  private named: ReadonlySet<string> = new Set();
   private from: readonly string[] = [];
 
   constructor(
@@ -204,6 +210,11 @@ export class RecordedNetwork implements PageNetwork {
     return shown;
   }
 
+  async holdsSecret(texts: readonly string[]): Promise<boolean> {
+    await this.learnNow();
+    return !this.knowsStores || texts.some((text) => this.named.has(text) || this.holdsTyped(text) || this.masker.holds(text) || showsCard(text));
+  }
+
   stop(): Promise<void> | null {
     return this.sender.stop();
   }
@@ -236,6 +247,11 @@ export class RecordedNetwork implements PageNetwork {
     const { stores, typed } = await this.deps.secrets();
     const cookies = await this.deps.cookies();
     this.typed = typed;
+    const kept = [
+      ...cookies.filter(({ name, httpOnly = true }) => httpOnly || isSecretName(name)).map(({ value }) => value),
+      ...stores.flatMap(({ meta, local, session }) => [...meta, ...local, ...session]).filter(([name]) => isSecretName(name)).map(([, value]) => value),
+    ];
+    this.named = new Set(kept.filter((value) => value.length >= MIN_COOKIE_CHARS));
     this.learnAll(stores, cookies);
   }
 

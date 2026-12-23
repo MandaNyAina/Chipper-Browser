@@ -10,10 +10,10 @@
 
 import { randomUUID } from "node:crypto";
 import type { RequestFacts } from "../../shared/agent-types";
-import { fingerprint, RequestError, type RequestRef, type RequestSpec, type ResolvedRequest, resolveRequest, sentPlace } from "../../shared/request";
+import { fingerprint, isSignInAddress, RequestError, type RequestRef, type RequestSpec, type ResolvedRequest, resolveRequest, sentPlace } from "../../shared/request";
 import { hopRefusal, isWrite, referenceUse } from "../../shared/request-policy";
 import { BUSY_MS, endOf, type StreamEnd } from "../../shared/stream";
-import { Refusal, UncertainError } from "./errors";
+import { NetworkError, Refusal, SignInRedirect, UncertainError } from "./errors";
 import type { Frame } from "./frames";
 import type { RequestState } from "./page-library";
 import { OWN_FRAGMENT, type RequestRecorder } from "./request-recorder";
@@ -192,7 +192,7 @@ export class RequestSender {
 
   /**
    * Sends what `prepare` looked at, after the requests before it. An {@link UncertainError} says that
-   * a write may have been done; any other error that a read failed, or that nothing left. `learn` is
+   * a write may have been done; any other error that a read failed (`errors` tells how), or that nothing left. `learn` is
    * told each secret before it leaves: the site may repeat it.
    */
   async send(token: string, options: SendOptions, learn: Learn): Promise<Answer> {
@@ -374,6 +374,8 @@ class Flight {
   /** Something could have left without being seen. */
   private isBroken = false;
   private failure: string | null = null;
+  /** What a read that left failed with, when that is known. */
+  private cause: typeof NetworkError | typeof SignInRedirect | null = null;
   private isIntercepting = false;
   /** From then on, nothing of ours goes on. */
   private isStopping = false;
@@ -431,8 +433,11 @@ class Flight {
   }
 
   /** Makes the request fail, unless it already has. The first reason is the one told. */
-  fail(reason: string): void {
-    this.failure ??= reason;
+  fail(reason: string, cause: Flight["cause"] = null): void {
+    if (this.failure === null) {
+      this.failure = reason;
+      this.cause = cause;
+    }
     this.isStopping = true;
     this.wake();
   }
@@ -482,7 +487,11 @@ class Flight {
       return null;
     }
     if (first.status === null) {
-      this.fail(this.hasLeft ? "the site gave no answer that the page may read" : "the page does not allow this request, or the browser blocks it");
+      if (this.hasLeft) {
+        this.fail("the site gave no answer that the page may read", NetworkError);
+      } else {
+        this.fail("the page does not allow this request, or the browser blocks it");
+      }
       return null;
     }
     if (!this.hasLeft) {
@@ -545,7 +554,7 @@ class Flight {
         const { isCut, isSettled, isFailed, tail } = state;
         const end = endOf({ startedAt, lastChunkAt, isClosed: isSettled && !isFailed, tail }, { timeoutMs, endMarker }, now);
         if (isFailed && end !== "marker") {
-          this.fail("the answer was cut before its end");
+          this.fail("the answer was cut before its end", NetworkError);
           return null;
         }
         if (end !== null) {
@@ -594,7 +603,7 @@ class Flight {
       return new UncertainError(`${failure}: the result is unknown, do not repeat the request`);
     }
     if (this.hasLeft) {
-      return new Error(failure);
+      return new (this.cause ?? Error)(failure);
     }
     return this.isBroken ? new Error(`${failure}: it may have been sent`) : new Refusal(`${failure}: ${NOTHING_SENT}`);
   }
@@ -662,8 +671,7 @@ class Flight {
       this.refuse(pause, isMarked ? "the browser did not tell which request this is" : undefined);
     } else if (networkId === this.networkId) {
       // A redirect, whatever its fragment: the site can replace that.
-      const refusal = this.refusalOf(pause);
-      this.settlePause(pause, refusal === null ? null : `the site redirects ${refusal}, which was not followed`);
+      this.settlePause(pause, this.refusalOf(pause));
     } else if (request.method === "OPTIONS") {
       if (isMarked) {
         this.preflight(pause);
@@ -717,7 +725,7 @@ class Flight {
   private preflight(pause: Pause): void {
     const isFirst = !this.hasLeft && pause.request.url === this.request.url;
     const refusal = isFirst ? null : this.hasLeft ? this.refusalOf(pause, "GET") : "to an address that was not approved";
-    this.settlePause(pause, refusal === null ? null : `the site redirects ${refusal}, which was not followed`);
+    this.settlePause(pause, refusal);
   }
 
   private async unmarkedOptions(pause: Pause, networkId: string): Promise<void> {
@@ -744,10 +752,10 @@ class Flight {
     return hopRefusal(this.request.url, { method, url: request.url }, { pageUrl: this.ready.documentUrl, accounts, isAllowed: (url) => this.deps.isAllowed(url) });
   }
 
-  /** Lets a pause of ours go on, unless there is a reason not to. */
+  /** Lets a pause of ours go on, unless there is a reason not to follow the redirect it is. */
   private settlePause(pause: Pause, refusal: string | null): void {
     if (refusal !== null) {
-      this.refuse(pause, refusal);
+      this.refuse(pause, `the site redirects ${refusal}, which was not followed`, isSignInAddress(pause.request.url) ? SignInRedirect : null);
     } else if (this.isStopping) {
       this.refuse(pause);
     } else {
@@ -755,10 +763,10 @@ class Flight {
     }
   }
 
-  private refuse(pause: Pause, reason?: string): void {
+  private refuse(pause: Pause, reason?: string, cause: Flight["cause"] = null): void {
     this.command("Fetch.failRequest", pause);
     if (reason !== undefined) {
-      this.fail(reason);
+      this.fail(reason, cause);
     }
   }
 

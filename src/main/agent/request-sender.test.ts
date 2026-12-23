@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRequest, type RequestRef, type ResolvedRequest } from "../../shared/request";
-import { UncertainError } from "./errors";
+import { NetworkError, SignInRedirect, UncertainError } from "./errors";
 import type { Frame } from "./frames";
 import type { RequestState } from "./page-library";
 import { type Answer, type Answers, RequestSender, type SenderDeps, type SendOptions } from "./request-sender";
@@ -862,5 +862,38 @@ describe("references", () => {
     await fails(() => send(WITH_TOKEN));
     expect(messages.length).toBe(16);
     expect(messages.join()).not.toContain(TOKEN);
+  });
+});
+
+describe("how a read failed", () => {
+  const failed = (isFailed: boolean) => async (): Promise<Error> => {
+    browser.answers = false;
+    const sending = failureOf(send());
+    await vi.waitFor(() => { expect(browser.left).toHaveLength(1); });
+    browser.answer(API, { isSettled: true, isFailed, ...(isFailed ? {} : { status: null }) });
+    return sending;
+  };
+
+  it("on the network: another try may work", async () => {
+    expect(await failed(true)()).toBeInstanceOf(NetworkError);
+    browser.left.length = 0;
+    expect(await failed(false)()).toBeInstanceOf(NetworkError);
+  });
+
+  it("not when nothing left, nor when the time was over", async () => {
+    browser.blocked = "ads";
+    expect(await failureOf(send())).not.toBeInstanceOf(NetworkError);
+    browser.blocked = null;
+    browser.answers = false;
+    expect(await failureOf(send({}, { timeoutMs: 200 }))).not.toBeInstanceOf(NetworkError);
+  });
+
+  it("by a redirect to a sign-in page of another site, which is not followed", async () => {
+    browser.hops = ["https://login.example.org/start"];
+    const error = await failureOf(send());
+    expect(error).toBeInstanceOf(SignInRedirect);
+    expect(error.message).toContain("another site");
+    browser.hops = ["https://cdn.example.org/list"];
+    expect(await failureOf(send())).not.toBeInstanceOf(SignInRedirect);
   });
 });

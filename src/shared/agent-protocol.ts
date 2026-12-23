@@ -8,6 +8,7 @@
 
 import type { ProviderSecrets, ProviderSettings } from "./agent-config";
 import { KEYS, type Key } from "./keys";
+import { DEFAULT_ANSWER_MS, MAX_ANSWER_MS, MAX_EXTRACTS } from "./library";
 import { parseRequest, RequestError, type RequestSpec } from "./request";
 
 export { KEYS } from "./keys";
@@ -114,10 +115,7 @@ const MAX_TITLE_BYTES = 200;
 const MAX_LABEL_BYTES = 100;
 const MAX_EXPECTED_BYTES = 1000;
 const MAX_WAIT_SECONDS = 10;
-const MAX_EXTRACTS = 20;
 const MAX_PATH_BYTES = 200;
-const DEFAULT_ANSWER_SECONDS = 60;
-const MAX_ANSWER_SECONDS = 300;
 /** As many as a library entry may have. */
 const MAX_VALUES = 50;
 const MAX_VALUE_BYTES = 8192;
@@ -306,7 +304,7 @@ function extracts(raw: unknown): RequestCall["extract"] {
   return list;
 }
 
-function requestCall({ extract = [], end_marker: endMarker, timeout_seconds: seconds = DEFAULT_ANSWER_SECONDS, ...request }: Fields): RequestCall {
+function requestCall({ extract = [], end_marker: endMarker, timeout_seconds: seconds = DEFAULT_ANSWER_MS / 1000, ...request }: Fields): RequestCall {
   if (typeof seconds !== "number" || !(seconds > 0)) {
     throw new ProtocolError("field `timeout_seconds` must be a positive number");
   }
@@ -325,7 +323,7 @@ function requestCall({ extract = [], end_marker: endMarker, timeout_seconds: sec
     request: spec,
     extract: extracts(extract),
     endMarker: endMarker === undefined ? null : required({ endMarker }, "endMarker", MAX_LABEL_BYTES, true),
-    timeoutMs: Math.min(seconds, MAX_ANSWER_SECONDS) * 1000,
+    timeoutMs: Math.min(seconds * 1000, MAX_ANSWER_MS),
   };
 }
 

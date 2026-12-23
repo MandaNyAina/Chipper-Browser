@@ -102,6 +102,38 @@ describe("applyCleanup", () => {
   });
 });
 
+describe("a request", () => {
+  const request = (more: object = {}, extract: { path: string; as: string }[] = []): LibraryStep => ({
+    do: "request", answer: "json", extract,
+    request: { method: "GET", url: `${SHOP}/api/orders/42?from=2026-01-01`, headers: { "x-t": "" }, body: null, holes: [{ at: "/headers/x-t", value: { ref: "meta", name: "csrf-token" } }], ...more },
+  });
+  const all: LibraryStep[] = [{ do: "open", url: `${SHOP}/` }, request()];
+  const apply = (steps: LibraryStep[], ...params: ParamChoice[]) => applyCleanup(steps, { drop: [], params });
+
+  it("a whole value becomes a parameter", () => {
+    const { steps, params } = apply(all, param(1, "/query/0", "2026-01-01", "from"));
+    expect(params).toEqual([{ name: "from", default: "2026-01-01" }]);
+    expect(steps[1]).toMatchObject({ request: { url: `${SHOP}/api/orders/42?from=`, holes: [{ at: "/headers/x-t" }, { at: "/query/0", param: "from", type: "string" }] } });
+  });
+
+  it("a part of a value cannot be a parameter", () => {
+    expect(() => apply(all, param(1, "/query/0", "2026", "from"))).toThrow("whole");
+  });
+
+  it("nor can a reference, or what is not a value", () => {
+    for (const field of ["/headers/x-t", "/query/7", "url", "method", "/holes/0"]) {
+      expect(() => apply(all, param(1, field, "csrf-token")), field).toThrow(LibraryError);
+    }
+  });
+
+  it("a step whose answer a later one sends cannot be removed alone", () => {
+    const uses = request({ holes: [{ at: "/headers/x-t", value: { ref: "answer", name: "id" } }] });
+    const steps = [all[0], request({}, [{ path: "id", as: "id" }]), uses] as LibraryStep[];
+    expect(() => applyCleanup(steps, { drop: [1], params: [] })).toThrow("answer");
+    expect(applyCleanup(steps, { drop: [1, 2], params: [] }).steps).toHaveLength(1);
+  });
+});
+
 describe("parseCleanup", () => {
   const good = { drop: [1], params: [param(4, "text", "Saved")], name: "Save an order", description: "Saves it." };
 

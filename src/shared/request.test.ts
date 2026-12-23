@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  addressParts,
   extract,
   fieldsOf,
   fillRequest,
@@ -13,6 +14,7 @@ import {
   sentPlace,
   RequestError,
   type RequestSpec,
+  withParam,
 } from "./request";
 
 const SITE = "https://shop.example";
@@ -500,5 +502,42 @@ describe("resolveRequest", () => {
     expect(sentPlace(spec, "/body/1")).toBe("/body/t");
     expect(sentPlace(spec, "/headers/x-t")).toBe("/headers/x-t");
     expect(sentPlace(parseRequest(json({ list: ["a"] })), "/body/list/0")).toBe("/body/list/0");
+  });
+});
+
+describe("a value made a parameter", () => {
+  const spec = parseRequest({ ...POST, url: `${SITE}/a/7/b?from=blue+shoes&x=1`, headers: { "x-lang": "fr", "x-t": "" }, body: { type: "json", value: { n: 12, on: true, s: "é", none: null, list: [] } }, holes: [{ at: "/headers/x-t", value: meta }] });
+
+  it.each([
+    ["/query/0", "blue shoes", "string"], ["/path/1", "7", "string"], ["/headers/x-lang", "fr", "string"],
+    ["/body/n", "12", "number"], ["/body/on", "true", "boolean"], ["/body/s", "é", "string"],
+  ])("%s keeps its type, and its default gives back what was recorded", (at, value, type) => {
+    const made = withParam(spec, at, "p");
+    expect(made.value).toBe(value);
+    expect(made.spec.holes).toContainEqual({ at, param: "p", type });
+    expect(fieldsOf(fillRequest(made.spec, { p: made.value }))).toEqual(fieldsOf(spec));
+  });
+
+  it("one after the other", () => {
+    const { spec: once } = withParam(spec, "/path/1", "id");
+    const { spec: twice } = withParam(once, "/query/0", "from");
+    expect(fieldsOf(fillRequest(twice, { id: "7", from: "blue shoes" }))).toEqual(fieldsOf(spec));
+    expect(() => withParam(twice, "/query/0", "again")).toThrow(RequestError);
+  });
+
+  it.each(["/headers/x-t", "/body/none", "/body/list", "/body", "/query/9", "/method", "nothing", "/headers/content-type"])("not %s", (at) => {
+    expect(() => withParam(spec, at, "p")).toThrow(RequestError);
+  });
+
+  it("not a number that would be sent as another one", () => {
+    expect(() => withParam(parseRequest(json({ n: 1234567890123456 })), "/body/n", "p")).toThrow(RequestError);
+  });
+
+  it("the address says where the parameters are", () => {
+    const made = withParam(withParam(spec, "/path/1", "id").spec, "/query/1", "x").spec;
+    expect(addressParts(made)).toEqual([
+      { text: `${SITE}/a/`, isParam: false }, { text: "id", isParam: true }, { text: "/b?from=blue+shoes&x=", isParam: false }, { text: "x", isParam: true },
+    ]);
+    expect(addressParts(spec)).toEqual([{ text: spec.url, isParam: false }]);
   });
 });

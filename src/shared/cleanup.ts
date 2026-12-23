@@ -10,11 +10,15 @@
 import { decide } from "./agent-policy";
 import { isAccountHost } from "./agent-config";
 import {
-  type Entry, escapeTemplate, fill, isParamName, LibraryError, type LibraryStep, MAX_NAME_CHARS, MAX_PARAMS, MAX_STEPS, parseEntry,
-  isFixed, putsValueInPath, templateParts,
+  type Entry, entryVersion, escapeTemplate, fill, isParamName, LibraryError, type LibraryStep, MAX_NAME_CHARS, MAX_PARAMS, MAX_STEPS, parseEntry,
+  isFixed, putsValueInPath, type RequestStep, templateParts,
 } from "./library";
+import { fieldsOf as requestFields, RequestError, withParam as withRequestParam } from "./request";
 
-/** `part`, as it reads in a field of a step, becomes `{name}`, everywhere in that field. */
+/**
+ * `part`, as it reads in a field of a step, becomes `{name}`, everywhere in that field. In a request,
+ * `field` is a pointer to a value and `part` is all of it.
+ */
 export interface ParamChoice {
   /** The index of the step, in what was recorded. */
   readonly step: number;
@@ -46,6 +50,8 @@ export type Params = Entry["params"];
 export const MAX_DESCRIPTION_CHARS = 2000;
 /** The most that can be typed in one step. */
 const MAX_PART_CHARS = 64 * 1024;
+/** A pointer into a body is made of the names of its fields. */
+const MAX_FIELD_CHARS = 2000;
 
 const URL_PARTS = /^(https?:\/\/[^/?#]+)([^?#]*)(\?[^#]*)?(#.*)?$/su;
 /** What separates the parts of an address: encoded in a value, it no longer does. */
@@ -53,6 +59,8 @@ const URL_MARKS = /[/\\?#&=;]/u;
 
 const NOT_THERE = "This text is not in the step.";
 const NOT_A_VALUE = "Only an address, a text, a choice or a row can hold a parameter.";
+const NOT_WHOLE = "In a request, only a whole value can be a parameter.";
+const LOST_ANSWER = "A later step sends a value of the answer of a step that was removed. Remove that one too.";
 const NOT_ONE_VALUE = "Choose one value of the address, without any of / ? # & = ;";
 const BAD_NAME = "Name the parameter with letters, digits, - and _ only.";
 const TWO_VALUES = "This parameter already stands for another value. Choose another name.";
@@ -97,7 +105,40 @@ function putInUrl(url: string, part: string, name: string): { template: string; 
   return { template, value: decoded(isSpaced ? part.replaceAll("+", " ") : part) };
 }
 
-function withParam(step: LibraryStep, { field, part, name }: ParamChoice): { step: LibraryStep; value: string } {
+function withParamInRequest(step: RequestStep, { field, part, name }: ParamChoice): { step: LibraryStep; value: string } {
+  const value = requestFields(step.request).find(({ at }) => at === field)?.value;
+  if (value === undefined || typeof value === "object") {
+    throw new LibraryError(NOT_A_VALUE);
+  }
+  if (String(value) !== part) {
+    throw new LibraryError(NOT_WHOLE);
+  }
+  try {
+    const made = withRequestParam(step.request, field, name);
+    return { step: { ...step, request: made.spec }, value: made.value };
+  } catch (error) {
+    throw error instanceof RequestError ? new LibraryError(error.message) : error;
+  }
+}
+
+/** Whether a request sends an answer that no step before it reads any more. */
+function losesAnswer(steps: readonly LibraryStep[]): boolean {
+  const known = new Set<string>();
+  return steps.some((step) => {
+    if (step.do !== "request") {
+      return false;
+    }
+    const isLost = step.request.holes.some((hole) => "value" in hole && hole.value.ref === "answer" && !known.has(hole.value.name));
+    step.extract.forEach(({ as }) => known.add(as));
+    return isLost;
+  });
+}
+
+function withParam(step: LibraryStep, choice: ParamChoice): { step: LibraryStep; value: string } {
+  if (step.do === "request") {
+    return withParamInRequest(step, choice);
+  }
+  const { field, part, name } = choice;
   const put = (template: string): string => {
     const result = putIn(template, part, name);
     if (result === template) {
@@ -154,9 +195,12 @@ export function applyCleanup(steps: readonly LibraryStep[], { drop, params: choi
   if (left[0]?.do !== "open") {
     throw new LibraryError(NO_OPEN);
   }
+  if (losesAnswer(left)) {
+    throw new LibraryError(LOST_ANSWER);
+  }
   const params = Array.from(values, ([name, value]) => ({ name, default: value }));
   // As it will be read back: the last word is the file format's.
-  const entry = parseEntry({ version: 1, name: "check", kind: "action", description: "", params, needsUser: false, steps: left });
+  const entry = parseEntry({ version: entryVersion(left), name: "check", kind: "action", description: "", params, needsUser: false, steps: left });
   return { steps: [...entry.steps], params: entry.params };
 }
 
@@ -243,7 +287,7 @@ function dropOf(raw: unknown): number[] {
 function paramsOf(raw: unknown): ParamChoice[] {
   return listOf(raw, MAX_PARAMS, (one) => {
     const { step, field, part, name } = fieldsOf(one, ["step", "field", "part", "name"]);
-    return { step: indexOf(step), field: lineOf(field), part: textOf(part, MAX_PART_CHARS), name: lineOf(name) };
+    return { step: indexOf(step), field: textOf(field, MAX_FIELD_CHARS), part: textOf(part, MAX_PART_CHARS), name: lineOf(name) };
   });
 }
 

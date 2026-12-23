@@ -236,3 +236,25 @@ describe("an answer to a request of ours", () => {
     expect(await Promise.all([SESSION, "hunter22", "order-12345"].map(isSecret))).toEqual([true, true, false]);
   });
 });
+
+describe("what may be written in a file", () => {
+  it("nothing that the page or the browser keeps as a secret, however it is written", async () => {
+    stores = [{ ...EMPTY, meta: [["csrf-token", TOKEN]] }];
+    typed = ["pw1"];
+    for (const text of [SESSION, encodeURIComponent(SESSION), `a ${TOKEN} b`, "my pw1", "4111 1111 1111 1111"]) {
+      expect(await network.holdsSecret(["orders", text]), text).toBe(true);
+    }
+    expect(await network.holdsSecret(["orders", "2026-01-01", "x-csrf-token", ""])).toBe(false);
+  });
+
+  it("nor a value equal to a cookie, too short to be masked", async () => {
+    cookies = [{ name: "sid", value: "ab12" }, { name: "lang", value: "fr-FR", httpOnly: false }];
+    expect(await network.holdsSecret(["ab12"])).toBe(true);
+    expect(await network.holdsSecret(["fr-FR", "ab123"])).toBe(false);
+  });
+
+  it("nothing at all when the page stores too much to know", async () => {
+    stores = [{ ...EMPTY, isComplete: false }];
+    expect(await network.holdsSecret(["orders"])).toBe(true);
+  });
+});

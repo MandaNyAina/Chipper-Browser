@@ -242,7 +242,7 @@ it("an entry that is gone, broken or changed by hand into something else is not 
   const id = await add(OPEN);
   const file = join(dir, "library", `${id}.json`);
   const text = await readFile(file, "utf8");
-  for (const [from, to] of [[`${SHOP}/`, "file:///etc/passwd"], ['"open"', '"eval"'], ['"version": 1', '"version": 2']] as const) {
+  for (const [from, to] of [[`${SHOP}/`, "file:///etc/passwd"], ['"open"', '"eval"'], ['"version": 1', '"version": 3']] as const) {
     await writeFile(file, text.replace(from, to));
     await expect(agent.run(id, {})).rejects.toThrow("entry");
     expect(agent.state().running).toBe(false);

@@ -30,6 +30,11 @@ function namedIn(spec: RequestSpec, page: URL | null, accounts: readonly string[
   return namedAddress(new URL(spec.url), page, accounts) ?? (isMutation ? "write" : null);
 }
 
+/** Whether a request may change something at the site: by its method, or by what its address names. */
+export function mayChange(spec: RequestSpec, pageUrl: string | null, accounts: readonly string[]): boolean {
+  return isWrite(spec.method) || namedIn(spec, parsed(pageUrl), accounts) !== null;
+}
+
 /** The first rule that applies wins. */
 export function decideRequest({ request, pageUrl, taintedOrigins, accounts, allowLoopback }: ActionFacts): Decision {
   const page = parsed(pageUrl);

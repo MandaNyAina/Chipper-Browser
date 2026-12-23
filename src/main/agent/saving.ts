@@ -5,7 +5,8 @@
  */
 
 import { applyCleanup, type Cleanup, opensThatAsk, type Params, type SaveChoices } from "../../shared/cleanup";
-import { type Entry, escapeTemplate, LibraryError, type LibraryStep, type Target, templateParts } from "../../shared/library";
+import { type Entry, entryVersion, escapeTemplate, LibraryError, type LibraryStep, type RequestStep, type Target, templateParts } from "../../shared/library";
+import { addressParts, fieldsOf, type RequestField } from "../../shared/request";
 import type { RowCell } from "../../shared/target";
 import { holdsSecret, type Trace } from "../../shared/trace";
 import { visible } from "./look";
@@ -21,10 +22,15 @@ export interface EntryLabels {
 
 /** A value of a step that can hold a parameter. */
 interface DraftValue {
-  readonly field: "url" | "text" | "value" | "row";
+  /** `url`, `text`, `value` or `row`. In a request, the place of the value as a pointer. */
+  readonly field: string;
+  /** In a request: the name of the header, of the parameter or of the field. */
+  readonly label?: string;
+  /** Where a secret or an earlier answer is taken from, in place of `parts`: its value is not known here. */
+  readonly source?: string;
   /** What is shown. A parameter is given by its name. */
   readonly parts: readonly { readonly text: string; readonly isParam: boolean }[];
-  /** The text suggested for a parameter, exactly as it is in the step. `null` when nothing is left. */
+  /** The text suggested for a parameter, exactly as it is in the step: all of it, in a request. `null` when nothing is left. */
   readonly part: string | null;
 }
 
@@ -33,7 +39,9 @@ export interface ShownStep {
   readonly label: string;
   readonly element: string | null;
   readonly where: string;
-  readonly values: readonly Pick<DraftValue, "field" | "parts">[];
+  /** Of a request. */
+  readonly address?: DraftValue["parts"];
+  readonly values: readonly Omit<DraftValue, "part">[];
 }
 
 interface DraftStep extends ShownStep {
@@ -53,6 +61,7 @@ export interface Draft {
 
 const NOT_A_ROW = "This column cannot tell the row.";
 const SECRET = "This may hold a card number or a key, which is never saved.";
+const NOT_A_TEST = "A test cannot send requests.";
 const NOT_FOR_MODEL = "A row or a check is for the user to change.";
 const TOO_LONG = "There is too much in these steps to clean them up with AI.";
 /** Of the steps sent to the model. */
@@ -115,7 +124,10 @@ export function entryOf(trace: Trace, choices: SaveChoices, { name, kind, descri
     throw new LibraryError(SECRET);
   }
   const { steps, params } = build(trace, choices);
-  return { version: 1, name: name.trim(), kind, description: description.trim(), params, needsUser: trace.needsUser, steps };
+  if (kind === "test" && steps.some((step) => step.do === "request")) {
+    throw new LibraryError(NOT_A_TEST);
+  }
+  return { version: entryVersion(steps), name: name.trim(), kind, description: description.trim(), params, needsUser: trace.needsUser, steps };
 }
 
 function labelOf(step: LibraryStep): string {
@@ -135,9 +147,11 @@ function labelOf(step: LibraryStep): string {
     case "press":
       return `Press ${step.key}`;
     case "read":
-      return `Read ${step.target === null ? "the page" : "a part of the page"} as “${visible(step.as)}”`;
+      return `Read ${step.target === null ? "the page" : "a part of the page"} as “${visible(step.as)}”${step.settled === true ? ", once it stops changing" : ""}`;
     case "expect":
       return "Check that the page shows";
+    case "request":
+      return `Send ${step.request.method}`;
   }
 }
 
@@ -148,6 +162,33 @@ function lastValue(texts: readonly string[]): string | null {
   return inQuery ?? rest.split(/[?#]/u, 1)[0]?.match(/[^/\\=&;\n]+/gu)?.at(-1) ?? null;
 }
 
+/** A value of a request. One that is a secret is only told by where it is from. */
+function requestValue({ request }: RequestStep, { at, label, value }: RequestField): DraftValue {
+  const named = { field: at, label: visible(label) };
+  if (typeof value === "object" && value !== null && "ref" in value) {
+    const { ref, name } = value as { readonly ref: string; readonly name: string };
+    const from = ref === "answer" ? "from an earlier answer:" : `from the page: ${ref}`;
+    return { ...named, parts: [], part: null, source: `${from} “${visible(name)}”` };
+  }
+  const hole = request.holes.find((one) => one.at === at);
+  if (hole !== undefined && "param" in hole) {
+    return { ...named, parts: [{ text: hole.param, isParam: true }], part: null };
+  }
+  const text = typeof value === "string" && value !== "" ? value : JSON.stringify(value);
+  // The type of the body is always written out.
+  const isFixed = value === "" || typeof value === "object" || at === "/headers/content-type";
+  return { ...named, parts: [{ text: visible(text), isParam: false }], part: isFixed ? null : text };
+}
+
+function readsOf({ extract, stream }: RequestStep): string {
+  const reads = extract.map(({ path, as }) => `${visible(path)} as “${visible(as)}”`);
+  return [
+    `Reads ${reads.length === 0 ? "the whole answer" : reads.join(", ")}`,
+    ...(typeof stream?.endMarker === "string" ? [`ends at “${visible(stream.endMarker)}”`] : []),
+    ...(stream === undefined ? [] : [`waits up to ${String(stream.timeoutMs / 1000)} s`]),
+  ].join(" · ");
+}
+
 function valueOf(field: DraftValue["field"], template: string): DraftValue {
   const parts = templateParts(template);
   const texts = parts.filter(({ isParam }) => !isParam).map(({ text }) => text);
@@ -156,6 +197,9 @@ function valueOf(field: DraftValue["field"], template: string): DraftValue {
 }
 
 function valuesOf(step: LibraryStep): DraftValue[] {
+  if (step.do === "request") {
+    return fieldsOf(step.request).map((field) => requestValue(step, field));
+  }
   const row = targetOf(step)?.row;
   return [
     ...(step.do === "open" ? [valueOf("url", step.url)] : []),
@@ -165,7 +209,11 @@ function valuesOf(step: LibraryStep): DraftValue[] {
   ];
 }
 
-function describe(step: LibraryStep): Pick<ShownStep, "label" | "element" | "where"> {
+function describe(step: LibraryStep): Omit<ShownStep, "values"> {
+  if (step.do === "request") {
+    const address = addressParts(step.request).map(({ text, isParam }) => ({ text: visible(text), isParam }));
+    return { label: labelOf(step), element: null, where: readsOf(step), address };
+  }
   const target = targetOf(step);
   return {
     label: labelOf(step),
@@ -176,7 +224,7 @@ function describe(step: LibraryStep): Pick<ShownStep, "label" | "element" | "whe
 
 /** A saved step, as it is in the file: parameters by their name. */
 export function shownStep(step: LibraryStep): ShownStep {
-  return { ...describe(step), values: valuesOf(step).map(({ field, parts }) => ({ field, parts })) };
+  return { ...describe(step), values: valuesOf(step).map(({ field, label, source, parts }) => ({ field, ...(label === undefined ? {} : { label }), ...(source === undefined ? {} : { source }), parts })) };
 }
 
 /** What the save screen shows. Throws as {@link entryOf} does, so that a bad choice is told at once. */
@@ -220,6 +268,18 @@ function elementOf({ role, name, within, frame, row }: Target): object {
 
 /** A step without the text of its row, which is what the page says and not what was done. */
 function forModel(step: LibraryStep): object {
+  if (step.do === "request") {
+    const { request, extract } = step;
+    // What comes from the page is not a value that can change.
+    const fields = valuesOf(step).filter(({ source }) => source === undefined);
+    return {
+      do: step.do,
+      method: request.method,
+      site: new URL(request.url).origin,
+      fields: fields.map(({ field, label, parts }) => ({ field, label, value: parts.map(({ text, isParam }) => (isParam ? `{${text}}` : text)).join("") })),
+      reads: extract.map(({ as }) => as),
+    };
+  }
   const target = targetOf(step);
   return {
     ...step,

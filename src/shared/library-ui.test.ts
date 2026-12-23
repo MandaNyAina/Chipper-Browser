@@ -30,6 +30,7 @@ describe("what the library page says of a run", () => {
     ["test", { status: "failed", step: 3 }, "Failed at step 3"],
     ["action", { status: "failed" }, "Failed"],
     ["action", { status: "refused", step: 2 }, "Refused at step 2"],
+    ["action", { status: "partial", step: 2 }, "Partial at step 2"],
     ["test", { status: "sign-in", step: 1 }, "Sign-in needed at step 1"],
   ])("%s %j: %s", (kind, run, text) => {
     expect(format.statusText(kind, run)).toBe(text);
@@ -127,4 +128,65 @@ describe("the library page and the replay in the panel", () => {
   it("takes its colours from the tokens only", () => {
     expect(read("css/library.css")).not.toMatch(/#[\da-f]{3,8}\b(?![^{]*\{)|rgb\(/iu);
   });
+});
+
+describe("a step in words", () => {
+  /** Just enough of an element to read what a page would show. */
+  class FakeNode {
+    className = "";
+    children: (FakeNode | string)[] = [];
+    set textContent(text: string) {
+      this.children = [text];
+    }
+    get textContent(): string {
+      return this.children.map((child) => (typeof child === "string" ? child : child.textContent)).join("");
+    }
+    append(...added: (FakeNode | string)[]): void {
+      this.children.push(...added);
+    }
+  }
+  interface Steps {
+    stepItem: (step: object) => FakeNode;
+    fieldText: (value: object) => FakeNode;
+  }
+  const part = (text: string, isParam = false): object => ({ text, isParam });
+  const REQUEST = {
+    label: "Send GET", element: null, where: "Reads orders as “orders”",
+    address: [part("https://shop.example/api/orders?from="), part("from", true)],
+    values: [
+      { field: "/path/0", label: "path", parts: [part("api")] },
+      { field: "/query/0", label: "from", parts: [part("from", true)] },
+      { field: "/headers/accept", label: "accept", parts: [part("application/json")] },
+      { field: "/headers/x-csrf-token", label: "x-csrf-token", parts: [], source: "from the page: meta “csrf-token”" },
+    ],
+  };
+  let steps: Steps;
+  beforeAll(async () => {
+    vi.stubGlobal("document", { createElement: () => new FakeNode() });
+    steps = (await import(join(ui, "js/steps.js"))) as Steps;
+    return () => {
+      vi.unstubAllGlobals();
+    };
+  });
+
+  it("a request shows its method, its address, its fields, and references by name", () => {
+    const lines = steps.stepItem(REQUEST).children.map((child) => (child as FakeNode).textContent);
+    expect(lines).toEqual([
+      "Send GET https://shop.example/api/orders?from={from}",
+      "accept: application/json",
+      "x-csrf-token: from the page: meta “csrf-token”",
+      "Reads orders as “orders”",
+    ]);
+  });
+
+  it("another step is as before", () => {
+    const open = { label: "Open", element: null, where: "", values: [{ field: "url", parts: [part("https://a.example/")] }] };
+    expect(steps.stepItem(open).textContent).toBe("Open https://a.example/");
+    const read = { label: "Read a part of the page as “chat”, once it stops changing", element: "“Chat” log", where: "", values: [] };
+    expect(steps.stepItem(read).textContent).toContain("changing: “Chat” log");
+  });
+});
+
+it("the panel tells a partial run by its name", () => {
+  expect(replay).toContain('partial: "Partial"');
 });

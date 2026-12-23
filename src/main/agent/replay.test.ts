@@ -4,11 +4,14 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ruleFor } from "../../shared/agent-policy";
 import type { ApprovalRule, ElementFacts } from "../../shared/agent-types";
-import { type Entry, type LibraryStep, parseEntry, type RunResult, type Target } from "../../shared/library";
+import { MAX_PAGE_TEXT_CHARS } from "../../shared/ax-snapshot";
+import { type Entry, entryVersion, type LibraryStep, parseEntry, type RunResult, type Target } from "../../shared/library";
+import { fingerprint, type RequestSpec } from "../../shared/request";
 import type { RowCell } from "../../shared/target";
 import { LibraryStore } from "../stores/library-store";
 import { type BrowserDriver, type Inspected, Refusal, UncertainError } from "./driver";
-import type { PageNetwork } from "./page-network";
+import { NetworkError, SignInRedirect } from "./errors";
+import type { Answer, Answers, PageNetwork, Prepared, SendOptions, ShownAnswer } from "./page-network";
 import { PageTimeoutError } from "./frames";
 import type { AgentTab } from "./gate";
 import { replay } from "./replay";
@@ -25,9 +28,61 @@ const TAB: ElementFacts = {
 const SEND: ElementFacts = { ...TAB, role: "button", name: "Send" };
 const NOTE: ElementFacts = { ...TAB, role: "textbox", name: "Note", tag: "input", inputType: "text" };
 
+const ANSWER: Answer = { status: 200, url: `${SHOP}/api/items`, contentType: "application/json", text: '{"orders":[{"id":7}],"next":null}', end: "closed", isCut: false };
+
+/** The site and what the page was seen sending to it. */
+class FakeSite implements PageNetwork {
+  wasSeen = true;
+  /** Why the request cannot be prepared: a reference that is missing. */
+  missing: string | null = null;
+  unseen = false;
+  /** What each send gives. The last one stays. */
+  answers: (Answer | Error)[] = [ANSWER];
+  readonly prepared: { readonly spec: RequestSpec; readonly answers: Answers }[] = [];
+  readonly sent: { readonly url: string; readonly options: SendOptions }[] = [];
+  note: string | null = null;
+  private readonly tokens = new Map<string, RequestSpec>();
+
+  prepare(spec: RequestSpec, answers: Answers): Promise<Prepared> {
+    this.prepared.push({ spec, answers: new Map(answers) });
+    if (this.missing !== null) return Promise.reject(new Refusal(this.missing));
+    const token = `t${String(this.prepared.length)}`;
+    this.tokens.set(token, spec);
+    const unseen = spec.holes.flatMap((hole) => ("value" in hole && this.unseen ? [{ at: hole.at, value: hole.value }] : []));
+    return Promise.resolve({ token, documentUrl: front.url, pageText: "", facts: { spec, fingerprint: fingerprint(spec), wasSeen: this.wasSeen, unseen } });
+  }
+  send(token: string, options: SendOptions): Promise<Answer> {
+    const spec = this.tokens.get(token);
+    if (spec === undefined) return Promise.reject(new Refusal("this request was already sent"));
+    this.tokens.delete(token);
+    this.sent.push({ url: spec.url, options });
+    const answer = this.answers.length > 1 ? this.answers.shift() : this.answers[0];
+    return answer instanceof Error || answer === undefined ? Promise.reject(answer ?? new Error("no answer")) : Promise.resolve(answer);
+  }
+  shown({ url, contentType, text }: Answer, values: readonly string[]): Promise<ShownAnswer> {
+    return Promise.resolve({ url, contentType, text: this.note === null ? `masked ${text}` : null, values: values.map((value) => `masked ${value}`), note: this.note });
+  }
+  holdsSecret(): Promise<boolean> {
+    return Promise.reject(new Error("a replay writes no entry"));
+  }
+  list(): Promise<readonly []> {
+    return Promise.resolve([]);
+  }
+  detail(): Promise<null> {
+    return Promise.resolve(null);
+  }
+  sources(): readonly string[] {
+    return [];
+  }
+  stop(): null {
+    return null;
+  }
+}
+let site: FakeSite;
+
 /** A page of plain data. A ref is an index in `elements`, and a token is good once. */
 class FakeDriver implements BrowserDriver {
-  readonly network: PageNetwork = { list: () => Promise.resolve([]), detail: () => Promise.resolve(null), sources: () => [], prepare: () => Promise.reject(new Error("no request")), send: () => Promise.reject(new Error("no request")), shown: () => Promise.reject(new Error("no request")), stop: () => null };
+  readonly network: PageNetwork = site;
   url = "about:blank";
   frames: string[] = [];
   text = "Hello";
@@ -166,6 +221,7 @@ let run: Run;
 
 beforeEach(() => {
   vi.useFakeTimers();
+  site = new FakeSite();
   driver = front = new FakeDriver();
   driver.elements = [TAB, SEND, NOTE];
   closed = false;
@@ -186,7 +242,8 @@ function newRun(): Run {
 
 let needsUser = false;
 function entryOf(steps: readonly LibraryStep[], params: Entry["params"] = []): Entry {
-  return parseEntry({ version: 1, name: "Check", kind: "test", description: "", params, needsUser, steps });
+  const version = entryVersion(steps);
+  return parseEntry({ version, name: "Check", kind: version === 1 ? "test" : "action", description: "", params, needsUser, steps });
 }
 
 const uncertain = new Set<string>();
@@ -955,4 +1012,220 @@ it("what was read always fits in the library, and says when it was cut", async (
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+describe("a request", () => {
+  type Step = Extract<LibraryStep, { do: "request" }>;
+  const REQUEST: Step = {
+    do: "request", answer: "json", extract: [{ path: "orders.0.id", as: "id" }],
+    request: { method: "GET", url: `${SHOP}/api/items`, headers: { "x-t": "" }, body: null, holes: [{ at: "/headers/x-t", value: { ref: "meta", name: "csrf-token" } }] },
+  };
+  const WHOLE: Step = { ...REQUEST, extract: [] };
+  const last = (more: Partial<Step> = {}): Promise<RunResult> => played([OPEN, { ...REQUEST, ...more }]);
+
+  it("is sent as filled, and what it reads is kept masked", async () => {
+    const step: Step = { ...REQUEST, request: { ...REQUEST.request, url: `${SHOP}/api/items?from=`, holes: [...REQUEST.request.holes, { at: "/query/0", param: "from", type: "string" }] }, stream: { endMarker: "[DONE]", timeoutMs: 90_000 } };
+    const result = await played([OPEN, step, WHOLE], { from: "a&b" }, [{ name: "from", default: "x" }]);
+    expect(result).toMatchObject({ status: "passed", reads: { id: "masked 7", answer: `masked ${ANSWER.text}` } });
+    expect(site.sent).toMatchObject([
+      { url: `${SHOP}/api/items?from=a%26b`, options: { endMarker: "[DONE]", timeoutMs: 90_000, accounts: ["admin.example.com"] } },
+      { url: `${SHOP}/api/items`, options: { endMarker: null, timeoutMs: 60_000 } },
+    ]);
+  });
+
+  it("marks the account it read", async () => {
+    site.answers = [{ ...ANSWER, url: `${ACCOUNT}/api` }];
+    await last();
+    expect(run.conversation.taintedOrigins).toEqual([ACCOUNT]);
+  });
+
+  it("the token sent 5 s after load is waited for", async () => {
+    site.missing = "the page has no meta csrf-token";
+    const result = begin([OPEN, REQUEST]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(site.sent).toEqual([]);
+    site.missing = null;
+    site.wasSeen = false;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(run.approval).toBeNull();
+    site.wasSeen = true;
+    expect((await ended(result)).status).toBe("passed");
+    expect(site.sent).toHaveLength(1);
+  });
+
+  it("a token never sent asks, then is sent", async () => {
+    site.unseen = true;
+    const since = Date.now();
+    const result = begin([OPEN, REQUEST]);
+    const pending = await asked();
+    expect(Date.now() - since).toBeGreaterThan(15_000);
+    expect(Date.now() - since).toBeLessThan(20_000);
+    expect(pending.reason).toBe("unseen-reference");
+    expect(site.sent).toEqual([]);
+    pending.settle(true);
+    expect((await ended(result)).status).toBe("passed");
+    expect(site.sent).toHaveLength(1);
+  });
+
+  it("a fixed address the page never asks for is asked about too, and a no refuses it", async () => {
+    site.wasSeen = false;
+    const result = begin([OPEN, REQUEST]);
+    (await asked()).settle(false);
+    expect(await ended(result)).toMatchObject({ status: "refused", step: 2 });
+    expect(site.sent).toEqual([]);
+  });
+
+  it("a reference that never comes fails with its name, and nothing is sent", async () => {
+    site.missing = "the page has no meta csrf-token";
+    expect(await last()).toMatchObject({ status: "failed", step: 2, reason: "the page has no meta csrf-token" });
+    expect(site.sent).toEqual([]);
+  });
+
+  it("an address that is not allowed is refused at once", async () => {
+    const since = Date.now();
+    site.wasSeen = false;
+    expect(await last({ request: { ...REQUEST.request, url: "http://192.168.1.1/x" } })).toMatchObject({ status: "failed", step: 2, reason: expect.stringContaining("not allowed") as string });
+    expect(Date.now() - since).toBeLessThan(10_000);
+    expect(site.sent).toEqual([]);
+  });
+
+  it("one that changes something is not run, nor anything before it", async () => {
+    expect(await last({ request: { ...REQUEST.request, method: "POST" } })).toMatchObject({ status: "failed", step: 2 });
+    expect(opened).toBe(0);
+  });
+
+  it.each<[string, Partial<Answer> | Error, string, string]>([
+    ["401", { status: 401 }, "sign-in", "sign in"],
+    ["a redirect to a sign-in page", { url: `${SHOP}/login?next=x`, contentType: "text/html", text: "<h1>Sign in</h1>" }, "sign-in", "sign in"],
+    ["a redirect to a sign-in page elsewhere", new SignInRedirect("the site redirects to another site"), "sign-in", "sign in"],
+    ["403", { status: 403 }, "failed", "403"],
+    ["404", { status: 404 }, "failed", "404"],
+    ["an HTML sign-in page with 200", { contentType: "text/html", text: "<h1>Sign in</h1>" }, "failed", "expected"],
+    ["an absent field", { text: '{"orders":[]}' }, "failed", "orders.0.id"],
+    ["a time that is over", { end: "timeout" }, "failed", "in time"],
+    ["an answer that was cut", { isCut: true }, "failed", "too long"],
+    ["a refusal of the browser", new Refusal("the page does not allow this request: nothing was sent"), "failed", "not allow"],
+  ])("%s", async (_name, answer, status, reason) => {
+    site.answers = [answer instanceof Error ? answer : { ...ANSWER, ...answer }];
+    expect(await played([OPEN, REQUEST, READ])).toMatchObject({ status, step: 2, reason: expect.stringContaining(reason) as string });
+    expect(site.sent).toHaveLength(1);
+  });
+
+  it("an HTML sign-in page is not the text that was to be read", async () => {
+    site.answers = [{ ...ANSWER, contentType: "text/html; charset=utf-8", text: '<form><input name="p" type="password"></form>' }];
+    expect(await last({ answer: "text", extract: [] })).toMatchObject({ status: "failed", reads: {} });
+    site.answers = [{ ...ANSWER, contentType: "text/html", text: "<p>Hi</p>" }];
+    run = newRun();
+    expect(await last({ answer: "text", extract: [] })).toMatchObject({ status: "passed", reads: { answer: "masked <p>Hi</p>" } });
+  });
+
+  it("an answer that cannot be shown fails, with why", async () => {
+    site.note = "the answer is not text: it is not shown";
+    expect(await played([OPEN, WHOLE])).toMatchObject({ status: "failed", reason: site.note, reads: {} });
+  });
+
+  it("a silent stream is partial: the run ends there and keeps its reads", async () => {
+    site.answers = [ANSWER, { ...ANSWER, end: "silent" }];
+    const result = await played([OPEN, REQUEST, WHOLE, READ]);
+    expect(result).toMatchObject({ status: "partial", step: 3 });
+    expect(Object.keys(result.reads)).toEqual(["id", "answer"]);
+  });
+
+  it("one cut by the time keeps what came", async () => {
+    site.answers = [{ ...ANSWER, end: "timeout", text: '{"orders":[' }];
+    expect(await played([OPEN, { ...WHOLE, answer: "text" }])).toMatchObject({ status: "failed", reads: { answer: 'masked {"orders":[' } });
+  });
+
+  it.each<[string, Answer | Error]>([["a network error", new NetworkError("the site gave no answer")], ["a 5xx", { ...ANSWER, status: 503 }]])(
+    "a GET is tried twice, not three times: %s",
+    async (_name, failure) => {
+      site.answers = [failure, ANSWER];
+      expect((await last()).status).toBe("passed");
+      expect(site.sent).toHaveLength(2);
+      site.answers = [failure];
+      site.sent.length = 0;
+      run = newRun();
+      expect((await last()).status).toBe("failed");
+      expect(site.sent).toHaveLength(2);
+    },
+  );
+
+  it("the user is asked once for both tries, and there is no second one when the page changed", async () => {
+    site.wasSeen = false;
+    site.answers = [{ ...ANSWER, status: 503 }, ANSWER];
+    const result = begin([OPEN, REQUEST]);
+    (await asked()).settle(true);
+    expect((await ended(result)).status).toBe("passed");
+    site.sent.length = 0;
+    site.answers = [{ ...ANSWER, status: 503 }];
+    run = newRun();
+    const other = begin([OPEN, REQUEST]);
+    (await asked()).settle(true);
+    await until(() => site.sent.length === 1);
+    driver.url = `${SHOP}/elsewhere`;
+    expect(await ended(other)).toMatchObject({ status: "failed", reason: expect.stringContaining("503") as string });
+    expect(site.sent).toHaveLength(1);
+  });
+
+  it("an address that names a change is never tried again: it may have been done", async () => {
+    site.answers = [new NetworkError("the site gave no answer")];
+    const result = begin([OPEN, { ...REQUEST, request: { ...REQUEST.request, url: `${SHOP}/notes/7/delete` } }]);
+    (await asked()).settle(true);
+    expect(await ended(result)).toMatchObject({ status: "failed", reason: expect.stringContaining("may have been done") as string });
+    expect(site.sent).toHaveLength(1);
+    expect(uncertain.size).toBe(1);
+  });
+
+  it("a value of an answer is given to a later request as it is, and none of a part", async () => {
+    const uses: Step = { ...WHOLE, request: { ...REQUEST.request, holes: [{ at: "/headers/x-t", value: { ref: "answer", name: "id" } }] } };
+    await played([OPEN, REQUEST, uses]);
+    expect([...(site.prepared.at(-1)?.answers ?? [])]).toEqual([["id", { value: "7", origin: SHOP }]]);
+  });
+
+  it("is not sent from a page the user went to", async () => {
+    driver.during = (operation) => {
+      if (operation === "act") run.pause(driver.url);
+    };
+    const result = begin([OPEN, CLICK_TAB, REQUEST]);
+    await until(() => run.isPaused());
+    run.resume();
+    expect(await ended(result)).toMatchObject({ status: "failed", step: 3, reason: expect.stringContaining("you used the tab") as string });
+    expect(site.sent).toEqual([]);
+  });
+
+  it("Stop ends the wait", async () => {
+    site.missing = "the page has no meta csrf-token";
+    const result = begin([OPEN, REQUEST]);
+    await vi.advanceTimersByTimeAsync(4000);
+    run.finish();
+    expect((await ended(result)).reason).toContain("stopped");
+    expect(site.sent).toEqual([]);
+  });
+});
+
+describe("a read that waits", () => {
+  const CHAT: LibraryStep = { do: "read", target: targetOf(TAB), as: "chat", settled: true };
+
+  it("gives the text once it stopped changing", async () => {
+    let reads = 0;
+    driver.during = (operation) => {
+      if (operation === "readRegion") driver.text = `word ${String(Math.min((reads += 1), 10))}`;
+    };
+    expect(await played([OPEN, CHAT])).toMatchObject({ status: "passed", reads: { chat: "Overview: word 10" } });
+    expect(await played([OPEN, { ...CHAT, target: null }])).toMatchObject({ status: "passed", reads: { chat: "word 10" } });
+  });
+
+  it("fails when it never stops, or is too long to tell, with what there was", async () => {
+    let reads = 0;
+    driver.during = (operation) => {
+      if (operation === "readRegion") driver.text = `word ${String((reads += 1))}`;
+    };
+    const result = await played([OPEN, CHAT]);
+    expect(result).toMatchObject({ status: "failed", step: 2, reason: expect.stringContaining("still changing") as string });
+    expect(result.reads.chat).toContain("word");
+    driver.during = () => undefined;
+    driver.text = "x".repeat(MAX_PAGE_TEXT_CHARS);
+    run = newRun();
+    expect(await played([OPEN, CHAT])).toMatchObject({ status: "failed", reason: expect.stringContaining("too long") as string });
+  });
 });

@@ -26,6 +26,8 @@ let wasSeen: boolean;
 let prepared: { spec: RequestSpec; answers: Answers }[];
 let sent: { token: string; options: SendOptions }[];
 let failure: Error | null;
+let isSecret: () => Promise<boolean>;
+let written: string[];
 let approvals: { action: string; context: readonly string[] }[];
 let isAgreed: boolean;
 /** What the element says at each read. The last one stays. */
@@ -40,6 +42,7 @@ beforeEach(() => {
   trace = new TraceRecorder();
   answer = { status: 200, url: `${ACCOUNT}/api/list`, contentType: "application/json", text: '{"list":[{"id":7,"name":"One"}],"next":null}', end: "closed", isCut: false };
   [wasSeen, isAgreed, failure, prepared, sent, approvals] = [true, true, null, [], [], []];
+  [isSecret, written] = [() => Promise.resolve(false), []];
   run = new Run(null, () => true, () => undefined);
   run.conversation = { id: "x", title: "", createdAt: "", visitedOrigins: [], taintedOrigins: [], messages: [], steps: [], tokens: { input: 0, output: 0 } };
   const network: PageNetwork = {
@@ -56,6 +59,10 @@ beforeEach(() => {
       return failure === null ? Promise.resolve(answer) : Promise.reject(failure);
     },
     shown: ({ url, contentType, text }, values) => Promise.resolve({ url, contentType, text: `masked ${text}`, values: values.map((value) => `masked ${value}`), note: null }),
+    holdsSecret: (texts) => {
+      written = [...texts];
+      return isSecret();
+    },
     stop: () => null,
   };
   const driver = {
@@ -138,7 +145,7 @@ describe("request", () => {
     expect(run.conversation.taintedOrigins).toEqual([ACCOUNT]);
     expect(sent).toMatchObject([{ token: "t1", options: { timeoutMs: 60_000, endMarker: null, accounts: ["admin.example.com"] } }]);
     expect(approvals).toEqual([]);
-    expect(trace.trace().blocked).toContain("sent a request");
+    expect(trace.trace()).toMatchObject({ blocked: null, steps: [{ do: "open", url: `${SHOP}/?t=in-the-address` }, { do: "request", request: LIST, answer: "json", extract: [] }] });
   });
 
   it.each(["POST", "PUT", "PATCH", "DELETE"])("%s is not sent", async (method) => {
@@ -219,6 +226,61 @@ describe("request", () => {
     expect(prepared.at(-1)?.answers.size).toBe(0);
   });
 
+  const recorded = () => trace.trace().steps.filter((step) => step.do === "request");
+
+  it("the step kept has what was found, and how long to wait when it was told", async () => {
+    const extract = [{ path: "list.0.id", as: "id" }, { path: "list.0.none", as: "none" }];
+    await tools.execute("request", { ...LIST, extract, end_marker: "[DONE]", timeout_seconds: 90 });
+    expect(recorded()).toMatchObject([{ answer: "json", extract: [{ path: "list.0.id", as: "id" }], stream: { endMarker: "[DONE]", timeoutMs: 90_000 } }]);
+    expect(written).toEqual(expect.arrayContaining(["api", "list", "list.0.id", "[DONE]"]));
+    answer = { ...answer, text: "Hello", contentType: "text/plain" };
+    await tools.execute("request", LIST);
+    expect(recorded()[1]).toMatchObject({ answer: "text", extract: [] });
+    expect(recorded()[1]).not.toHaveProperty("stream");
+  });
+
+  it("a request that holds a secret of the page blocks, and so does one that cannot be checked", async () => {
+    isSecret = () => Promise.resolve(true);
+    await tools.execute("request", LIST);
+    expect(trace.trace().blocked).toContain("holds");
+    expect(recorded()).toEqual([]);
+  });
+
+  it("the same when the page does not say", async () => {
+    isSecret = () => Promise.reject(new Error("busy"));
+    expect((await tools.execute("request", LIST)).ok).toBe(true);
+    expect(trace.trace().blocked).toContain("holds");
+  });
+
+  it.each([
+    ["refused by the site", { status: 404 }], ["cut", { isCut: true }], ["not ended in time", { end: "timeout" }],
+  ] as const)("an answer %s is not a step, and nothing can be made of its values", async (_name, more) => {
+    const extract = [{ path: "list.0.id", as: "id" }];
+    await tools.execute("request", { ...LIST, extract });
+    answer = { ...answer, ...more };
+    await tools.execute("request", { ...LIST, extract });
+    expect(recorded()).toHaveLength(1);
+    expect(trace.trace().blocked).toBeNull();
+    answer = { ...answer, status: 200, isCut: false, end: "closed" };
+    await tools.execute("request", { ...LIST, headers: { "x-id": "" }, holes: [{ at: "/headers/x-id", value: { ref: "answer", name: "id" } }] });
+    expect(trace.trace().blocked).toContain("answer");
+  });
+
+  it("an address that names a change and has no sure answer blocks", async () => {
+    answer = { ...answer, status: 503 };
+    await tools.execute("request", { ...LIST, url: `${ACCOUNT}/orders/7/delete` });
+    expect(trace.trace().blocked).toContain("may have been done");
+  });
+
+  it("a value that is no longer in the answer is not kept from the one before", async () => {
+    const extract = [{ path: "list.0.id", as: "id" }];
+    await tools.execute("request", { ...LIST, extract });
+    answer = { ...answer, text: "{}" };
+    await tools.execute("request", { ...LIST, extract });
+    await tools.execute("request", LIST);
+    expect(prepared.at(-1)?.answers.size).toBe(0);
+  });
+
   it("a failure is told, and one that left blocks what could be saved", async () => {
     failure = new Refusal("the page changed: nothing was sent");
     expect(await tools.execute("request", LIST)).toMatchObject({ ok: false, content: expect.stringContaining("nothing was sent") as string });
@@ -290,7 +352,15 @@ describe("a read that waits for the text to settle", () => {
     expect((await reading).content.split("\n")[1]).toContain("cut");
   });
 
-  it("cannot be saved yet: a replay would not wait", async () => {
+  it("is saved as a read that waits", async () => {
+    const reading = tools.execute("read", READ);
+    await vi.advanceTimersByTimeAsync(4000);
+    await reading;
+    expect(trace.trace()).toMatchObject({ blocked: null, steps: [{ do: "open" }, { do: "read", as: "chat", settled: true }] });
+  });
+
+  it("cannot be saved when the text never stopped, or was too long: a replay could only fail", async () => {
+    texts = ["x".repeat(MAX_PAGE_TEXT_CHARS)];
     const reading = tools.execute("read", READ);
     await vi.advanceTimersByTimeAsync(4000);
     await reading;

@@ -97,6 +97,15 @@ such), or at its time. A page too busy to answer for a second starts that silenc
 is cut, and is a part too. Stop, closing the
 tab or the window, and quitting abort it. A chat that shows no request is followed with `read` and `settled`.
 
+### Saved requests
+
+A library entry is version 2 only when it has a request or a read that waits for its text; anything
+else is still written as version 1. A saved request holds references to the secrets of the page
+(`{"ref":"meta","name":"csrf-token"}`), never their values: every name and value is checked when the
+step is recorded, and one doubt keeps the whole task from being saved. A replay
+(`src/main/agent/replay-request.ts`) gives the page 15 s to be seen sending the request and its
+secrets, then goes through the gate. Only a read that names no change is tried a second time.
+
 ## Ad engine: timing, cost and failure policy
 
 - Start: `ads.start()` reads the cache (a few ms) and runs in parallel with the other stores;

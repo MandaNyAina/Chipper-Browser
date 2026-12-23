@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { escapeTemplate, fill, LibraryError, parseEntry, type Entry, type LibraryStep } from "./library";
+import { entryVersion, escapeTemplate, fill, LibraryError, parseEntry, parseRunResult, readNames, type Entry, type LibraryStep } from "./library";
 
 const target = { role: "button", name: "Date range", within: ["Analytics"], frame: "https://admin.example.com" };
 
@@ -37,7 +37,7 @@ describe("parseEntry", () => {
 
   it.each([
     ["not an object", []],
-    ["an unknown version", { ...entry, version: 2 }],
+    ["an unknown version", { ...entry, version: 3 }],
     ["a missing version", { ...entry, version: undefined }],
     ["an unknown field", { ...entry, approvals: [] }],
     ["an unknown kind", { ...entry, kind: "macro" }],
@@ -176,5 +176,82 @@ describe("templates", () => {
     });
     expect(fill(open(`https://a.example/${braces}?q=${braces}`), {})).toEqual(open("https://a.example/{x}?q={x}"));
     expect(fill({ do: "expect", text: "{{{x}}}" }, { x: "1" })).toEqual({ do: "expect", text: "{1}" });
+  });
+});
+
+describe("version 2", () => {
+  const API = "https://admin.example.com/api/orders";
+  const spec = { method: "GET", url: `${API}?from=`, headers: { "x-csrf-token": "" }, body: null, holes: [
+    { at: "/query/0", param: "period", type: "string" }, { at: "/headers/x-csrf-token", value: { ref: "meta", name: "csrf-token" } },
+  ] } as const;
+  const request = { do: "request", request: spec, answer: "json", extract: [{ path: "orders", as: "orders" }], stream: { endMarker: "[DONE]", timeoutMs: 90_000 } } as const;
+  const plain = { ...request, request: { ...spec, url: API, holes: [], headers: {} }, stream: undefined };
+  const v2 = (...steps: unknown[]): unknown => JSON.parse(JSON.stringify({ ...entry, version: 2, steps })) as unknown;
+  const uses = (name: string): unknown => ({ ...plain, extract: [], request: { ...plain.request, headers: { "x-id": "" }, holes: [{ at: "/headers/x-id", value: { ref: "answer", name } }] } });
+
+  it("is only for a request or a read that waits: anything else is still version 1", () => {
+    expect(entryVersion(entry.steps)).toBe(1);
+    expect(entryVersion([request])).toBe(2);
+    expect(entryVersion([{ do: "read", target: null, as: "a", settled: true }])).toBe(2);
+    expect(parseEntry(entry).version).toBe(1);
+  });
+
+  it("gives back a request and a read that waits, as a copy", () => {
+    const steps = [request, { do: "read", target, as: "chat", settled: true }];
+    expect(parseEntry(v2(...steps))).toStrictEqual({ ...entry, version: 2, steps });
+  });
+
+  it.each([
+    ["a request in version 1", { ...(v2(request) as object), version: 1 }],
+    ["a read that waits in version 1", { ...(v2({ do: "read", target: null, as: "a", settled: true }) as object), version: 1 }],
+    ["a request in a test", { ...(v2(request) as object), kind: "test" }],
+    ["two extracts under one name", v2({ ...plain, extract: [{ path: "a", as: "x" }, { path: "b", as: "x" }] })],
+    ["an extract named like a read", v2(request, { do: "read", target: null, as: "orders" })],
+    ["two reads under one name", v2({ do: "read", target: null, as: "a", settled: true }, { do: "read", target: null, as: "a" })],
+    ["an answer no step extracts", v2(uses("id"))],
+    ["an answer that only a later step extracts", v2(uses("orders"), request)],
+    ["an answer that is only read on the page", v2({ do: "read", target: null, as: "id" }, uses("id"))],
+    ["a parameter that is not declared", v2({ ...request, request: { ...spec, holes: [{ at: "/query/0", param: "other", type: "string" }] } })],
+    ["settled set to false", v2({ do: "read", target: null, as: "a", settled: false })],
+    ["an extract of a text", v2({ ...plain, answer: "text" })],
+    ["an unknown type of answer", v2({ ...plain, answer: "xml" })],
+    ["an extract into __proto__", v2({ ...plain, extract: [{ path: "a", as: "__proto__" }] })],
+    ["too many extracts", v2({ ...plain, extract: Array.from({ length: 21 }, (_, index) => ({ path: "a", as: String(index) })) })],
+    ["an empty path", v2({ ...plain, extract: [{ path: "", as: "a" }] })],
+    ["a wait without end", v2({ ...plain, stream: { endMarker: null, timeoutMs: 300_001 } })],
+    ["no wait at all", v2({ ...plain, stream: { endMarker: null, timeoutMs: 0 } })],
+    ["an empty marker", v2({ ...plain, stream: { endMarker: "", timeoutMs: 1000 } })],
+    ["an unknown field of a request", v2({ ...plain, approved: true })],
+    ["an unknown field inside a request", v2({ ...plain, request: { ...plain.request, approved: true } })],
+    ["a secret header written out", v2({ ...plain, request: { ...plain.request, headers: { authorization: "Bearer abcdef" } } })],
+    ["a reference in an address", v2({ ...plain, request: { ...spec, holes: [{ at: "/query/0", value: { ref: "meta", name: "csrf-token" } }] } })],
+    ["a file address", v2({ ...plain, request: { ...plain.request, url: "file:///etc/passwd" } })],
+  ])("refuses %s", (_, raw) => {
+    expect(() => parseEntry(raw)).toThrow(LibraryError);
+  });
+
+  it("an answer that an earlier step extracts can be sent", () => {
+    expect(() => parseEntry(v2(request, uses("orders")))).not.toThrow();
+  });
+
+  it("fills a request, and never tells the value it refuses", () => {
+    expect(fill(request, { period: "a&b=c" })).toMatchObject({ request: { url: `${API}?from=a%26b%3Dc`, holes: [{ at: "/headers/x-csrf-token" }] } });
+    expect(() => fill(request, {})).toThrow("No value for `period`.");
+    const inPath: LibraryStep = { ...request, request: { ...spec, url: "https://admin.example.com/orders/", headers: {}, holes: [{ at: "/path/1", param: "id", type: "string" }] } };
+    expect(fill(inPath, { id: "7" })).toMatchObject({ request: { url: "https://admin.example.com/orders/7" } });
+    for (const id of ["..", "", "secret/../x"]) {
+      expect(() => fill(inPath, { id }), id).toThrow(LibraryError);
+      expect(() => fill(inPath, { id }), id).not.toThrow(/secret/u);
+    }
+  });
+
+  it("an answer read whole is called `answer`, or as no other", () => {
+    const whole: LibraryStep = { ...request, extract: [] };
+    expect(readNames([whole, request, whole, { do: "read", target: null, as: "answer (2)" }, { do: "back" }])).toEqual([["answer"], ["orders"], ["answer (3)"], ["answer (2)"], []]);
+  });
+
+  it("a run can end as partial", () => {
+    const result = { status: "partial", step: 2, reads: { a: "b" }, at: "2026-12-23T10:00:00.000Z" };
+    expect(parseRunResult(result)).toEqual(result);
   });
 });

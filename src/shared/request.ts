@@ -623,6 +623,71 @@ export function fillRequest(spec: RequestSpec, values: Readonly<Record<string, s
   return filled;
 }
 
+/**
+ * The request with the whole value at a place, named as by {@link fieldsOf}, made a parameter, and
+ * that value as it is typed. The parameter keeps its type: `12` stays a number. Throws when the place
+ * has no such value, or when the value would not give back the request as it was.
+ */
+export function withParam(spec: RequestSpec, at: string, name: string): { readonly spec: RequestSpec; readonly value: string } {
+  const place = placeOf(at);
+  const found = fieldsOf(spec).find((field) => field.at === at)?.value ?? "";
+  if (place === null || typeof found === "object" || found === "" || spec.holes.some((hole) => hole.at === at)) {
+    throw new RequestError("Only a whole value of the request can be a parameter.");
+  }
+  const type: ParamType = typeof found === "string" ? "string" : typeof found === "number" ? "number" : "boolean";
+  const value = String(found);
+  const made = parseRequest({ ...blanked(spec, place, type), holes: [...spec.holes, { at, param: name, type }] });
+  const fields = (one: RequestSpec): string => JSON.stringify(fieldsOf({ ...one, holes: one.holes.filter((hole) => "value" in hole) }));
+  const again = fillRequest({ ...made, holes: made.holes.filter((hole) => "value" in hole || hole.at === at) }, { [name]: value });
+  if (fields(again) !== fields(spec)) {
+    throw new RequestError("This value cannot be a parameter: it would be sent in another way.");
+  }
+  return { spec: made, value };
+}
+
+/** The request with nothing at a place, for a hole. */
+function blanked(spec: RequestSpec, place: Place, type: ParamType): RequestSpec {
+  if (place.in !== "path") {
+    return withValue(spec, place, place.in === "body" && type !== "string" ? null : "");
+  }
+  // Not through `withSegment`, which refuses an empty one.
+  const url = new URL(spec.url);
+  url.pathname = `/${pathOf(spec.url).with(place.index, "").join("/")}`;
+  return { ...spec, url: url.href };
+}
+
+/** The address cut in texts, as it is written, and parameters, by their name. */
+export function addressParts(spec: RequestSpec): { readonly text: string; readonly isParam: boolean }[] {
+  const names = new Map(spec.holes.flatMap((hole) => ("param" in hole ? [[hole.at, hole.param] as const] : [])));
+  const parts: { text: string; isParam: boolean }[] = [];
+  const add = (text: string, isParam = false): void => {
+    const last = parts.at(-1);
+    if (last?.isParam === false && !isParam) {
+      last.text += text;
+    } else if (text !== "") {
+      parts.push({ text, isParam });
+    }
+  };
+  const { origin, search } = new URL(spec.url);
+  add(origin);
+  pathOf(spec.url).forEach((segment, index) => {
+    const name = names.get(pointer("path", index));
+    add("/");
+    add(name ?? segment, name !== undefined);
+  });
+  let count = -1;
+  search.slice(1).split("&").forEach((part, index) => {
+    count += part === "" ? 0 : 1;
+    const name = part === "" ? undefined : names.get(pointer("query", count));
+    add(search === "" ? "" : index === 0 ? "?" : "&");
+    add(name === undefined ? part : `${queryName(part)}=`);
+    if (name !== undefined) {
+      add(name, true);
+    }
+  });
+  return parts;
+}
+
 /** A request as it leaves, its references replaced by their values. It holds secrets: never told, never kept. */
 export interface ResolvedRequest {
   readonly method: Method;

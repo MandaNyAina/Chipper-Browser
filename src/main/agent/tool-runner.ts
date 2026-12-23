@@ -6,21 +6,23 @@
 import { parseToolArgs, ProtocolError, type RequestCall, type ToolCall, type ToolName } from "../../shared/agent-protocol";
 import type { Step } from "../../shared/agent-types";
 import { MAX_PAGE_TEXT_CHARS } from "../../shared/ax-snapshot";
-import type { LibraryStep, Target } from "../../shared/library";
-import { extract, type Json } from "../../shared/request";
-import { isWrite } from "../../shared/request-policy";
-import { BUSY_MS, endOf, SILENCE_MS, type StreamEnd } from "../../shared/stream";
+import { DEFAULT_ANSWER_MS, type LibraryStep, MIN_ANSWER_MS, type RequestStep, type Target } from "../../shared/library";
+import type { Json } from "../../shared/request";
+import { isWrite, mayChange } from "../../shared/request-policy";
+import { SILENCE_MS, type StreamEnd } from "../../shared/stream";
 import { type RowCell, shownText } from "../../shared/target";
 import { clipText } from "../../shared/text";
-import type { Page, TraceRecorder } from "../../shared/trace";
+import { type Page, requestTexts, type TraceRecorder } from "../../shared/trace";
 import type { AgentFiles } from "../stores/agent-files";
 import type { AgentSettingsStore } from "../stores/agent-settings-store";
 import type { ApprovalStore } from "../stores/approval-store";
 import { type BrowserDriver, type Inspected, mayHaveHappened, Refusal, UncertainError } from "./driver";
 import { accountsOf, type AgentTab, Gate, loadFailure, messageOf, RefusedError, type RunControl, StoppedError, TabClosedError } from "./gate";
+import { canKeep, jsonOf, KeptAnswers, valuesAt } from "./kept-answers";
 import type { LibraryTools } from "./library-tools";
 import { type Look, stepFor, visible } from "./look";
 import type { Answer, SeenDetail, SeenRequest, ShownAnswer } from "./page-network";
+import { readUntilStill, SETTLE_MS, STILL_MS } from "./settled";
 
 export interface ToolDeps {
   readonly settings: Pick<AgentSettingsStore, "view">;
@@ -67,17 +69,11 @@ const NO_REQUEST = "there is no such request, or not any more: call list_request
 const NOT_SHOWN = "the page does not show this text";
 /** How long `expect` waits. */
 const EXPECT_MS = 15_000;
-/** Longest wait for a text that changes, and the time between two reads of it. */
-const SETTLE_MS = 60_000;
-const SETTLE_POLL_MS = 500;
 /** What a read of the whole page is called in the trace. */
 const WHOLE_PAGE = "page";
 const MAX_URL_CHARS = 2000;
 const MAX_LISTED_URL_CHARS = 500;
 const READS_ONLY = "only GET and HEAD can be sent";
-/** Values kept from answers, and the length of one. */
-const MAX_ANSWERS = 100;
-const MAX_ANSWER_CHARS = 8192;
 
 export class ToolRunner {
   private readonly gate: Gate;
@@ -87,7 +83,7 @@ export class ToolRunner {
    */
   private refsOf: BrowserDriver | null = null;
   /** What the model had kept from the answers to its requests. It only knows their names, and what the mask leaves. */
-  private readonly answers = new Map<string, { readonly value: string; readonly origin: string }>();
+  private readonly answers = new KeptAnswers();
 
   constructor(
     private readonly deps: ToolDeps,
@@ -145,7 +141,7 @@ export class ToolRunner {
         return { content };
       }
       case "read":
-        return call.settled ? this.readSettled(call.ref) : this.readPart(call);
+        return call.settled ? this.readSettled(call) : this.readPart(call);
       case "expect":
         return this.expect(call.text);
       case "screenshot": {
@@ -228,36 +224,36 @@ export class ToolRunner {
     return { content };
   }
 
-  /** Reads an element until its text stays the same. This is how a chat without a request of its own is followed. */
-  private async readSettled(ref: string): Promise<Result> {
-    const startedAt = Date.now();
-    let lastChunkAt = startedAt;
-    let last: string | null = null;
-    for (;;) {
-      const askedAt = Date.now();
+  /** Reads an element until its text stays the same. */
+  private async readSettled({ ref, as }: Extract<ToolCall, { name: "read" }>): Promise<Result> {
+    let described: Described | null = null;
+    let isFirst = true;
+    const { last, isStill } = await readUntilStill(async () => {
       let isCut = false as boolean; // Changed behind the back of the compiler.
-      const { content } = await this.read(async (driver) => {
+      const { content, page } = await this.read(async (driver) => {
         this.ensureKnows(driver);
+        // As it was before it changed: a replay looks for it then.
+        described = isFirst ? await this.describe(driver, ref) : described;
         const text = await driver.readRegion(ref);
         isCut = text.length >= MAX_PAGE_TEXT_CHARS;
         return text;
       });
-      const now = Date.now();
-      lastChunkAt = content === last && now - askedAt < BUSY_MS ? lastChunkAt : now;
-      last = content;
-      const end = endOf({ startedAt, lastChunkAt, isClosed: false, tail: "" }, { timeoutMs: SETTLE_MS, endMarker: null }, now);
-      if (end !== null) {
-        this.deps.trace.waitedForText();
-        const notes = [
-          end === "timeout"
-            ? `The text was still changing after ${String(SETTLE_MS / 1000)} seconds, or the page was too busy to tell: this may be only a part of it.\n`
-            : `The text did not change for ${String(SILENCE_MS / 1000)} seconds. The page does not say whether it is finished.\n`,
-          ...(isCut ? ["The text is too long and was cut: its end is missing, and may still be changing.\n"] : []),
-        ];
-        return { content: `${notes.join("")}${content}`, ...(end === "timeout" ? { note: "it may still be changing" } : {}) };
-      }
-      await this.run.sleep(SETTLE_POLL_MS);
+      isFirst = false;
+      return { text: content, page, isCut };
+    }, (ms) => this.run.sleep(ms));
+    if (isStill && !last.isCut) {
+      const { target, cells } = (described as Described | null) ?? { target: null, cells: [] };
+      this.deps.trace.add({ do: "read", target, as, settled: true }, last.page, cells);
+    } else {
+      this.deps.trace.waitedForText();
     }
+    const notes = [
+      isStill
+        ? `The text did not change for ${String(STILL_MS / 1000)} seconds. The page does not say whether it is finished.\n`
+        : `The text was still changing after ${String(SETTLE_MS / 1000)} seconds, or the page was too busy to tell: this may be only a part of it.\n`,
+      ...(last.isCut ? ["The text is too long and was cut: its end is missing, and may still be changing.\n"] : []),
+    ];
+    return { content: `${notes.join("")}${last.text}`, ...(isStill ? {} : { note: "it may still be changing" }) };
   }
 
   /** The refs the model has are those of one tab. */
@@ -454,7 +450,7 @@ export class ToolRunner {
     }
     const look = await this.gate.pass(call, saw, async () => {
       const driver = this.gate.driver();
-      return this.gate.lookAtRequest(driver, await driver.network.prepare(call.request, this.answers));
+      return this.gate.lookAtRequest(driver, await driver.network.prepare(call.request, this.answers.all));
     });
     const { endMarker, timeoutMs } = call;
     const options = { endMarker, timeoutMs, signal: this.run.signal, accounts: look.facts.accounts };
@@ -463,10 +459,9 @@ export class ToolRunner {
       await this.gate.send(look, async ({ network }) => {
         answer = await network.send(look.token ?? "", options);
       });
-      this.deps.trace.sentRequest();
     } catch (error) {
       if (!(error instanceof Refusal)) {
-        this.deps.trace.sentRequest();
+        this.deps.trace.uncertain();
       }
       this.run.throwIfOver();
       throw error;
@@ -475,36 +470,43 @@ export class ToolRunner {
   }
 
   /** What the model gets of an answer. The account it is from is marked first, like for any page. */
-  private async answered(call: RequestCall, { driver, facts }: Look, answer: Answer): Promise<Result> {
-    const isWhole = (answer.end === "closed" || answer.end === "marker") && !answer.isCut;
-    const found = call.extract.map(({ path, as }) => ({ as, value: valueAt(answer.text, path) }));
-    const { shown, kept } = await this.gate.checkedRead(
-      async (current) => {
-        const values = found.map(({ value }) => (value === undefined ? "" : typeof value === "string" ? value : JSON.stringify(value)));
-        return { shown: await (driver ?? current).network.shown(answer, values), kept: values };
-      },
+  private async answered(call: RequestCall, look: Look, answer: Answer): Promise<Result> {
+    const { driver, facts } = look;
+    const json = jsonOf(answer.text);
+    const found = valuesAt(json, call.extract);
+    this.answers.forget(call.extract.map(({ as }) => as));
+    // Before the answer is shown: the secrets learned may be forgotten after that.
+    await this.recordRequest(look, answer, stepOf(call, answer, json));
+    const shown = await this.gate.checkedRead(
+      (current) => (driver ?? current).network.shown(answer, found.map(({ text }) => text)),
       () => [facts.pageUrl ?? "", answer.url],
     );
-    const parts = found.map(({ as, value }, index) => {
-      const isKept = isWhole && value !== undefined && value !== null && typeof value !== "object" && this.keep(as, kept[index] ?? "", answer.url);
-      return { as, text: value === undefined ? null : (shown.values[index] ?? null), isKept };
-    });
+    const parts = found.map(({ as, value, text }, index) => ({
+      as,
+      text: value === undefined ? null : (shown.values[index] ?? null),
+      isKept: canKeep(value, answer) && this.answers.keep(as, text, answer.url),
+    }));
+    const isWhole = (answer.end === "closed" || answer.end === "marker") && !answer.isCut;
     const content = clipText(answerOf(answer, shown, parts), MAX_PAGE_TEXT_CHARS + MAX_URL_CHARS);
     return { content, note: `status ${String(answer.status)}${isWhole ? "" : ", partial"}`, status: answer.end === "timeout" ? "failed" : "done" };
   }
 
-  /** Keeps a value for the `answer` references. Whether it was. */
-  private keep(name: string, value: string, url: string): boolean {
-    this.answers.delete(name); // An older one must not stand for it.
-    if (value === "" || value.length > MAX_ANSWER_CHARS) {
-      return false;
+  /** Tells the trace of a request that worked. Of one that did not, only when it may have done something. */
+  private async recordRequest({ driver, facts }: Look, { status, end, isCut }: Answer, step: RequestStep): Promise<void> {
+    const { trace } = this.deps;
+    const source = driver ?? this.gate.driver();
+    // What a replay would fail on is not a step.
+    if (status < 200 || status > 299 || end === "timeout" || isCut) {
+      trace.forgetAnswers(step.extract.map(({ as }) => as));
+      const isRefused = status >= 400 && status < 500 && status !== 408;
+      if (!isRefused && mayChange(step.request, facts.pageUrl, facts.accounts)) {
+        trace.uncertain();
+      }
+    } else if (!trace.isBlocked && (await source.network.holdsSecret(requestTexts(step)).catch(() => true))) {
+      trace.heldSecret();
+    } else {
+      trace.add(step, pageOf(source));
     }
-    this.answers.set(name, { value, origin: new URL(url).origin });
-    const [oldest] = this.answers.keys();
-    if (this.answers.size > MAX_ANSWERS && oldest !== undefined) {
-      this.answers.delete(oldest);
-    }
-    return true;
   }
 
   private async open(url: string): Promise<void> {
@@ -553,13 +555,18 @@ function detailOf(detail: SeenDetail): string {
   return `${summaryOf(detail, MAX_URL_CHARS)}${note}${visible(parts.map(([name = "", text = ""]) => `\n\n${name}:\n${text}`).join(""))}`;
 }
 
-/** `undefined`: the answer is not JSON, or has nothing there. */
-function valueAt(text: string, path: string): Json | undefined {
-  try {
-    return extract(JSON.parse(text) as Json, path);
-  } catch {
-    return undefined;
-  }
+/** The request as a step: what it reads is what was found. */
+function stepOf({ request, extract, endMarker, timeoutMs }: RequestCall, { contentType }: Answer, json: Json | undefined): RequestStep {
+  const found = valuesAt(json, extract).flatMap(({ path, as, value }) => (value === undefined ? [] : [{ path, as }]));
+  const isJson = json !== undefined && ((typeof json === "object" && json !== null) || /json/iu.test(contentType));
+  const wait = Math.max(MIN_ANSWER_MS, Math.round(timeoutMs));
+  return {
+    do: "request",
+    request,
+    answer: found.length > 0 || isJson ? "json" : "text",
+    extract: found,
+    ...(endMarker === null && wait === DEFAULT_ANSWER_MS ? {} : { stream: { endMarker, timeoutMs: wait } }),
+  };
 }
 
 interface Part {

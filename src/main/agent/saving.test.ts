@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { SaveChoices } from "../../shared/cleanup";
-import { LibraryError, type LibraryStep, type Target } from "../../shared/library";
+import { LibraryError, type LibraryStep, parseEntry, type Target } from "../../shared/library";
 import type { Trace } from "../../shared/trace";
-import { draftOf, entryOf, mergeCleanup, stepsForModel } from "./saving";
+import { draftOf, entryOf, mergeCleanup, shownStep, stepsForModel } from "./saving";
 
 const SHOP = "https://shop.example";
 const ROW: Target = { role: "button", name: "Edit", within: ["Orders"], frame: SHOP, row: "#1 {{x}} Ann Paid" };
@@ -179,5 +179,53 @@ describe("mergeCleanup", () => {
     ]) {
       expect(() => mergeCleanup(TRACE, choose(), propose(bad)), JSON.stringify(bad)).toThrow(LibraryError);
     }
+  });
+});
+
+describe("a request", () => {
+  const REQUEST: LibraryStep = {
+    do: "request", answer: "json", extract: [{ path: "data.orders", as: "orders" }], stream: { endMarker: "[DONE]", timeoutMs: 90_000 },
+    request: {
+      method: "GET", url: `${SHOP}/api/orders?from=2026-01-01&note=a%E2%80%AEb`, headers: { accept: "text/html", "x-csrf-token": "" }, body: null,
+      holes: [{ at: "/headers/x-csrf-token", value: { ref: "meta", name: "csrf-token" } }],
+    },
+  };
+  const trace: Trace = { steps: [{ do: "open", url: `${SHOP}/` }, REQUEST, { do: "read", target: null, as: "page", settled: true }], rowCells: [[], [], []], blocked: null, needsUser: false };
+  const FROM = { step: 1, field: "/query/0", part: "2026-01-01", name: "from" };
+  const ACTION = { ...NAMED, kind: "action" } as const;
+
+  it("is saved as version 2, never as a test", () => {
+    const entry = entryOf(trace, choose({ params: [FROM] }), ACTION);
+    expect(entry).toMatchObject({ version: 2, params: [{ name: "from", default: "2026-01-01" }] });
+    expect(parseEntry(JSON.parse(JSON.stringify(entry)))).toEqual(entry);
+    expect(() => entryOf(trace, choose(), NAMED)).toThrow("A test cannot send requests.");
+    expect(entryOf(trace, choose({ drop: [1] }), NAMED).version).toBe(2); // A read that waits.
+    expect(entryOf(trace, choose({ drop: [1, 2] }), NAMED).version).toBe(1);
+  });
+
+  it("shows its method, its address, every field, and references by their name", () => {
+    const step = draftOf(trace, choose({ params: [FROM] }), []).steps[1];
+    expect(step).toMatchObject({ label: "Send GET", address: [{ text: `${SHOP}/api/orders?from=`, isParam: false }, { text: "from", isParam: true }, { text: "&note=a%E2%80%AEb", isParam: false }] });
+    expect(step?.values).toEqual([
+      { field: "/path/0", label: "path", parts: [{ text: "api", isParam: false }], part: "api" },
+      { field: "/path/1", label: "path", parts: [{ text: "orders", isParam: false }], part: "orders" },
+      { field: "/query/0", label: "from", parts: [{ text: "from", isParam: true }], part: null },
+      { field: "/query/1", label: "note", parts: [{ text: "a\ufffdb", isParam: false }], part: "a\u202eb" },
+      { field: "/headers/accept", label: "accept", parts: [{ text: "text/html", isParam: false }], part: "text/html" },
+      { field: "/headers/x-csrf-token", label: "x-csrf-token", parts: [], part: null, source: "from the page: meta “csrf-token”" },
+    ]);
+    expect(step?.where).toContain("data.orders as “orders”");
+    expect(step?.where).toContain("[DONE]");
+    expect(step?.where).toContain("90 s");
+    expect(draftOf(trace, choose(), []).steps[2]?.label).toContain("stops changing");
+    expect(shownStep(REQUEST)).toMatchObject({ label: "Send GET", address: [{ isParam: false }] });
+  });
+
+  it("gives the model its fields by their place, and takes a parameter for one", () => {
+    const steps = JSON.parse(stepsForModel(trace, choose({ params: [FROM] }))) as object[];
+    expect(steps[1]).toMatchObject({ step: 1, do: "request", method: "GET", fields: expect.arrayContaining([{ field: "/query/0", label: "from", value: "{from}" }, { field: "/path/1", label: "path", value: "orders" }]) as unknown });
+    expect(JSON.stringify(steps)).not.toContain("2026-01-01");
+    expect(mergeCleanup(trace, choose(), { drop: [], params: [FROM] }).params).toEqual([FROM]);
+    expect(() => mergeCleanup(trace, choose(), { drop: [], params: [{ ...FROM, part: "2026" }] })).toThrow(LibraryError);
   });
 });

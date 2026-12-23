@@ -41,8 +41,8 @@ class ScriptedModel extends BaseChatModel {
     this.descriptions = tools.map((t) => (t as { description: string }).description).join("\n");
     const cleanup = tools.find((t) => (t as { name: string }).name === "propose_cleanup");
     if (cleanup !== undefined) {
-      const schema = z.toJSONSchema((cleanup as { schema: z.ZodType }).schema) as unknown as { properties: { params: { items: { properties: { field: { enum: unknown } } } } } };
-      this.fields = schema.properties.params.items.properties.field.enum;
+      const schema = z.toJSONSchema((cleanup as { schema: z.ZodType }).schema) as unknown as { properties: { params: { items: { properties: { field: { description?: string } } } } } };
+      this.fields = schema.properties.params.items.properties.field.description;
     }
     return this;
   }
@@ -421,7 +421,8 @@ describe("cleanup message", () => {
   test("never speaks to the model of the text of a row", async () => {
     const { port, model } = clean([[{ name: "propose_cleanup", args: {} }]]);
     await port.waitFor("cleaned");
-    expect(model.fields).toEqual(["url", "text", "value"]);
+    expect(model.fields).toContain("url, text or value");
+    expect(model.fields).not.toContain("row"); // The main process refuses it too.
   });
 
   test("is an error when the model does not use the tool", async () => {
