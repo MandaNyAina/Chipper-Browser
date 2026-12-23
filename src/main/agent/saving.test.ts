@@ -95,8 +95,8 @@ describe("draftOf", () => {
   });
 
   it("says which openings ask on every run, by their place in the recording", () => {
-    const steps: LibraryStep[] = [{ do: "open", url: `${SHOP}/` }, { do: "scroll", direction: "up" }, { do: "open", url: "https://b.example/?q=1" }];
-    const draft = draftOf({ ...TRACE, steps, rowCells: [[], [], []] }, choose({ drop: [1] }), []);
+    const steps: LibraryStep[] = [{ do: "open", url: `${SHOP}/` }, { do: "scroll", direction: "up" }, { do: "open", url: "https://b.example/" }];
+    const draft = draftOf({ ...TRACE, steps, rowCells: [[], [], []] }, choose({ drop: [1] }), ["shop.example"]);
     expect(draft.steps.map(({ asks }) => asks)).toEqual([false, false, true]);
   });
 

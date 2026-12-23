@@ -7,7 +7,7 @@
  * is ever tried twice.
  */
 
-import { type Entry, fill, type LibraryStep, putsValueInPath, type RunResult, type Target } from "../../shared/library";
+import { type Entry, fill, type LibraryStep, isFixed, putsValueInPath, type RunResult, type Target } from "../../shared/library";
 import { shownText } from "../../shared/target";
 import { type BrowserDriver, type Inspected, mayHaveHappened, Refusal, UncertainError } from "./driver";
 import { type AgentTab, Gate, type GateDeps, loadFailure, messageOf, RefusedError, type RunControl, StoppedError, TabClosedError } from "./gate";
@@ -175,7 +175,7 @@ class Replay {
   private async perform(step: LibraryStep, template: LibraryStep): Promise<void> {
     switch (step.do) {
       case "open":
-        return this.open(step.url, template.do === "open" && putsValueInPath(template.url));
+        return this.open(step.url, template.do === "open" ? template.url : step.url);
       case "back":
         await this.run.resumed();
         this.throwIfUsed();
@@ -198,13 +198,18 @@ class Replay {
     }
   }
 
-  private async open(url: string, isComposed: boolean): Promise<void> {
+  private async open(url: string, template: string): Promise<void> {
     const call: Action = { name: "open_url", url };
     await this.gate.pass(call, unseen, () => {
       const look = this.gate.lookAtAddress(url);
+      const { origin } = new URL(url);
+      const isNew = !look.facts.visitedOrigins.includes(origin);
+      // A fixed address was not composed by anyone now: its query alone is no reason to ask.
+      if (isFixed(template)) {
+        return Promise.resolve({ ...look, facts: { ...look.facts, visitedOrigins: [...look.facts.visitedOrigins, origin] } });
+      }
       // The policy only sees data after the path. A value in the path tells the site as much.
-      const isNew = !look.facts.visitedOrigins.includes(new URL(url).origin);
-      return Promise.resolve(isComposed && isNew ? this.gate.lookAtAddress(url, { modelFlaggedSensitive: true }) : look);
+      return Promise.resolve(putsValueInPath(template) && isNew ? this.gate.lookAtAddress(url, { modelFlaggedSensitive: true }) : look);
     });
     const { length: takeovers } = this.run.takeovers;
     const { driver } = this.deps.tab() ?? this.deps.openTab();

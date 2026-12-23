@@ -11,7 +11,7 @@ import { decide } from "./agent-policy";
 import { isAccountHost } from "./agent-config";
 import {
   type Entry, escapeTemplate, fill, isParamName, LibraryError, type LibraryStep, MAX_NAME_CHARS, MAX_PARAMS, MAX_STEPS, parseEntry,
-  putsValueInPath, templateParts,
+  isFixed, putsValueInPath, templateParts,
 } from "./library";
 
 /** `part`, as it reads in a field of a step, becomes `{name}`, everywhere in that field. */
@@ -180,7 +180,9 @@ export function opensThatAsk(steps: readonly LibraryStep[], params: Params, acco
     }
     const { origin } = new URL(url);
     const { verdict } = decide({
-      kind: "open_url", pageUrl: null, targetUrl: url, element: null, key: null, visitedOrigins: visited,
+      kind: "open_url", pageUrl: null, targetUrl: url, element: null, key: null,
+      // A fixed address is opened without that question, as the replay does.
+      visitedOrigins: isFixed(step.url) ? [...visited, origin] : visited,
       taintedOrigins: visited.filter((one) => isAccountHost(new URL(one).hostname, accounts)),
       accounts,
       // As the replay does.

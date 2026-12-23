@@ -134,9 +134,9 @@ describe("parseChoices", () => {
 describe("opensThatAsk", () => {
   const open = (url: string): LibraryStep => ({ do: "open", url });
 
-  it("an address with a query, or a value in its path, on a site not opened before", () => {
-    const steps = [open(`${SHOP}/`), open(`${SHOP}/a?x={v}`), open(`${SHOP}/{v}`), open("https://b.example/?q=1"), open("https://c.example/{v}"), open("https://d.example/a")];
-    expect(opensThatAsk(steps, [{ name: "v" }], [])).toEqual([3, 4]);
+  it("a value put in an address of a site not opened before, never a fixed address", () => {
+    const steps = [open(`${SHOP}/`), open(`${SHOP}/a?x={v}`), open(`${SHOP}/{v}`), open("https://b.example/?q=1"), open("https://c.example/?x={v}"), open("https://d.example/a")];
+    expect(opensThatAsk(steps, [{ name: "v" }], [])).toEqual([4]);
   });
 
   it("an address outside an account that was opened", () => {

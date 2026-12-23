@@ -397,6 +397,13 @@ describe("the approval gate", () => {
     expect(driver.done).toEqual([`open ${SHOP}/`]);
   });
 
+  it("opens a fixed address that has a query or a fragment without asking", async () => {
+    for (const url of [`${SHOP}/products?page=2`, `${SHOP}/#/reports`, `${SHOP}/a?q={{x}}`]) {
+      run = newRun();
+      expect((await played([{ do: "open", url }])).status).toBe("passed");
+    }
+  });
+
   it("asks before a value is put in the address of a site not visited yet, in its path too", async () => {
     for (const url of [`${SHOP}/?q={x}`, `${SHOP}/{x}`]) {
       run = newRun();

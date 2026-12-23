@@ -169,6 +169,11 @@ export function putsValueInPath(template: string): boolean {
   return placeholders(template.split(/[?#]/u, 1)[0] ?? "").length > 0;
 }
 
+/** An address written whole in the file: nothing is put into it when it is opened. */
+export function isFixed(template: string): boolean {
+  return placeholders(template).length === 0;
+}
+
 export function isParamName(name: string): boolean {
   return PARAM_NAME.test(name) && name !== "__proto__";
 }

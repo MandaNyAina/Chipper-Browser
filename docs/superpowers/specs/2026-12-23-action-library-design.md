@@ -120,3 +120,4 @@ Elles complètent ou remplacent les sections ci-dessus.
 
 ## Laissé à l'implémentation
 Noms de modules, forme exacte des messages, mise en page de `chipper://library`, bornes précises.
+- **Adresse fixe** (décision du 2026-12-23) : au rejeu, une adresse sans paramètre n'est pas traitée comme composée ; les autres règles s'appliquent.
