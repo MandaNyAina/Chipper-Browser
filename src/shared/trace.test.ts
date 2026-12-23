@@ -99,6 +99,23 @@ describe("what is written", () => {
     expect(JSON.stringify(recorder.trace())).not.toMatch(/sk-ant|ghp_|eyJ/u);
   });
 
+  it.each<[string, string]>([
+    ["a key after a line break", `token:\n${GITHUB}`],
+    ["a key after a tab", `token:\t${GITHUB}`],
+    ["a signed token after a line break", `a\r\n${JWT}`],
+    ["a card number after a line break", "card:\n4111111111111111"],
+    ["a card number after a tab", "card:\t4111 1111 1111 1111"],
+    ["a key after an encoded line break", `token:%0A${GITHUB}`],
+    ["the same beside a broken escape", `100% token:%0A${GITHUB}`],
+    ["an encoded card number", "4111%201111%201111%201111"],
+  ])("%s blocks", (_name, text) => {
+    for (const step of [{ do: "type", target, text }, { do: "select", target, value: text }, { do: "click", target: { ...target, within: [text] } }] as const) {
+      const recorder = opened();
+      recorder.add(step, at("/"));
+      expect(recorder.trace()).toMatchObject({ steps: [open("/")], blocked: expect.stringMatching(/^Step 2: /u) as string });
+    }
+  });
+
   it.each(["/sk-sk/hotely-v-bratislave", "/risk-management-software-2026", "/task-list-for-the-week-12345"])("an ordinary path does not block: %s", (path) => {
     const recorder = new TraceRecorder();
     recorder.add(open(path), at(path));

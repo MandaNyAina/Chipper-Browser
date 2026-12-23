@@ -72,8 +72,21 @@ function decoded(text: string): string {
   try {
     return decodeURIComponent(text);
   } catch {
-    return text;
+    // One broken escape must not hide the others.
+    return text.replace(/%([0-7][0-9a-f])/giu, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)));
   }
+}
+
+/** Every string in a step, its element's included, each as it is. */
+function stringsOf(value: unknown): string[] {
+  if (typeof value === "string") {
+    return [value];
+  }
+  return typeof value === "object" && value !== null ? Object.values(value).flatMap(stringsOf) : [];
+}
+
+function holdsSecret(text: string): boolean {
+  return [text, decoded(text)].some((one) => KEY.test(one) || holdsCard(one));
 }
 
 /** Whether an address holds a credential, by the names of its parameters. */
@@ -101,7 +114,7 @@ function written(step: LibraryStep): LibraryStep | { readonly reason: string } {
       return { reason: INVALID };
     }
     const url = new URL(step.url);
-    if (holdsCredential(url) || url.username !== "" || url.password !== "" || holdsCard(url.href) || holdsCard(decoded(url.href))) {
+    if (holdsCredential(url) || url.username !== "" || url.password !== "" || holdsSecret(url.href)) {
       return { reason: SECRET };
     }
     result = { ...step, url: escapeTemplate(url.href) };
@@ -110,13 +123,7 @@ function written(step: LibraryStep): LibraryStep | { readonly reason: string } {
   } else if (step.do === "select") {
     result = { ...step, value: escapeTemplate(step.value) };
   }
-  const text = step.do === "type" || step.do === "expect" ? step.text : step.do === "select" ? step.value : "";
-  if (holdsCard(text)) {
-    return { reason: SECRET };
-  }
-  // Every string of the step, its element's included.
-  const all = JSON.stringify(step);
-  if (KEY.test(all) || KEY.test(decoded(all))) {
+  if (stringsOf(step).some(holdsSecret)) {
     return { reason: SECRET };
   }
   try {
