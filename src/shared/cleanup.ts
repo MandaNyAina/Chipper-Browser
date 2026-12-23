@@ -187,7 +187,7 @@ export function opensThatAsk(steps: readonly LibraryStep[], params: Params, acco
       accounts,
       // As the replay does.
       modelFlaggedSensitive: putsValueInPath(step.url) && !visited.includes(origin),
-      total: null, totalUnknown: true, allowLoopback: true,
+      total: null, totalUnknown: true, request: null, allowLoopback: true,
     });
     visited.push(origin);
     return verdict === "ask" ? [index] : [];

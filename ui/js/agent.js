@@ -18,6 +18,8 @@ const REASONS = {
   "composed-url": "This address was put together by the agent",
   "form-submit": "This submits a form",
   "unknown-control": "It is not clear what this control does",
+  "unseen-request": "The page was not seen sending this request",
+  "unseen-reference": "The page was not seen sending this secret there",
   memory: "The agent wants to remember this",
 };
 /** No agent chose anything during a replay. */

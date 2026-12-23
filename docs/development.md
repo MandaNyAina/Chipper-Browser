@@ -84,6 +84,11 @@ Seen with Electron 45.8.2 by `npm run e2e:requests`, which fails when one of the
 | 11 | Cookies | `Network.getCookies` gives HttpOnly values, but only the cookies of the page's address: one with `Path=/api` is missing unless that address is in `urls`. `session.cookies.get({})` gives them all, HttpOnly included. |
 | 12 | Stopping while a request is paused | `Fetch.disable`, and detaching the debugger, **let a paused request leave**. Refusing it with `failRequest`, aborting the page's `fetch`, waiting for it to settle and only then disabling keeps it in, also when the redirect had not come yet. |
 
+`src/main/agent/request-sender.ts` rests on this. A request of the agent is a `fetch` of the isolated
+world; interception is on from before it starts until its headers came, or until it was refused, aborted
+and settled. While a page does not answer, interception stays on and the next request of that tab waits.
+Closing a tab waits for that end, 5 s at most, only when a request is on its way.
+
 ## Ad engine: timing, cost and failure policy
 
 - Start: `ads.start()` reads the cache (a few ms) and runs in parallel with the other stores;

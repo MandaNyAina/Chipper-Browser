@@ -58,7 +58,7 @@ class FakeLink implements AgentLink {
 
 /** One page of plain data. A token is good once, for the element as it was inspected. */
 class FakeDriver implements BrowserDriver {
-  readonly network: PageNetwork = { list: () => Promise.resolve([]), detail: () => Promise.resolve(null), sources: () => [] };
+  readonly network: PageNetwork = { list: () => Promise.resolve([]), detail: () => Promise.resolve(null), sources: () => [], prepare: () => Promise.reject(new Error("no request")), send: () => Promise.reject(new Error("no request")), shown: () => Promise.reject(new Error("no request")), stop: () => null };
   url = "about:blank";
   frames: string[] = [];
   text = "Hello";

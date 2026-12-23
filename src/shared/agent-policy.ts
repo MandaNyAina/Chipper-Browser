@@ -11,6 +11,7 @@ import { searchUrl } from "./address";
 import { isAccountHost } from "./agent-config";
 import type { ActionFacts, Amount, ApprovalRule, AskReason, Decision, ElementFacts } from "./agent-types";
 import { isPublicIconHost } from "./favicon";
+import { decideRequest } from "./request-policy";
 import { plainWords } from "./text";
 
 /** Longest name, role or path a rule may hold. */
@@ -258,6 +259,16 @@ function namedAction(facts: ActionFacts, { page, links }: Destination): "purchas
   return facts.modelFlaggedSensitive || [label, ...addresses].some((text) => names(WRITE, text, onAccount)) ? "write" : null;
 }
 
+/** Purchase or write, when an address that a request goes to names one. `page` is the one that sends it. */
+export function namedAddress(url: URL, page: URL | null, accounts: readonly string[]): "purchase" | "write" | null {
+  if (isDefaultSearch(url)) {
+    return null;
+  }
+  const onAccount = page !== null && isAccountHost(page.hostname, accounts);
+  const text = addressText(url);
+  return names(PURCHASE, text, onAccount) ? "purchase" : names(WRITE, text, onAccount) ? "write" : null;
+}
+
 /** Whether a label may not read as it is written: mixed alphabets, or characters nobody sees. */
 function isDisguised(label: string): boolean {
   const text = label.replace(EMOJI, "");
@@ -334,6 +345,9 @@ export function decide(facts: ActionFacts): Decision {
   const { element, kind } = facts;
   if (kind === "remember") {
     return ask("memory");
+  }
+  if (kind === "request") {
+    return decideRequest(facts);
   }
   const destination = destinationOf(facts);
   if (destination === null) {
@@ -413,8 +427,8 @@ function ruleTarget(facts: ActionFacts, reason: AskReason): RuleTarget | null {
   }
   const destination = destinationOf(facts);
   const { kind, element } = facts;
-  if (destination === null || kind === "select" || kind === "type" || (kind === "press_key" && facts.key !== "Enter")) {
-    return null; // A rule does not say which value, text or key it is about.
+  if (destination === null || kind === "request" || kind === "select" || kind === "type" || (kind === "press_key" && facts.key !== "Enter")) {
+    return null; // A rule does not say which value, text, key or request it is about.
   }
   const { page, links, follows } = destination;
   if (reason !== "purchase" && mayPay(facts, destination)) {

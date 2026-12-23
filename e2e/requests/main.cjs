@@ -1,6 +1,6 @@
 // Asks a real Electron how the Chrome DevTools Protocol behaves where the requests feature rests on it.
 // `npm run e2e:requests`: one line per probe with what was seen, exit code 1 when one is not as
-// written in docs/development.md. The last ones check our own modules on the same site. Local pages only, and the window stays off the screen.
+// written in docs/development.md. From 13 on they check our own modules on the same site. Local pages only, and the window stays off the screen.
 "use strict";
 
 const { app, BaseWindow, WebContentsView, session } = require("electron");
@@ -666,7 +666,7 @@ async function run() {
     const view = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false, ...AGENT_VIEW_PREFERENCES } });
     window.contentView.addChildView(view);
     view.setBounds({ x: 0, y: 0, width: 900, height: 700 });
-    const control = controlTab(view.webContents, () => false, () => undefined, true);
+    const control = controlTab(view.webContents, { isListed: () => false, isAd: (url) => new URL(url).pathname === "/ad" }, () => undefined, true);
     try {
       await control.driver.open(home + path);
       return await body({ control, network: control.driver.network, js: (code) => view.webContents.executeJavaScript(code) });
@@ -741,6 +741,123 @@ async function run() {
         },
         seen: { urls: list.map(({ url }) => url), note: after?.note },
       };
+    }));
+
+  // --- Sending ---
+
+  const { parseRequest } = require("../../dist/shared/request.js");
+  const HOLE = { headers: { "x-csrf-token": "" }, holes: [{ at: "/headers/x-csrf-token", value: { ref: "meta", name: "csrf-token" } }] };
+  const sender = (network) => async (path, { signal = new AbortController().signal, timeoutMs = 5000, endMarker = null, ...more } = {}) => {
+    const start = log.length;
+    let facts = null;
+    let result;
+    try {
+      const prepared = await network.prepare(parseRequest({ method: "GET", url: path.startsWith("http") ? path : home + path, ...more }), new Map());
+      facts = prepared.facts;
+      result = await network.send(prepared.token, { timeoutMs, endMarker, signal, accounts: ["localhost", "127.0.0.1"] });
+    } catch (error) {
+      result = { error: error.message };
+    }
+    await sleep(150); // For what would leave late.
+    return { ...result, facts, reached: log.slice(start).map(({ method, host, url }) => `${method} ${host.split(":")[0]}${url}`) };
+  };
+
+  await probe(15, "a read from the page, with its token by reference", () =>
+    withAgentTab("/app.html", async ({ network, js }) => {
+      const send = sender(network);
+      await js("loaded");
+      const read = await send("/api/orders?from=2026-01-01", HOLE);
+      const shown = await network.shown(read, []);
+      const newQuery = await send("/api/orders?other=1", HOLE);
+      const bare = await send("/api/orders?from=2026-01-01");
+      const followed = await send("/redirect/same", HOLE);
+      const post = await send("/api/echo", { method: "POST", body: { type: "json", value: { a: "é" } } });
+      const marked = await send("/api/stream-marker", { endMarker: "[DONE]" });
+      const cut = await send("/api/big?bytes=1500000");
+      const ours = (await network.list()).filter(({ url }) => url.includes("other=1") || url.includes("chipper"));
+      return {
+        expect: {
+          "the list is read": read.status === 200 && JSON.parse(read.text).orders.length > 0 && read.end === "closed",
+          "as the page sends it": read.facts?.wasSeen === true && read.facts.unseen.length === 0,
+          "once": read.reached.join() === "GET localhost/api/orders?from=2026-01-01",
+          "the answer can be shown": shown.text?.includes("orders") === true,
+          "a new query name was not seen": newQuery.facts?.wasSeen === false && newQuery.status === 200,
+          "without the token the site refuses": bare.status === 403,
+          "a redirect on the site is followed": followed.status === 200 && followed.url === `${home}/api/orders`,
+          "a body is compared and sent": post.status === 200 && logged("/api/echo").at(-1)?.body === '{"a":"é"}',
+          "a stream ends at its marker": marked.end === "marker" && marked.text.includes("two"),
+          "a long answer is cut": cut.isCut === true && cut.text.length === MIB,
+          "ours are not recorded as the page's": ours.length === 0,
+        },
+        seen: { read, newQuery: newQuery.status, bare: bare.status, followed, post, marked, cut: cut.text?.length },
+      };
+    }));
+
+  await probe(16, "what must not leave does not", () =>
+    withAgentTab("/app.html", async ({ network, js }) => {
+      const send = sender(network);
+      await js("loaded");
+      const before = logged("/api/orders", `127.0.0.1:${port}`).length; // Of the probes before.
+      const hop = await send("/redirect/other");
+      const fragment = await send("/redirect/fragment");
+      const ad = await send("/ad");
+      const filter = await send("/blocked");
+      const away = await send(`${other}/api/orders`, HOLE);
+      const stopper = new AbortController();
+      setTimeout(() => stopper.abort(), 150);
+      const stopped = await send("/redirect/slow", { signal: stopper.signal });
+      await sleep(600);
+      const late = logged("/api/orders", `127.0.0.1:${port}`).length - before;
+      const pageStill = await js(`fetch("/api/echo?after").then((answer) => answer.status)`);
+      return {
+        expect: {
+          "a hop to another origin": hop.reached.join() === "GET localhost/redirect/other" && hop.error?.includes("another site") === true,
+          "nor with another fragment": fragment.reached.join() === "GET localhost/redirect/fragment",
+          "an address of the ad engine": ad.reached.length === 0 && ad.error?.includes("ad blocker") === true,
+          "one that the browser filters": filter.reached.length === 0 && filter.error !== undefined,
+          "a secret to another site": away.reached.length === 0 && away.error?.includes("another site") === true,
+          "a hop after Stop": stopped.reached.join() === "GET localhost/redirect/slow" && late === 0,
+          "the page still works": pageStill === 200,
+        },
+        seen: { hop, fragment, ad, filter, away, stopped, late },
+      };
+    }));
+
+  await probe(17, "the service worker does not answer us", () =>
+    withAgentTab("/sw.html", async ({ network, js }) => {
+      await js("ready");
+      const byPage = await js(`fetch("/api/echo?page").then((answer) => answer.text())`);
+      const ours = await sender(network)("/api/echo?ours");
+      const seen = await js(`fetch("/worker-log").then((answer) => answer.json())`);
+      return {
+        expect: {
+          "it answers the page": byPage === "from-worker",
+          "ours reaches the site": ours.status === 200 && ours.text.includes("size") && ours.reached.join() === "GET localhost/api/echo?ours",
+          "it sees nothing of ours": !seen.some((line) => line.includes("ours")),
+        },
+        seen: { byPage, ours, seen },
+      };
+    }));
+
+  await probe(18, "a page whose CSP allows no request", () =>
+    withAgentTab("/csp.html", async ({ network }) => {
+      const ours = await sender(network)("/api/echo?csp");
+      return { expect: { "it fails": ours.error !== undefined, "it is told as not sent": ours.error?.includes("nothing was sent") === true, "nothing leaves": ours.reached.length === 0 }, seen: ours };
+    }));
+
+  await probe(19, "closing during a request", () =>
+    withAgentTab("/app.html", async ({ control, network, js }) => {
+      await js("loaded");
+      const start = log.length;
+      const sending = sender(network)("/redirect/slow");
+      await until("the request to leave", () => log.length > start);
+      const stopping = control.stopSending();
+      await stopping;
+      const result = await sending;
+      await sleep(600);
+      // But for the browser itself, which may look for a new version of a worker.
+      const reached = log.slice(start).map(({ host, url }) => host.split(":")[0] + url).filter((line) => !line.endsWith("/sw.js"));
+      return { expect: { "there was one to stop": stopping !== null, "it is stopped": result.error?.includes("stopped") === true, "the hop never leaves": reached.join() === "localhost/redirect/slow" }, seen: { result, reached } };
     }));
 
   site.close();

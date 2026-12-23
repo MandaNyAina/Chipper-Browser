@@ -182,7 +182,7 @@ describe("serveAgent", () => {
     expect([...model.offered].sort()).toEqual(
       [
         "ask_user", "click", "expect", "go_back", "list_actions", "list_requests", "ls", "open_url", "press_key", "read", "read_file", "read_request", "read_text",
-        "remember", "run_action", "save_report", "screenshot", "scroll", "select", "snapshot", "type", "wait",
+        "remember", "request", "run_action", "save_report", "screenshot", "scroll", "select", "snapshot", "type", "wait",
       ].sort(),
     );
     const results = toolMessages(model);

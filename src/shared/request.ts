@@ -623,6 +623,46 @@ export function fillRequest(spec: RequestSpec, values: Readonly<Record<string, s
   return filled;
 }
 
+/** A request as it leaves, its references replaced by their values. It holds secrets: never told, never kept. */
+export interface ResolvedRequest {
+  readonly method: Method;
+  readonly url: string;
+  /** With the type of the body. */
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string | null;
+}
+
+/** `values`: what each hole takes, by its place. They come from the page, and are checked like the rest. */
+export function resolveRequest(spec: RequestSpec, values: ReadonlyMap<string, string>): ResolvedRequest {
+  let result: RequestSpec = { ...spec, holes: [] };
+  for (const hole of spec.holes) {
+    const place = placeOf(hole.at);
+    const value = values.get(hole.at);
+    if (!("value" in hole) || value === undefined || (place?.in !== "headers" && place?.in !== "body")) {
+      throw new RequestError("A part of the request has no value.");
+    }
+    result = withValue(result, place, place.in === "headers" ? headerValue(value) : text(value));
+  }
+  const headers = headersOf(result.headers);
+  const { body } = result;
+  const sent = body === null ? null : bodyText(body);
+  if (sent !== null && Buffer.byteLength(sent) > MAX_BODY_BYTES) {
+    throw new RequestError("The body is larger than 48 KiB.");
+  }
+  if (body !== null) {
+    // Told, or `fetch` would call it plain text.
+    headers["content-type"] ??= body.type === "json" ? "application/json" : body.type === "form" ? FORM : body.contentType;
+  }
+  return { method: spec.method, url: spec.url, headers, body: sent };
+}
+
+/** A place as `RequestRecorder.hasSentValue` takes it: a field of a form by its name, as the page may order them otherwise. */
+export function sentPlace(spec: RequestSpec, at: string): string {
+  const place = placeOf(at);
+  const name = spec.body?.type === "form" && place?.in === "body" ? bodyNameOf(spec, place.keys) : null;
+  return name === null ? at : pointer("body", name);
+}
+
 // --- Fields ---
 
 export interface RequestField {

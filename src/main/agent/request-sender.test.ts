@@ -1,0 +1,677 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parseRequest, type RequestRef, type ResolvedRequest } from "../../shared/request";
+import { UncertainError } from "./errors";
+import type { Frame } from "./frames";
+import type { RequestState } from "./page-library";
+import { type Answer, type Answers, RequestSender, type SenderDeps, type SendOptions } from "./request-sender";
+
+const SITE = "https://shop.example.com";
+const PAGE = `${SITE}/app`;
+const API = `${SITE}/api/list`;
+const TOKEN = "csrf-83ab6d20c4";
+const META = { ref: "meta", name: "csrf-token" } as const;
+const FRAME = { frameId: "main" } as Frame;
+
+interface Pause {
+  readonly requestId: string;
+  readonly networkId?: string;
+  readonly redirectedRequestId?: string;
+  readonly request: { url: string; method: string; headers: Record<string, string>; urlFragment?: string; postData?: string; hasPostData?: boolean };
+}
+
+/** The browser and the page, as far as the sender sees them. What leaves for the network is in `left`. */
+class FakeBrowser implements SenderDeps {
+  readonly log: string[] = [];
+  readonly left: string[] = [];
+  /** Where the site redirects to, one after the other. */
+  hops: string[] = [];
+  /** Changes the pause of the request before it is told. `null`: no pause. */
+  alter: (pause: Pause) => Pause | null = (pause) => pause;
+  /** Called when a command comes, before it is done. */
+  before: (method: string) => void | Promise<void> = () => undefined;
+  /** Whether the site answers what reached it. */
+  answers = true;
+  meta: string | null = TOKEN;
+  postData: string | null = null;
+  url = PAGE;
+  isCurrentDocument = true;
+  blocked: "blocklist" | "ads" | null = null;
+  accounts: readonly string[] = [];
+  /** `origin place value`, as the page sent them. */
+  seen = new Set<string>();
+  sentHeaders = new Map<string, string>();
+  cookieOrigins = new Set<string>();
+  request: (ResolvedRequest & { credentials: string }) | null = null;
+  state: RequestState | null = null;
+  text = '{"list":[1]}';
+  sender!: RequestSender;
+  private readonly waiting = new Map<string, { readonly url: string; readonly resume: () => void }>();
+  private isOn = false;
+  private count = 0;
+  private fragment = "";
+
+  readonly recorder: SenderDeps["recorder"] = {
+    hasSent: () => true,
+    lastHeader: (origin, name) => this.sentHeaders.get(`${origin} ${name}`) ?? null,
+    hasSentValue: (value, origin, at) => this.seen.has(`${origin} ${at} ${value}`),
+    hasSentCookies: (origin) => this.cookieOrigins.has(origin),
+  };
+
+  readonly protocol = {
+    send: async (method: string, params: object = {}): Promise<unknown> => {
+      this.log.push(method);
+      await this.before(method);
+      const { requestId = "" } = params as { requestId?: string };
+      switch (method) {
+        case "Fetch.enable":
+          this.isOn = true;
+          break;
+        case "Fetch.disable":
+          // What the real one does: all that is paused leaves.
+          this.isOn = false;
+          for (const id of [...this.waiting.keys()]) this.leave(id);
+          break;
+        case "Fetch.continueRequest":
+          this.leave(requestId);
+          break;
+        case "Fetch.failRequest":
+          if (!this.waiting.delete(requestId)) throw new Error("Invalid InterceptionId.");
+          if (requestId.startsWith("own")) this.settle({ isFailed: true });
+          break;
+        case "Network.getRequestPostData":
+          if (this.postData === null) throw new Error("No post data available for the request");
+          return { postData: this.postData };
+      }
+      return {};
+    },
+  };
+
+  readonly page: SenderDeps["page"] = {
+    current: () => Promise.resolve({ document: FRAME, url: this.url, pageText: "" }),
+    isCurrent: () => Promise.resolve(this.isCurrentDocument),
+    reference: (_document, kind, name) => Promise.resolve(kind === "meta" && name === "csrf-token" ? this.meta : null),
+    begin: (_document, _id, json) => {
+      this.log.push("begin");
+      const { url, ...request } = JSON.parse(json) as ResolvedRequest & { credentials: string };
+      const [address = "", nonce = ""] = url.split("#");
+      this.fragment = `#${nonce}`;
+      this.request = { ...request, url: address };
+      this.state = { status: null, url: "", contentType: "", isCut: false, isSettled: false, isFailed: false, hasMarker: false };
+      this.go(address, request.method, null);
+      return Promise.resolve();
+    },
+    state: () => Promise.resolve(this.state),
+    text: () => Promise.resolve(this.text),
+    abort: () => {
+      this.log.push("abort");
+      this.settle({ isFailed: true });
+      return Promise.resolve();
+    },
+    forget: () => Promise.resolve(),
+  };
+
+  isAllowed(url: string): boolean {
+    return url.startsWith("https://");
+  }
+  blocks(): "blocklist" | "ads" | null {
+    return this.blocked;
+  }
+  pageUrl(): string {
+    return this.url;
+  }
+
+  /** The browser is about to fetch an address for our request. */
+  go(url: string, method: string, after: string | null): void {
+    const requestId = `own-${String(++this.count)}`;
+    const { headers = {}, body = null } = this.request ?? {};
+    const pause = this.alter({
+      requestId,
+      networkId: "net-own",
+      ...(after === null ? {} : { redirectedRequestId: after }),
+      request: { url, method, headers: { ...headers }, urlFragment: this.fragment, ...(body === null ? {} : { postData: body, hasPostData: true }) },
+    });
+    if (pause !== null) {
+      this.pause(pause, () => {
+        const next = this.hops.shift();
+        if (next !== undefined) {
+          this.go(next, method, requestId);
+        } else if (this.answers) {
+          this.answer(url);
+        }
+      });
+    }
+  }
+
+  answer(url = API, more: Partial<RequestState> = {}): void {
+    this.settle({ status: 200, url, contentType: "application/json", ...more });
+  }
+
+  pause(pause: Pause, resume: () => void = () => undefined): void {
+    this.waiting.set(pause.requestId, { url: `${pause.request.method} ${pause.request.url}`, resume });
+    if (this.isOn) {
+      queueMicrotask(() => {
+        this.sender.onEvent("Fetch.requestPaused", pause, "");
+      });
+    } else {
+      this.leave(pause.requestId);
+    }
+  }
+
+  /** The protocol tells who started a request. */
+  told(requestId: string, initiator: object, method = "OPTIONS"): void {
+    this.sender.onEvent("Network.requestWillBeSent", { requestId, initiator, request: { method } }, "");
+  }
+
+  get isIntercepting(): boolean {
+    return this.isOn;
+  }
+
+  private leave(requestId: string): void {
+    const paused = this.waiting.get(requestId);
+    if (paused === undefined) throw new Error("Invalid InterceptionId.");
+    this.waiting.delete(requestId);
+    this.left.push(paused.url);
+    paused.resume();
+  }
+
+  private settle(more: Partial<RequestState>): void {
+    if (this.state !== null && !this.state.isSettled) this.state = { ...this.state, isSettled: true, ...more };
+  }
+}
+
+let browser: FakeBrowser;
+let sender: RequestSender;
+let stop: AbortController;
+let known: Set<string>;
+
+beforeEach(() => {
+  browser = new FakeBrowser();
+  sender = new RequestSender(browser);
+  browser.sender = sender;
+  stop = new AbortController();
+  known = new Set();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const at = (place: string, value: RequestRef = META): object => ({ at: place, value });
+const WITH_TOKEN = { headers: { "x-csrf-token": "" }, holes: [at("/headers/x-csrf-token")] };
+const prepare = (request: object = {}, answers: Answers = new Map()): ReturnType<RequestSender["prepare"]> =>
+  sender.prepare(parseRequest({ method: "GET", url: API, ...request }), answers, (value) => Promise.resolve(known.has(value)));
+const options = (more: Partial<SendOptions> = {}): SendOptions => ({ timeoutMs: 5000, endMarker: null, signal: stop.signal, accounts: browser.accounts, ...more });
+const send = async (request: object = {}, more: Partial<SendOptions> = {}): Promise<Answer> => sender.send((await prepare(request)).token, options(more));
+const failureOf = async (work: Promise<unknown>): Promise<Error> => work.then(() => new Error("it did not fail"), (error: unknown) => error as Error);
+/** A pause that tells there is a body, and not which one. */
+const withoutBody = ({ request: { url, method, headers, urlFragment = "" }, ...pause }: Pause): Pause => ({ ...pause, request: { url, method, headers, urlFragment, hasPostData: true } });
+const POST = { method: "POST", body: { type: "json", value: { a: 1 } } };
+
+describe("a read", () => {
+  it("is sent and gives its answer", async () => {
+    expect(await send({ headers: { accept: "application/json" } })).toEqual({ status: 200, url: API, contentType: "application/json", text: '{"list":[1]}', end: "closed", isCut: false });
+    expect(browser.left).toEqual([`GET ${API}`]);
+    expect(browser.log).toEqual(["Fetch.enable", "begin", "Fetch.continueRequest", "Fetch.disable"]);
+  });
+
+  it("a token serves once", async () => {
+    const { token } = await prepare();
+    await sender.send(token, options());
+    expect((await failureOf(sender.send(token, options()))).message).toContain("was not checked");
+    expect(browser.left).toHaveLength(1);
+  });
+
+  it("a second send waits for the first", async () => {
+    browser.answers = false;
+    const first = send();
+    await vi.waitFor(() => { expect(browser.left).toHaveLength(1); });
+    browser.answers = true;
+    const second = send({ url: `${API}?second` });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(browser.left).toHaveLength(1);
+    browser.answer();
+    await Promise.all([first, second]);
+    expect(browser.left).toEqual([`GET ${API}`, `GET ${API}?second`]);
+  });
+
+  it("sends cookies to another origin only when the page did", async () => {
+    const url = "https://api.example.com/list";
+    await send({ url });
+    expect(browser.request?.credentials).toBe("same-origin");
+    browser.cookieOrigins.add("https://api.example.com");
+    await send({ url });
+    expect(browser.request?.credentials).toBe("include");
+  });
+
+  it("a page that changed since it was prepared sends nothing", async () => {
+    const { token } = await prepare();
+    browser.isCurrentDocument = false;
+    expect((await failureOf(sender.send(token, options()))).message).toBe("the page changed: nothing was sent");
+    expect(browser.log).toEqual([]);
+  });
+
+  it.each([["ads", "ad blocker"], ["blocklist", "blocklist"]] as const)("an address the ad engine blocks is not sent, nor a listed one: %s", async (by, words) => {
+    browser.blocked = by;
+    const { message } = await failureOf(send());
+    expect(message).toContain(words);
+    expect(message).toContain("nothing was sent");
+    expect(browser.log).toEqual([]);
+  });
+
+  it("one the browser stops before any pause was not sent", async () => {
+    browser.alter = () => {
+      browser.page.abort(FRAME, "").catch(() => undefined);
+      return null;
+    };
+    expect((await failureOf(send())).message).toContain("nothing was sent");
+    expect(browser.isIntercepting).toBe(false);
+  });
+
+  it("an answer without a pause is no success", async () => {
+    browser.alter = () => {
+      browser.answer();
+      return null;
+    };
+    const error = await failureOf(send());
+    expect(error.message).toContain("without being seen to leave");
+    expect(error.message).not.toContain("nothing was sent");
+  });
+
+  it("ends at its marker, and at its time with what came", async () => {
+    browser.answers = false;
+    const marked = send({}, { endMarker: "[DONE]" });
+    await vi.waitFor(() => { expect(browser.left).toHaveLength(1); });
+    browser.answer(API, { isSettled: false, hasMarker: true });
+    expect(await marked).toMatchObject({ end: "marker" });
+    const late = send({}, { timeoutMs: 300 });
+    await vi.waitFor(() => { expect(browser.left).toHaveLength(2); });
+    browser.answer(API, { isSettled: false });
+    expect(await late).toMatchObject({ end: "timeout", text: '{"list":[1]}' });
+  });
+});
+
+describe("what is paused", () => {
+  it.each<[string, (pause: Pause) => Pause]>([
+    ["the address", (pause) => ({ ...pause, request: { ...pause.request, url: `${API}?more` } })],
+    ["the method", (pause) => ({ ...pause, request: { ...pause.request, method: "PUT" } })],
+    ["a header", (pause) => ({ ...pause, request: { ...pause.request, headers: { ...pause.request.headers, "X-A": "2" } } })],
+    ["a header left out", (pause) => ({ ...pause, request: { ...pause.request, headers: {} } })],
+    ["the body", (pause) => ({ ...pause, request: { ...pause.request, postData: '{"a":2}' } })],
+  ])("a paused request that differs from the approved one is not continued: %s", async (_name, alter) => {
+    browser.alter = alter;
+    const { message } = await failureOf(send({ ...POST, headers: { "x-a": "1" } }));
+    expect(message).toContain("nothing was sent");
+    expect(browser.left).toEqual([]);
+  });
+
+  it("a header is the same whatever the case of its name", async () => {
+    browser.alter = (pause) => ({ ...pause, request: { ...pause.request, headers: { "X-A": "1" } } });
+    await send({ headers: { "x-a": "1" } });
+    expect(browser.left).toHaveLength(1);
+  });
+
+  it("a body told but absent from the pause is never a match", async () => {
+    browser.alter = withoutBody;
+    expect((await failureOf(send(POST))).message).toContain("nothing was sent");
+    browser.postData = '{"a":2}';
+    expect((await failureOf(send(POST))).message).toContain("nothing was sent");
+    expect(browser.left).toEqual([]);
+    browser.postData = '{"a":1}';
+    await send(POST);
+    expect(browser.left).toEqual([`POST ${API}`]);
+  });
+
+  it("nor is a body that a read does not have", async () => {
+    browser.alter = (pause) => ({ ...pause, request: { ...pause.request, hasPostData: true } });
+    expect((await failureOf(send())).message).toContain("nothing was sent");
+    expect(browser.left).toEqual([]);
+  });
+
+  it("a pause without networkId is refused", async () => {
+    browser.alter = ({ requestId, request }) => ({ requestId, request });
+    expect((await failureOf(send())).message).toContain("nothing was sent");
+    expect(browser.left).toEqual([]);
+  });
+
+  it("the page's own requests are continued", async () => {
+    browser.answers = false;
+    const sending = send();
+    await vi.waitFor(() => { expect(browser.left).toHaveLength(1); });
+    for (const urlFragment of [undefined, "#chipper-guess"]) {
+      browser.pause({ requestId: `page-${String(urlFragment)}`, networkId: "net-page", request: { url: `${SITE}/own`, method: "DELETE", headers: {}, ...(urlFragment === undefined ? {} : { urlFragment }) } });
+    }
+    await vi.waitFor(() => { expect(browser.left).toEqual([`GET ${API}`, `DELETE ${SITE}/own`, `DELETE ${SITE}/own`]); });
+    browser.answer();
+    await sending;
+  });
+});
+
+describe("a redirect", () => {
+  it("on the same origin is followed", async () => {
+    browser.hops = [`${SITE}/api/page/2`];
+    expect(await send()).toMatchObject({ status: 200, url: `${SITE}/api/page/2` });
+  });
+
+  it.each([
+    ["the hop to another origin is refused before it leaves", "https://api.example.com/list", "to another site"],
+    ["a hop to an address naming a purchase is refused", `${SITE}/checkout`, "purchase"],
+    ["a hop to this computer is refused", "http://127.0.0.1/", "not allowed"],
+  ])("%s", async (_name, hop, words) => {
+    browser.hops = [hop];
+    const { message } = await failureOf(send());
+    expect(message).toContain(words);
+    expect(message).not.toContain("nothing was sent");
+    expect(browser.left).toEqual([`GET ${API}`]);
+    expect(browser.isIntercepting).toBe(false);
+  });
+
+  it("a hop is known by its networkId, whatever its fragment", async () => {
+    browser.hops = ["https://api.example.com/list"];
+    browser.alter = (pause) => (pause.redirectedRequestId === undefined ? pause : { ...pause, request: { ...pause.request, urlFragment: "#other" } });
+    await failureOf(send());
+    expect(browser.left).toEqual([`GET ${API}`]);
+  });
+
+  it("one that would repeat a write is refused, and the write is uncertain", async () => {
+    browser.hops = [`${SITE}/api/other`];
+    expect(await failureOf(send(POST))).toBeInstanceOf(UncertainError);
+    expect(browser.left).toEqual([`POST ${API}`]);
+  });
+});
+
+describe("a preflight", () => {
+  const url = "https://api.example.com/list";
+  const preflight = (requestId: string, networkId: string, address: string, urlFragment = "#other"): Pause => ({ requestId, networkId, request: { url: address, method: "OPTIONS", headers: {}, urlFragment } });
+
+  /** Sends until the request left, without its answer. */
+  async function under(): Promise<void> {
+    browser.answers = false;
+    void failureOf(send({ url }));
+    await vi.waitFor(() => { expect(browser.left).toHaveLength(1); });
+  }
+
+  it("of ours goes on to the approved address, and does not count as the request having left", async () => {
+    browser.alter = (pause) => {
+      browser.pause({ ...preflight("pre", "net-pre", url), request: { ...pause.request, method: "OPTIONS" } });
+      return null;
+    };
+    const failed = failureOf(send({ url, method: "POST" }));
+    await vi.waitFor(() => { expect(browser.left).toEqual([`OPTIONS ${url}`]); });
+    await browser.page.abort(FRAME, "");
+    const error = await failed;
+    expect(error).not.toBeInstanceOf(UncertainError);
+    expect(error.message).toContain("nothing was sent");
+  });
+
+  it("of ours to another address is refused", async () => {
+    browser.alter = (pause) => {
+      browser.pause({ ...pause, requestId: "own-pre", networkId: "net-pre", request: { ...pause.request, url: `${url}/other`, method: "OPTIONS" } });
+      return null;
+    };
+    await failureOf(send({ url }));
+    expect(browser.left).toEqual([]);
+  });
+
+  it("after a hop is known by its initiator", async () => {
+    await under();
+    browser.told("net-pre", { type: "preflight", requestId: "net-own" });
+    browser.pause(preflight("own-pre", "net-pre", "https://evil.example.org/"));
+    await vi.waitFor(() => { expect(browser.isIntercepting).toBe(false); });
+    expect(browser.left).toEqual([`GET ${url}`]);
+  });
+
+  it("a preflight of the page is continued", async () => {
+    await under();
+    browser.told("net-pre", { type: "preflight", requestId: "net-page" });
+    browser.pause(preflight("pre", "net-pre", "https://evil.example.org/"));
+    await vi.waitFor(() => { expect(browser.left).toHaveLength(2); });
+    // An `OPTIONS` that a script sends.
+    browser.told("net-script", { type: "script" });
+    browser.pause(preflight("script", "net-script", "https://evil.example.org/"));
+    await vi.waitFor(() => { expect(browser.left).toHaveLength(3); });
+    browser.answer(url);
+  });
+
+  it("is held until its initiator is known", async () => {
+    await under();
+    browser.pause(preflight("pre", "net-pre", "https://evil.example.org/"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(browser.left).toHaveLength(1);
+    browser.told("net-pre", { type: "preflight", requestId: "net-page" });
+    await vi.waitFor(() => { expect(browser.left).toHaveLength(2); });
+    browser.answer(url);
+  });
+
+  it("is refused when its initiator stays unknown", async () => {
+    await under();
+    vi.useFakeTimers();
+    browser.pause(preflight("pre", "net-pre", "https://evil.example.org/"));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(browser.log.filter((method) => method === "Fetch.failRequest")).toHaveLength(1);
+    expect(browser.left).toHaveLength(1);
+    browser.answer(url);
+  });
+});
+
+describe("stopping", () => {
+  it("interception is turned off after a failure, once our pauses are refused and the fetch has settled", async () => {
+    browser.hops = ["https://api.example.com/list"];
+    await failureOf(send());
+    const { log } = browser;
+    expect(log.indexOf("Fetch.failRequest")).toBeGreaterThan(-1);
+    expect(log.indexOf("abort")).toBeLessThan(log.indexOf("Fetch.disable"));
+    expect(log.indexOf("Fetch.failRequest")).toBeLessThan(log.indexOf("Fetch.disable"));
+    expect(browser.left).toEqual([`GET ${API}`]);
+  });
+
+  it("Stop with a hop paused refuses it before Fetch.disable", async () => {
+    browser.hops = [`${SITE}/api/page/2`];
+    browser.before = (method) => {
+      // Stopped as the first one leaves: the hop comes after.
+      if (method === "Fetch.continueRequest") stop.abort();
+    };
+    expect((await failureOf(send())).message).toContain("stopped");
+    expect(browser.left).toEqual([`GET ${API}`]);
+    expect(browser.isIntercepting).toBe(false);
+  });
+
+  it("Stop while the request is compared sends nothing", async () => {
+    browser.alter = withoutBody;
+    browser.postData = '{"a":1}';
+    browser.before = async (method) => {
+      if (method === "Network.getRequestPostData") {
+        stop.abort();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    };
+    await failureOf(send(POST));
+    expect(browser.left).toEqual([]);
+  });
+
+  it("one request is over only with its answer read: the next one must not lose its interception", async () => {
+    browser.answers = false;
+    const first = failureOf(send({}, { timeoutMs: 2000 }));
+    await vi.waitFor(() => { expect(browser.left).toHaveLength(1); });
+    browser.answer(API, { isSettled: false });
+    await vi.waitFor(() => { expect(browser.isIntercepting).toBe(false); });
+    const second = send({ url: `${API}?second` });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(browser.log.filter((method) => method === "Fetch.enable")).toHaveLength(1);
+    browser.answers = true;
+    browser.page.abort(FRAME, "").catch(() => undefined);
+    expect((await first).message).toContain("cut before its end");
+    await second;
+    expect(browser.log.filter((method) => method === "Fetch.disable")).toHaveLength(2);
+  });
+
+  it("a page that does not answer keeps the interception on, until it does", async () => {
+    vi.useFakeTimers();
+    browser.answers = false;
+    const working = { ...browser.page };
+    const sending = failureOf(send({}, { timeoutMs: 300 }));
+    await vi.waitFor(() => { expect(browser.left).toHaveLength(1); });
+    Object.assign(browser.page, { abort: () => Promise.reject(new Error("no answer")), state: () => Promise.reject(new Error("no answer")) });
+    await vi.advanceTimersByTimeAsync(6000);
+    expect((await sending).message).toBeTruthy();
+    expect(browser.isIntercepting).toBe(true);
+    browser.go("https://api.example.com/", "GET", "own-1"); // A hop that comes only now.
+    await vi.advanceTimersByTimeAsync(100);
+    expect(browser.left).toHaveLength(1);
+    Object.assign(browser.page, working);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(browser.isIntercepting).toBe(false);
+    expect(browser.left).toHaveLength(1);
+  });
+
+  it("closing the tab stops what is on its way, and what waits", async () => {
+    expect(sender.stop()).toBeNull();
+    browser = new FakeBrowser();
+    sender = new RequestSender(browser);
+    browser.sender = sender;
+    browser.answers = false;
+    const first = failureOf(send());
+    await vi.waitFor(() => { expect(browser.left).toHaveLength(1); });
+    const second = failureOf(send());
+    await sender.stop();
+    expect(browser.isIntercepting).toBe(false);
+    expect((await first).message).toContain("stopped");
+    expect((await second).message).toContain("nothing was sent");
+    expect(browser.left).toHaveLength(1);
+  });
+});
+
+describe("a write", () => {
+  it("that gets no answer is uncertain once it left", async () => {
+    browser.answers = false;
+    const failed = failureOf(send(POST));
+    await vi.waitFor(() => { expect(browser.left).toHaveLength(1); });
+    await browser.page.abort(FRAME, "");
+    expect(await failed).toBeInstanceOf(UncertainError);
+  });
+
+  it("a detach during a send leaves a write uncertain", async () => {
+    browser.alter = () => {
+      queueMicrotask(() => { sender.onEvent("Inspector.detached", {}, ""); });
+      return null;
+    };
+    expect(await failureOf(send(POST))).toBeInstanceOf(UncertainError);
+  });
+
+  it("so does an answer without a pause", async () => {
+    browser.alter = () => {
+      browser.answer();
+      return null;
+    };
+    expect(await failureOf(send(POST))).toBeInstanceOf(UncertainError);
+  });
+
+  it("so does a command that fails while it is under way", async () => {
+    browser.page.begin = () => Promise.reject(new Error("no answer"));
+    expect(await failureOf(send(POST))).toBeInstanceOf(UncertainError);
+  });
+
+  it("one the browser stops before any pause was not sent", async () => {
+    browser.alter = () => {
+      browser.page.abort(FRAME, "").catch(() => undefined);
+      return null;
+    };
+    const error = await failureOf(send(POST));
+    expect(error).not.toBeInstanceOf(UncertainError);
+    expect(error.message).toContain("nothing was sent");
+  });
+});
+
+describe("references", () => {
+  const seenAt = (origin: string, place: string, value = TOKEN): void => {
+    browser.seen.add(`${origin} ${place} ${value}`);
+  };
+
+  it("one the page sends there is filled when it is sent, and told by name only", async () => {
+    seenAt(SITE, "/headers/x-csrf-token");
+    const prepared = await prepare(WITH_TOKEN);
+    expect(prepared.facts.unseen).toEqual([]);
+    expect(JSON.stringify(prepared)).not.toContain(TOKEN);
+    await sender.send(prepared.token, options());
+    expect(browser.request?.headers).toEqual({ "x-csrf-token": TOKEN });
+  });
+
+  it("a missing one is told", async () => {
+    browser.meta = null;
+    expect((await failureOf(prepare(WITH_TOKEN))).message).toBe("the page has no meta csrf-token");
+  });
+
+  it("an unseen token to its own site asks, then is sent", async () => {
+    const prepared = await prepare(WITH_TOKEN);
+    expect(prepared.facts.unseen).toEqual([{ at: "/headers/x-csrf-token", value: META }]);
+    await sender.send(prepared.token, options());
+    expect(browser.request?.headers).toEqual({ "x-csrf-token": TOKEN });
+  });
+
+  it("to a sibling subdomain asks", async () => {
+    expect((await prepare({ ...WITH_TOKEN, url: "https://api.example.com/list" })).facts.unseen).toHaveLength(1);
+  });
+
+  it("to another site is refused", async () => {
+    expect((await failureOf(prepare({ ...WITH_TOKEN, url: "https://evil.example.org/" }))).message).toContain("another site");
+  });
+
+  it("under a public suffix such as github.io another user's host is another site", async () => {
+    browser.url = "https://me.github.io/app";
+    expect((await failureOf(prepare({ ...WITH_TOKEN, url: "https://you.github.io/" }))).message).toContain("another site");
+  });
+
+  it("never in an address", async () => {
+    const spec = { ...parseRequest({ method: "GET", url: `${API}?t=` }), holes: [{ at: "/query/0", value: META }] };
+    seenAt(SITE, "/query/0");
+    await expect(sender.prepare(spec, new Map(), () => Promise.resolve(false))).rejects.toThrow();
+  });
+
+  it("a value seen in one header asks before it goes in another", async () => {
+    const HEADER = { ref: "header", name: "x-csrf-token" } as const;
+    browser.sentHeaders.set(`${SITE} x-csrf-token`, TOKEN);
+    seenAt(SITE, "/headers/x-csrf-token");
+    expect((await prepare({ headers: { "x-csrf-token": "" }, holes: [at("/headers/x-csrf-token", HEADER)] })).facts.unseen).toEqual([]);
+    expect((await prepare({ headers: { "x-other": "" }, holes: [at("/headers/x-other", HEADER)] })).facts.unseen).toHaveLength(1);
+  });
+
+  it("the field of a form is looked for by its name", async () => {
+    seenAt(SITE, "/body/token");
+    const form = { method: "POST", body: { type: "form", fields: [["a", "1"], ["token", ""]] }, holes: [at("/body/1")] };
+    expect((await prepare(form)).facts.unseen).toEqual([]);
+  });
+
+  it("one that was seen, and is another value by the time it is sent, is not sent", async () => {
+    seenAt(SITE, "/headers/x-csrf-token");
+    const { token } = await prepare(WITH_TOKEN);
+    browser.meta = "another-value-1";
+    expect((await failureOf(sender.send(token, options()))).message).toContain("nothing was sent");
+    expect(browser.log).toEqual([]);
+  });
+
+  it("an answer reference is refused for another origin", async () => {
+    const request = { headers: { "x-id": "" }, holes: [at("/headers/x-id", { ref: "answer", name: "id" })] };
+    const answers: Answers = new Map([["id", { value: "order-12345", origin: SITE }]]);
+    expect((await prepare(request, answers)).facts.unseen).toEqual([]);
+    expect((await failureOf(prepare({ ...request, url: "https://api.example.com/" }, answers))).message).toContain("the site that gave it");
+    expect((await failureOf(prepare(request))).message).toContain("no answer kept as id");
+    known.add("order-12345");
+    expect((await prepare(request, answers)).facts.unseen).toHaveLength(1);
+  });
+
+  it("an error never holds a resolved value", async () => {
+    const messages: string[] = [];
+    const fails = async (work: () => Promise<unknown>): Promise<void> => {
+      const error = await failureOf(work());
+      messages.push(String(error), JSON.stringify(error), String(error.stack), String(error.cause));
+    };
+    browser.meta = `${TOKEN}\n`; // Cannot be in a header.
+    await fails(() => prepare(WITH_TOKEN));
+    browser.meta = TOKEN;
+    await fails(() => prepare({ ...WITH_TOKEN, url: "https://evil.example.org/" }));
+    browser.page.begin = (_document, _id, json) => Promise.reject(new Error(json));
+    await fails(() => send(WITH_TOKEN));
+    browser.before = () => Promise.reject(new Error(TOKEN));
+    await fails(() => send(WITH_TOKEN));
+    expect(messages.length).toBe(16);
+    expect(messages.join()).not.toContain(TOKEN);
+  });
+});

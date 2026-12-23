@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseRequest } from "./request";
 
 import { MAX_LARGE_MESSAGE_BYTES, MAX_MESSAGE_BYTES, parseAgentToMain, parseToolArgs, type ToolName } from "./agent-protocol";
 
@@ -110,6 +111,12 @@ describe("parseToolArgs", () => {
       ["list_actions", {}],
       ["list_requests", {}],
       ["read_request", { id: "r12" }],
+      ["request", { method: "GET", url: "https://a.example/x" }, { request: parseRequest({ method: "GET", url: "https://a.example/x" }), extract: [], endMarker: null, timeoutMs: 60_000 }],
+      [
+        "request",
+        { method: "GET", url: "https://a.example/x", extract: [{ path: "data.id", as: "id" }], end_marker: "[DONE]", timeout_seconds: 900 },
+        { request: parseRequest({ method: "GET", url: "https://a.example/x" }), extract: [{ path: "data.id", as: "id" }], endMarker: "[DONE]", timeoutMs: 300_000 },
+      ],
       ["run_action", { id: "a1" }, { id: "a1", values: {} }],
       ["run_action", { id: "a1", values: { order: "#1002", "période": "a\nb", empty: "" } }],
     ];
@@ -161,6 +168,13 @@ describe("parseToolArgs", () => {
       ["list_requests", { url: "x" }],
       ["read_request", {}],
       ["read_request", { id: "r".repeat(100) }],
+      ["request", {}],
+      ["request", { method: "GET", url: "https://a.example/x", more: 1 }],
+      ["request", { method: "GET", url: "https://a.example/x?t=", holes: [{ at: "/query/0", value: { ref: "meta", name: "t" } }] }],
+      ["request", { method: "GET", url: "https://a.example/x?t=", holes: [{ at: "/query/0", param: "t" }] }],
+      ["request", { method: "GET", url: "https://a.example/x", timeout_seconds: 0 }],
+      ["request", { method: "GET", url: "https://a.example/x", extract: [{ path: "a", as: "x" }, { path: "b", as: "x" }] }],
+      ["request", { method: "GET", url: "https://a.example/x", extract: [{ path: "a", as: "__proto__" }] }],
       ["run_action", {}],
       ["run_action", { id: "" }],
       ["run_action", { id: "a1", values: [] }],

@@ -316,3 +316,16 @@ describe("the secrets of headers", () => {
     expect(recorder.takeSecrets()).toEqual([]);
   });
 });
+
+it("knows where the page sends cookies, whichever event comes first", () => {
+  const extra = (requestId: string, headers: object): void => {
+    recorder.onEvent("Network.requestWillBeSentExtraInfo", { requestId, headers }, "");
+  };
+  begin("1", "https://api.example/1");
+  extra("1", { Cookie: "a=1" });
+  extra("2", { cookie: "a=1" });
+  begin("2", "https://cdn.example/1");
+  begin("3", "https://none.example/1");
+  extra("3", { accept: "*/*" });
+  expect(["https://api.example", "https://cdn.example", "https://none.example", "https://other.example"].map((origin) => recorder.hasSentCookies(origin))).toEqual([true, true, false, false]);
+});

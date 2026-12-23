@@ -35,6 +35,7 @@ function facts(over: Partial<ActionFacts> = {}): ActionFacts {
     modelFlaggedSensitive: false,
     total: null,
     totalUnknown: false,
+    request: null,
     allowLoopback: false,
     ...over,
   };

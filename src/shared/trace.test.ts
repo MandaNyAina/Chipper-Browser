@@ -328,3 +328,9 @@ describe("a popup", () => {
     expect(recorder.trace().blocked).toMatch(/^Step 5: /u);
   });
 });
+
+it("a task that sent a request cannot be saved", () => {
+  const recorder = opened();
+  recorder.sentRequest();
+  expect(recorder.trace().blocked).toContain("sent a request");
+});

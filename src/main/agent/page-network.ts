@@ -5,11 +5,14 @@
  */
 
 import { MAX_PAGE_TEXT_CHARS } from "../../shared/ax-snapshot";
-import type { RequestRef } from "../../shared/request";
+import type { RequestRef, RequestSpec } from "../../shared/request";
 import { holdsAny, isSecretName, Masker, storedSecrets } from "../../shared/secrets";
 import { showsCard } from "../../shared/target";
 import { clipText } from "../../shared/text";
 import type { Exchange, RequestRecorder } from "./request-recorder";
+import type { Answer, Answers, Prepared, RequestSender, SendOptions } from "./request-sender";
+
+export type { Answer, Answers, Prepared, SendOptions } from "./request-sender";
 
 export interface SeenRequest {
   /** `r12`. */
@@ -31,7 +34,18 @@ export interface SeenDetail extends SeenRequest {
   readonly note: string | null;
 }
 
-/** The requests that the pages of a tab sent. All of it is masked, but for `sources`. */
+/** An answer as the model may see it: masked, and cut. */
+export interface ShownAnswer {
+  readonly url: string;
+  readonly contentType: string;
+  /** `null`: it cannot be shown, and `note` says why. */
+  readonly text: string | null;
+  /** The values asked for, in the same order. */
+  readonly values: readonly string[];
+  readonly note: string | null;
+}
+
+/** The requests that the pages of a tab sent, and ours. What is seen is masked, but for `sources`. */
 export interface PageNetwork {
   /** Oldest first. */
   list(): Promise<readonly SeenRequest[]>;
@@ -39,6 +53,14 @@ export interface PageNetwork {
   detail(id: string): Promise<SeenDetail | null>;
   /** The sites the last list or detail came from: of the documents that sent it, and of those that answered. */
   sources(): readonly string[];
+  /** Looks at a request to send from the page, without sending it. */
+  prepare(spec: RequestSpec, answers: Answers): Promise<Prepared>;
+  /** Sends what was looked at, once. The answer is not masked: the model gets what `shown` makes of it. */
+  send(token: string, options: SendOptions): Promise<Answer>;
+  /** `values`: parts of the answer to show with it. */
+  shown(answer: Answer, values: readonly string[]): Promise<ShownAnswer>;
+  /** Before DevTools leaves the tab. `null`: nothing is on its way. No request is sent after. */
+  stop(): Promise<void> | null;
 }
 
 export interface CookieSeen {
@@ -91,6 +113,7 @@ const MAX_HEADERS = 100;
 /** Of the headers of a request, or of an answer, in all. */
 const MAX_HEADERS_CHARS = 10_000;
 const CUT = "… [cut]";
+const UNCHECKED = "the page stores too much to check all of it: a secret may be shown as it is, do not repeat one";
 
 export class RecordedNetwork implements PageNetwork {
   private masker = new Masker();
@@ -104,6 +127,7 @@ export class RecordedNetwork implements PageNetwork {
   constructor(
     private readonly recorder: RequestRecorder,
     private readonly deps: NetworkDeps,
+    private readonly sender: Pick<RequestSender, "prepare" | "send" | "stop">,
   ) {}
 
   async list(): Promise<readonly SeenRequest[]> {
@@ -117,21 +141,7 @@ export class RecordedNetwork implements PageNetwork {
       return null;
     }
     const notes = [...one.notes];
-    const body = (text: string | null, what: string): string | null => {
-      if (text === null) {
-        return null;
-      }
-      if (this.isTyped(text) || showsCard(text)) {
-        notes.push(`the ${what} body holds a card number, or what was typed in a secret field: it is not shown`);
-        return null;
-      }
-      const masked = this.masker.mask(text);
-      const cut = clipText(masked, MAX_PAGE_TEXT_CHARS);
-      if (cut !== masked) {
-        notes.push(`the ${what} body is cut`);
-      }
-      return cut;
-    };
+    const body = (text: string | null, what: string): string | null => (text === null ? null : this.body(text, what, notes));
     const headers = (all: Readonly<Record<string, string>>, what: string): Record<string, string> => {
       const shown = this.headers(all);
       if (Object.keys(shown).length < Object.keys(all).length) {
@@ -140,7 +150,7 @@ export class RecordedNetwork implements PageNetwork {
       return shown;
     };
     if (!this.knowsStores) {
-      notes.push("the page stores too much to check all of it: a secret may be shown as it is, do not repeat one");
+      notes.push(UNCHECKED);
     }
     return {
       ...this.masked(one),
@@ -156,25 +166,86 @@ export class RecordedNetwork implements PageNetwork {
     return this.from;
   }
 
-  /** The requests wanted, once all that must be hidden in them is known. */
-  private async read(isWanted: (exchange: Exchange) => boolean): Promise<readonly Exchange[]> {
-    this.from = [];
+  prepare(spec: RequestSpec, answers: Answers): Promise<Prepared> {
+    return this.sender.prepare(spec, answers, async (value) => {
+      await this.learnNow();
+      return this.isTyped(value) || this.masker.knows(value);
+    });
+  }
+
+  send(token: string, options: SendOptions): Promise<Answer> {
+    return this.sender.send(token, options);
+  }
+
+  async shown({ url, contentType, text, isCut }: Answer, values: readonly string[]): Promise<ShownAnswer> {
+    // Now: the answer may have changed what the page keeps.
+    await this.learnNow();
+    const notes = isCut ? ["the answer was too long: its end is missing"] : [];
+    if (!this.knowsStores) {
+      notes.push(UNCHECKED);
+    }
+    const isText = !text.includes("\0");
+    if (!isText) {
+      notes.push("the answer is not text: it is not shown");
+    }
+    const shown = {
+      url: this.address(url),
+      contentType: this.text(contentType, MAX_NAME_CHARS),
+      text: isText ? this.body(text, "answer", notes) : null,
+      values: values.map((value) => this.body(value, "answer", notes) ?? SECRET),
+      note: notes.length === 0 ? null : [...new Set(notes)].join("; "),
+    };
+    // Only now: what is forgotten would have shown.
+    this.forgetIfFull();
+    return shown;
+  }
+
+  stop(): Promise<void> | null {
+    return this.sender.stop();
+  }
+
+  /** The body of a request or of an answer. `null`: it cannot be shown, and `notes` says why. */
+  private body(text: string, what: string, notes: string[]): string | null {
+    if (this.isTyped(text) || showsCard(text)) {
+      notes.push(`the ${what} body holds a card number, or what was typed in a secret field: it is not shown`);
+      return null;
+    }
+    const masked = this.masker.mask(text);
+    const cut = clipText(masked, MAX_PAGE_TEXT_CHARS);
+    if (cut !== masked) {
+      notes.push(`the ${what} body is cut`);
+    }
+    return cut;
+  }
+
+  private forgetIfFull(): void {
     if (this.learned.size > MAX_LEARNED || this.learnedChars > MAX_LEARNED_CHARS) {
       this.masker = new Masker();
       this.learned = new Set();
       this.learnedChars = 0;
       this.recorder.clear();
     }
+  }
+
+  /** Learns what must be hidden now. Fails when it cannot be known. */
+  private async learnNow(): Promise<void> {
+    const { stores, typed } = await this.deps.secrets();
+    const cookies = await this.deps.cookies();
+    this.typed = typed;
+    this.learnAll(stores, cookies);
+  }
+
+  /** The requests wanted, once all that must be hidden in them is known. */
+  private async read(isWanted: (exchange: Exchange) => boolean): Promise<readonly Exchange[]> {
+    this.from = [];
+    this.forgetIfFull();
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([this.recorder.settled(), new Promise((resolve) => (timer = setTimeout(resolve, BODIES_MS)))]);
     clearTimeout(timer);
     // Taken before the secrets are read: what comes meanwhile could hold one that is not known yet.
     const isAllowed = (url: string): boolean => this.deps.isAllowed(url);
     const seen = this.recorder.exchanges().filter((one) => isAllowed(one.url) && isAllowed(one.documentUrl) && isWanted(one));
-    const { stores, typed } = await this.deps.secrets();
-    const cookies = await this.deps.cookies();
-    this.typed = typed;
-    this.learnAll(stores, cookies);
+    await this.learnNow();
     // Origins are enough to tell an account.
     this.from = [...new Set(seen.flatMap(({ documentUrl, url }) => [documentUrl, url]).map((url) => `${new URL(url).origin}/`))];
     return seen;

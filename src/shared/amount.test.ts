@@ -110,6 +110,7 @@ describe("readTotal", () => {
       kind: "click",
       pageUrl: "https://shop.example.com/step2",
       targetUrl: null,
+      request: null,
       element: {
         role: "button", name: "Continue", tag: "button", inputType: "submit", href: null,
         inForm: true, searchField: false, secret: false, expandable: false, unique: true,

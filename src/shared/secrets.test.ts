@@ -268,3 +268,12 @@ it("masks only the start of a text, and never shows a secret cut there", () => {
   expect(masker.mask("0123456789 secret-value-1 more", 5)).toBe("01234");
   expect(masker.mask("short", 15)).toBe("short");
 });
+
+it("knows a text that holds a learned value, and not one that only looks like a secret", () => {
+  const masker = knowing("secret/value-1");
+  for (const text of ["secret/value-1", "a secret/value-1 b", "secret%2Fvalue-1", '"secret\\/value-1"']) {
+    expect(masker.knows(text), text).toBe(true);
+  }
+  expect(masker.knows(UUID)).toBe(false);
+  expect(masker.knows("order-12345")).toBe(false);
+});

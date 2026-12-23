@@ -14,11 +14,14 @@ import { type AxNode, type AxRef, buildSnapshot, isInteractive, MAX_PAGE_TEXT_CH
 import { fill, type Target } from "../../shared/library";
 import { matches, type RowCell, rowCells, shownText, targetOf } from "../../shared/target";
 import { clipText, plainWords } from "../../shared/text";
+import { Refusal, UncertainError } from "./errors";
 import { type DebuggerPort, type Frame, FrameTracker, type Handle, PageTimeoutError } from "./frames";
 import type { DomFacts, GuardResult } from "./page-library";
 import { type CookieSeen, type PageNetwork, type PageSecrets, type PageStores, RecordedNetwork } from "./page-network";
 import { RequestRecorder } from "./request-recorder";
+import { RequestSender, type SenderPage } from "./request-sender";
 
+export { Refusal, UncertainError } from "./errors";
 export type { DebuggerPort } from "./frames";
 
 /** An element, for the policy and for the user. */
@@ -116,12 +119,15 @@ export interface Browsing {
   cookies(): Promise<readonly CookieSeen[]>;
   /** Whether the agent may see what is at this address. */
   isAllowed(url: string): boolean;
+  /** What would block a request that a page sends: the user's list, or the ad engine. */
+  blocks(url: string, pageUrl: string): "blocklist" | "ads" | null;
 }
 
 /** Without cookies to hide, no request is given. */
 const NO_BROWSING: Browsing = {
   cookies: () => Promise.reject(new Error("the requests of this tab cannot be read")),
   isAllowed: () => false,
+  blocks: () => "blocklist",
 };
 
 /**
@@ -159,6 +165,8 @@ const MAX_TYPED = 500;
 const MAX_STORE_CHARS = 1_000_000;
 const MAX_STORES_CHARS = 4_000_000;
 const OPEN_TIMEOUT_MS = 30_000;
+/** Longest one step of a request may keep the page busy. */
+const SEND_STEP_MS = 5000;
 const STABLE_ATTEMPTS = 3;
 /** A guard stops by itself after this. The input must be sent well before. */
 const GUARD_MS = 10_000;
@@ -262,12 +270,6 @@ function sameLabel(name: string): string {
   return plainWords(name).join(" ") || name.trim();
 }
 
-/** Refused before anything was done, and trying again changes nothing. */
-export class Refusal extends Error {}
-
-/** The input was sent, and what it did is not known. */
-export class UncertainError extends Error {}
-
 /** Whether an action that failed with `error` may have been done all the same: never repeat it. */
 export function mayHaveHappened(error: unknown): boolean {
   return error instanceof UncertainError || error instanceof PageTimeoutError;
@@ -304,15 +306,26 @@ export class CdpDriver implements BrowserDriver {
     this.tracker = new FrameTracker(port, () => navigation.crash());
     // Beside the operations: a body must be asked for at once.
     this.recorder = new RequestRecorder((method, params) => port.send(method, params), () => navigation.url());
+    // Beside the operations too: what is paused must be answered at once.
+    const sender = new RequestSender({
+      protocol: { send: (method, params) => port.send(method, params) },
+      page: this.senderPage(),
+      recorder: this.recorder,
+      isAllowed: (url) => browsing.isAllowed(url),
+      blocks: (url, pageUrl) => browsing.blocks(url, pageUrl),
+      pageUrl: () => navigation.url(),
+    });
     port.onEvent((method, params, sessionId) => {
       this.recorder.onEvent(method, params, sessionId);
+      sender.onEvent(method, params, sessionId);
     });
-    this.network = new RecordedNetwork(this.recorder, {
+    const deps = {
       cookies: () => browsing.cookies(),
-      isAllowed: (url) => browsing.isAllowed(url),
+      isAllowed: (url: string) => browsing.isAllowed(url),
       pageUrl: () => navigation.url(),
       secrets: () => this.pageSecrets(),
-    });
+    };
+    this.network = new RecordedNetwork(this.recorder, deps, sender);
   }
 
   /**
@@ -649,6 +662,55 @@ export class CdpDriver implements BrowserDriver {
         return { stores, typed: [...this.typed] };
       }),
     );
+  }
+
+  /** What the sender does in the page. Each step is an operation of its own, and a short one but for the first look. */
+  private senderPage(): SenderPage {
+    const call = <T>(work: () => Promise<T>): Promise<T> => this.looking(work, SEND_STEP_MS);
+    return {
+      current: () =>
+        this.looking(() =>
+          this.settled(async () => {
+            const { list, complete } = await this.tracker.frames();
+            const document = this.rootOf(list);
+            const pageText = await this.totalText(list, complete, await this.scan(list));
+            return { document, url: await this.tracker.call(document, "address"), pageText };
+          }),
+        ),
+      isCurrent: (document) =>
+        call(async () => {
+          // Both: a page kept for "Back" still answers, and a new process may number its worlds alike.
+          const now = this.rootOf((await this.tracker.frames()).list);
+          return now.frameId === document.frameId && now.contextId === document.contextId && (await this.isAlive(document));
+        }),
+      reference: (document, ref, name) => call(() => this.tracker.call(document, "reference", ref, name)),
+      begin: (document, id, request) => call(() => this.tracker.call(document, "beginRequest", id, request)),
+      state: (document, id, endMarker) =>
+        call(async () => ((await this.isAlive(document)) ? this.tracker.call(document, "requestState", id, endMarker) : null)),
+      text: (document, id) => call(() => this.tracker.call(document, "requestText", id)),
+      abort: (document, id) => call(() => this.tracker.call(document, "abortRequest", id)),
+      forget: (document, id) => call(() => this.tracker.call(document, "forgetRequest", id)),
+    };
+  }
+
+  /** Whether a document still answers. Fails when that cannot be told. */
+  private async isAlive(document: Frame): Promise<boolean> {
+    try {
+      await this.tracker.call(document, "address");
+      return true;
+    } catch (error) {
+      if (error instanceof PageTimeoutError) {
+        throw error;
+      }
+      return false;
+    }
+  }
+
+  /** The text of the whole page to read a total from. `null` when a part is missing, or would hold a secret. */
+  private async totalText(frames: readonly Frame[], complete: boolean, scan: Scan): Promise<string | null> {
+    const read = await this.textOf(frames, true);
+    const isWhole = complete && read.complete && !scan.hidesText && redactor(scan.fields.values(), HIDDEN)(read.text) === read.text;
+    return isWhole ? read.text : null;
   }
 
   private async targetAt(at: Located): Promise<Target | null> {
@@ -1034,8 +1096,7 @@ export class CdpDriver implements BrowserDriver {
     const name = node === undefined ? "" : nameOf(node);
     const label = sameLabel(name);
     const twins = trees.nodes.filter((one) => one.ignored !== true && roleOf(one) === role && sameLabel(nameOf(one)) === label);
-    const read = await this.textOf(list, true);
-    const isWhole = complete && read.complete && !scan.hidesText && redactor(scan.fields.values(), HIDDEN)(read.text) === read.text;
+    const pageText = await this.totalText(list, complete, scan);
     const place = await this.tracker.call(at.frame, "place", at.handle);
     const index = node === undefined ? 0 : twins.indexOf(node) + 1;
     const frameUrl = await this.tracker.call(at.frame, "address");
@@ -1053,7 +1114,7 @@ export class CdpDriver implements BrowserDriver {
         unique: complete && trees.complete && node !== undefined && twins.length === 1,
       },
       position: `${place} (${String(index)} of ${String(twins.length)})`,
-      pageText: isWhole ? read.text : null,
+      pageText,
       frameUrl,
       token,
     };

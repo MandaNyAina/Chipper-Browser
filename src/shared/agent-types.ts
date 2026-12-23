@@ -1,8 +1,9 @@
 /** Types shared by the parts of the Ask agent: actions, decisions and remembered approvals. */
 
 import type { ToolName } from "./agent-protocol";
+import type { RequestRef, RequestSpec } from "./request";
 
-export type ActionKind = "open_url" | "click" | "type" | "select" | "press_key" | "remember";
+export type ActionKind = "open_url" | "click" | "type" | "select" | "press_key" | "remember" | "request";
 
 /** What the browser found about the element an action aims at. The page controls all of it. */
 export interface ElementFacts {
@@ -26,11 +27,21 @@ export interface Amount {
   readonly currency: string;
 }
 
+/** A request the agent wants to send from the page. */
+export interface RequestFacts {
+  readonly spec: RequestSpec;
+  readonly fingerprint: string;
+  /** The page was seen sending the same one: `RequestRecorder.hasSent`. */
+  readonly wasSeen: boolean;
+  /** The references whose value the page was not seen sending there. */
+  readonly unseen: readonly { readonly at: string; readonly value: RequestRef }[];
+}
+
 /** Everything the policy knows about one action. */
 export interface ActionFacts {
   readonly kind: ActionKind;
   readonly pageUrl: string | null;
-  /** The address of an `open_url`, or the href of the link acted on. */
+  /** The address of an `open_url` or a `request`, or the href of the link acted on. */
   readonly targetUrl: string | null;
   readonly element: ElementFacts | null;
   readonly key: string | null;
@@ -46,6 +57,8 @@ export interface ActionFacts {
    * no "Always" without a maximum then, and none with one applies.
    */
   readonly totalUnknown: boolean;
+  /** `null` but for a `request`. */
+  readonly request: RequestFacts | null;
   /** Tests only: lets the agent reach pages served on this computer. */
   readonly allowLoopback: boolean;
 }
@@ -57,6 +70,8 @@ export type AskReason =
   | "write"
   | "form-submit"
   | "unknown-control"
+  | "unseen-request"
+  | "unseen-reference"
   | "memory";
 
 export type Decision =

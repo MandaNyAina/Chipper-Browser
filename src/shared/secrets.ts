@@ -343,6 +343,19 @@ export class Masker {
     return this.spans(text).length > 0;
   }
 
+  /** Whether a text holds a value that was learned, however it is escaped. What only looks like a secret does not count. */
+  knows(text: string): boolean {
+    const budget: Budget = { left: MIN_WORK + WORK_PER_CHAR * text.length };
+    let view: View | null = { text, starts: null, ends: null };
+    for (let level = 0; view !== null && level <= MAX_ESCAPES; level++) {
+      if (!this.knownSpans(view.text, budget).next().done || budget.left < 0) {
+        return true;
+      }
+      view = unescaped(view);
+    }
+    return false;
+  }
+
   private addNeedle(needle: Needle): void {
     if (needle.text.length < MIN_CHARS) {
       return;

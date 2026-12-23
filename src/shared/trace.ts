@@ -55,6 +55,7 @@ const TOUCHED = "it continues on a page that was already changed before this tas
 const TAB_CHANGED = "another tab came to the front in a way that cannot be repeated.";
 const BACK_TOO_FAR = "it went back to a page that this task did not open.";
 const SECRET = "it holds what may be a card number, a key or a session.";
+const SENT_REQUEST = "it sent a request, which cannot be saved yet.";
 const RAN_ENTRY = "it ran a saved action or test, which cannot be saved within another one.";
 const INVALID = "it cannot be written in a library file.";
 
@@ -223,6 +224,11 @@ export class TraceRecorder {
   /** An entry of the library is about to be replayed: what it does is not recorded here. */
   ranEntry(): void {
     this.block(RAN_ENTRY);
+  }
+
+  /** Without it, what is saved would not do what the task did. */
+  sentRequest(): void {
+    this.block(SENT_REQUEST);
   }
 
   /** `url`: the page the user acted on, `null` when it is not known. */

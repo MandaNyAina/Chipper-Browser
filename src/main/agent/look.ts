@@ -9,6 +9,7 @@ import { decide, ruleFor } from "../../shared/agent-policy";
 import type { ToolCall } from "../../shared/agent-protocol";
 import type { ActionFacts, ActionKind, Amount, AskReason, Step } from "../../shared/agent-types";
 import type { Entry } from "../../shared/library";
+import { fieldsOf, type RequestRef } from "../../shared/request";
 import { clipText } from "../../shared/text";
 import { holdsSecret } from "../../shared/trace";
 import type { BrowserDriver, Inspected } from "./driver";
@@ -21,6 +22,8 @@ export interface Look {
   readonly inspected: Inspected | null;
   /** The tab looked at. A popup may have become the agent's tab since. */
   readonly driver: BrowserDriver | null;
+  /** Sends the request that was looked at. */
+  readonly token?: string;
 }
 
 /** What the panel shows to ask the user. */
@@ -32,7 +35,7 @@ export interface ApprovalRequest {
   readonly label: string;
   readonly canRemember: boolean;
   readonly total: Amount | null;
-  /** What the action is part of, a line each. Empty but for an entry that a task runs. */
+  /** What a request holds, and what the action is part of when a task runs an entry. A line each. */
   readonly context: readonly string[];
 }
 
@@ -69,8 +72,8 @@ export function originOf(url: string | null): string | null {
 /** Whether two looks saw the same thing. The place on the page may differ, and the token does. */
 export function isSameLook(a: Look, b: Look): boolean {
   const seen = ({ facts }: Look): string => {
-    const { kind, pageUrl, targetUrl, element, key, total, totalUnknown } = facts;
-    return JSON.stringify([kind, pageUrl, targetUrl, element, key, total, totalUnknown]);
+    const { kind, pageUrl, targetUrl, element, key, total, totalUnknown, request } = facts;
+    return JSON.stringify([kind, pageUrl, targetUrl, element, key, total, totalUnknown, request?.fingerprint, request?.unseen]);
   };
   return a.driver === b.driver && seen(a) === seen(b);
 }
@@ -145,6 +148,8 @@ export function actionOf(call: ToolCall): string {
       return "List the requests of the page";
     case "read_request":
       return `Read the request ${quoted(call.id)}`;
+    case "request":
+      return `Send ${call.request.method} ${visible(call.request.url)}`;
     case "run_action": {
       const values = Object.entries(call.values).map(([name, value]) => `${visible(name)}: ${shown(value)}`);
       return `Run a saved action or test${values.length === 0 ? "" : ` with ${values.join(", ")}`}`;
@@ -152,9 +157,9 @@ export function actionOf(call: ToolCall): string {
   }
 }
 
-/** The site an action happens on; for an address to open, the site it is on. */
+/** The site an action happens on; for an address to open or to send to, the site it is on. */
 function siteOf({ facts }: Look): string | null {
-  return originOf(facts.kind === "open_url" ? facts.targetUrl : facts.pageUrl);
+  return originOf(facts.kind === "open_url" || facts.kind === "request" ? facts.targetUrl : facts.pageUrl);
 }
 
 function labelOf(call: Action, { inspected }: Look): string {
@@ -170,6 +175,26 @@ function labelOf(call: Action, { inspected }: Look): string {
   const twin = element.unique ? "" : `, at ${position}`;
   const link = element.href === null ? "" : `, leads to ${visible(element.href)}`;
   return `${name} ${visible(element.role)}${twin}${link}`.trim();
+}
+
+function isRef(value: unknown): value is RequestRef {
+  return typeof value === "object" && value !== null && "ref" in value;
+}
+
+/** What a request holds besides its address, and which secrets go where the page does not send them. */
+function requestLines({ request }: ActionFacts): string[] {
+  if (request === null) {
+    return [];
+  }
+  const { spec, unseen } = request;
+  const site = originOf(spec.url) ?? "";
+  const named = ({ ref, name }: RequestRef): string => `${ref} ${quoted(name)}`;
+  // Headers and body: the address is told whole already.
+  const fields = fieldsOf(spec).filter(({ at }) => !/^\/(?:path|query)\//u.test(at));
+  return [
+    ...fields.map(({ label, value }) => `${visible(label)}: ${isRef(value) ? `from the page, ${named(value)}` : quoted(typeof value === "string" ? value : JSON.stringify(value))}`),
+    ...unseen.map(({ at, value }) => `The page was not seen sending ${named(value)} to ${site} as ${visible(fields.find((field) => field.at === at)?.label ?? at)}`),
+  ];
 }
 
 /** Whether "Always" may be offered. For a purchase the user still has to give a maximum. */
@@ -197,7 +222,7 @@ export function requestFor(id: string, call: Action, look: Look, reason: AskReas
     label: labelOf(call, look),
     canRemember: rulesWork && canRemember(look.facts, reason),
     total: look.facts.total,
-    context: within === null ? [] : contextOf(within),
+    context: [...requestLines(look.facts), ...(within === null ? [] : contextOf(within))],
   };
 }
 

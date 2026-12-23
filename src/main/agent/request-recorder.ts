@@ -24,8 +24,8 @@ const MAX_ASKED = 32;
 const MAX_ASKED_BYTES = 8 * 1024 * 1024;
 /** After this, a body that did not come no longer counts. */
 const ASK_MS = 10_000;
-/** Sizes of request bodies told before the request itself. */
-const MAX_LENGTHS = 200;
+/** Headers as sent that came before the request itself. */
+const MAX_EARLY = 200;
 const MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 /** Values of headers waiting to be learned by the masker. */
 const MAX_SECRETS = 2000;
@@ -88,6 +88,15 @@ interface Entry extends Exchange {
   received: number;
   /** Where a redirect led: the site chose it, not the page. */
   readonly isHop: boolean;
+  /** The browser joined cookies to it. */
+  hasCookies: boolean;
+}
+
+/** What is kept of the headers as they were sent. */
+interface Sent {
+  /** Of the body. `null`: it is not told. */
+  readonly length: number | null;
+  readonly hasCookies: boolean;
 }
 
 interface Answer {
@@ -154,8 +163,8 @@ export class RequestRecorder {
   private askedBytes = 0;
   /** Those with a body that the event left out, until its size is told. By the id of DevTools. */
   private readonly unsized = new Map<string, Entry>();
-  /** The size of the body, or `null`, of requests that were not told yet. */
-  private readonly lengths = new Map<string, number | null>();
+  /** What the headers as sent said of requests that were not told yet. */
+  private readonly early = new Map<string, Sent>();
   private readonly secrets = new Map<string, RequestRef | null>();
   private isHeld = false;
   private nextId = 1;
@@ -174,7 +183,7 @@ export class RequestRecorder {
         entry.notes.push("the answer came while the user was using the tab: it was not recorded");
       }
       this.open.clear();
-      this.lengths.clear();
+      this.early.clear();
       this.giveUpBodies();
     }
   }
@@ -190,7 +199,7 @@ export class RequestRecorder {
       case "Network.requestWillBeSentExtraInfo": {
         const { requestId, headers } = params as { requestId: string; headers: Headers };
         this.learn(headers, false);
-        this.sized(requestId, headers);
+        this.sentAs(requestId, lowerCase(headers));
         break;
       }
       case "Network.responseReceivedExtraInfo":
@@ -296,6 +305,11 @@ export class RequestRecorder {
     });
   }
 
+  /** Whether the page was seen sending cookies to an origin, as only a request made for that does to another one. */
+  hasSentCookies(origin: string): boolean {
+    return this.sentByPage().some((entry) => entry.hasCookies && originOf(entry.url) === origin);
+  }
+
   /** What a page of the site now shown sent itself. Another site may have sent anything here, to have the agent do it. */
   private sentByPage(): Entry[] {
     const origin = originOf(this.pageUrl());
@@ -307,8 +321,8 @@ export class RequestRecorder {
     this.open.delete(requestId);
     this.unsized.get(requestId)?.notes.push(UNSIZED);
     this.unsized.delete(requestId);
-    const length = this.lengths.get(requestId);
-    this.lengths.delete(requestId);
+    const early = this.early.get(requestId);
+    this.early.delete(requestId);
     if (redirectResponse !== undefined) {
       if (before === undefined) {
         return; // Ours, begun while the user had the tab, or forgotten since.
@@ -339,6 +353,7 @@ export class RequestRecorder {
       requestId,
       received: 0,
       isHop: redirectResponse !== undefined,
+      hasCookies: early?.hasCookies === true,
     };
     this.entries.push(entry);
     this.open.set(requestId, entry);
@@ -346,10 +361,10 @@ export class RequestRecorder {
       entry.requestBody = this.fitting(entry, request.postData, "request");
     } else if (request.hasPostData === true) {
       // The event leaves out a large body, a blob and a form with a file. Its size comes apart.
-      if (length === undefined) {
+      if (early === undefined) {
         this.unsized.set(requestId, entry);
       } else {
-        this.askRequest(entry, length);
+        this.askRequest(entry, early.length);
       }
     }
     this.evict();
@@ -363,19 +378,24 @@ export class RequestRecorder {
     this.evict();
   }
 
-  /** The headers as sent tell the size of a body that may be a whole file. */
-  private sized(requestId: string, headers: Headers): void {
-    const told = valueOf(lowerCase(headers), "content-length") ?? "";
+  /** The headers as sent tell the size of a body that may be a whole file, and whether there were cookies. */
+  private sentAs(requestId: string, headers: Headers): void {
+    const told = valueOf(headers, "content-length") ?? "";
     const length = /^\d{1,15}$/u.test(told) ? Number(told) : null;
+    const hasCookies = (valueOf(headers, "cookie") ?? "") !== "";
+    const open = this.open.get(requestId);
+    if (open !== undefined) {
+      open.hasCookies ||= hasCookies;
+    }
     const entry = this.unsized.get(requestId);
     if (entry !== undefined) {
       this.unsized.delete(requestId);
       this.askRequest(entry, length);
-    } else if (!this.open.has(requestId)) {
-      this.lengths.set(requestId, length);
-      const [oldest] = this.lengths.keys();
-      if (this.lengths.size > MAX_LENGTHS && oldest !== undefined) {
-        this.lengths.delete(oldest);
+    } else if (open === undefined) {
+      this.early.set(requestId, { length, hasCookies });
+      const [oldest] = this.early.keys();
+      if (this.early.size > MAX_EARLY && oldest !== undefined) {
+        this.early.delete(oldest);
       }
     }
   }

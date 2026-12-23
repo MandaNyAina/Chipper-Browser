@@ -15,6 +15,7 @@ import type { AgentSettingsStore } from "../stores/agent-settings-store";
 import type { ApprovalStore } from "../stores/approval-store";
 import { type BrowserDriver, type Inspected, mayHaveHappened, UncertainError } from "./driver";
 import { type Action, isStillApproved, type Look, originOf } from "./look";
+import type { Prepared } from "./page-network";
 
 /** A tab made for the agent. When a popup it opened comes to the front of it, both change. */
 export interface AgentTab {
@@ -217,6 +218,13 @@ export class Gate {
     return { facts, inspected, driver };
   }
 
+  /** `driver`: the tab whose page the request was prepared in. */
+  lookAtRequest(driver: BrowserDriver, prepared: Prepared): Look {
+    const { facts: request, documentUrl, pageText } = prepared;
+    const facts = this.facts("request", { pageUrl: documentUrl, targetUrl: request.spec.url, request, ...readTotal(pageText) });
+    return { facts, inspected: null, driver, token: prepared.token };
+  }
+
   facts(kind: ActionKind, more: Partial<ActionFacts>): ActionFacts {
     const { visitedOrigins, taintedOrigins } = this.run.conversation;
     return {
@@ -231,6 +239,7 @@ export class Gate {
       modelFlaggedSensitive: false,
       // Nothing was read: not the same as a page that shows no total.
       ...readTotal(null),
+      request: null,
       allowLoopback: this.deps.allowLoopback,
       ...more,
     };
@@ -295,5 +304,5 @@ export function messageOf(error: unknown): string {
 
 /** What makes two actions the same one to the user. */
 function identityOf({ facts }: Pick<Look, "facts">): string {
-  return JSON.stringify([facts.kind, facts.key, originOf(facts.pageUrl), facts.element?.role, facts.element?.name]);
+  return JSON.stringify([facts.kind, facts.key, originOf(facts.pageUrl), facts.element?.role, facts.element?.name, facts.request?.fingerprint]);
 }

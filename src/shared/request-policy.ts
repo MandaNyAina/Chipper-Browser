@@ -1,0 +1,102 @@
+/**
+ * What is decided on a request the agent wants to send from a page: whether it goes, where the
+ * secrets of the page may go in it, and where a redirect may lead it. Pure.
+ *
+ * `agent-policy` calls {@link decideRequest}, and this file uses its words for purchases and
+ * writes: nothing of either is used while the other loads.
+ */
+
+import { isAllowedTarget, namedAddress } from "./agent-policy";
+import type { ActionFacts, AskReason, Decision } from "./agent-types";
+import { type Method, operationOf, type RequestRef, type RequestSpec } from "./request";
+import { isOwnSite } from "./site";
+
+export function isWrite(method: Method): boolean {
+  return method !== "GET" && method !== "HEAD";
+}
+
+function ask(reason: AskReason): Decision {
+  return { verdict: "ask", reason };
+}
+
+function parsed(url: string | null): URL | null {
+  return url !== null && URL.canParse(url) ? new URL(url) : null;
+}
+
+/** Purchase or write, when the address says so, or holds a GraphQL mutation. */
+function namedIn(spec: RequestSpec, page: URL | null, accounts: readonly string[]): "purchase" | "write" | null {
+  const operation = operationOf(spec);
+  const isMutation = typeof operation === "object" && operation?.type === "mutation";
+  return namedAddress(new URL(spec.url), page, accounts) ?? (isMutation ? "write" : null);
+}
+
+/** The first rule that applies wins. */
+export function decideRequest({ request, pageUrl, taintedOrigins, accounts, allowLoopback }: ActionFacts): Decision {
+  const page = parsed(pageUrl);
+  const target = parsed(request?.spec.url ?? null);
+  if (request === null || page === null || target === null || !isAllowedTarget(page, allowLoopback) || !isAllowedTarget(target, allowLoopback)) {
+    return { verdict: "deny", reason: "forbidden-target" };
+  }
+  if (taintedOrigins.length > 0 && !taintedOrigins.some((origin) => parsed(origin)?.origin === target.origin)) {
+    return ask("leaves-account");
+  }
+  const named = namedIn(request.spec, page, accounts);
+  if (named !== null || isWrite(request.spec.method)) {
+    return ask(named ?? "write");
+  }
+  if (request.unseen.length > 0) {
+    return ask("unseen-reference");
+  }
+  return request.wasSeen ? { verdict: "allow" } : ask("unseen-request");
+}
+
+interface ReferenceFacts {
+  readonly ref: RequestRef["ref"];
+  /** The origin the value is from. For a header, the one the page sent it to. */
+  readonly source: string;
+  readonly destination: string;
+  /** The page was seen sending this value to the destination, at the same place. */
+  readonly wasSeen: boolean;
+  /** For an answer: the page keeps this value, or sent it as a secret. */
+  readonly isKnownSecret: boolean;
+}
+
+/** Whether a value may go where a request puts it: as the page does, only once the user agreed, or not at all. */
+export function referenceUse({ ref, source, destination, wasSeen, isKnownSecret }: ReferenceFacts): "seen" | "unseen" | "refused" {
+  if (ref === "answer") {
+    if (source !== destination) {
+      return "refused";
+    }
+    if (!isKnownSecret) {
+      return "seen"; // The site gets back what it gave.
+    }
+  }
+  if (wasSeen) {
+    return "seen";
+  }
+  return isOwnSite(source, destination) ? "unseen" : "refused";
+}
+
+interface HopFacts {
+  /** The page that sends the request. */
+  readonly pageUrl: string;
+  readonly accounts: readonly string[];
+  readonly isAllowed: (url: string) => boolean;
+}
+
+/** Why a request to `first` must not follow a redirect: the end of "the site redirects ...". `null`: it may. */
+export function hopRefusal(first: string, hop: { readonly method: string; readonly url: string }, { pageUrl, accounts, isAllowed }: HopFacts): string | null {
+  const url = parsed(hop.url);
+  if (url === null || !isAllowed(hop.url)) {
+    return "to an address that is not allowed";
+  }
+  if (url.origin !== new URL(first).origin) {
+    return "to another site";
+  }
+  if (hop.method !== "GET" && hop.method !== "HEAD") {
+    return "and would send the change again";
+  }
+  // The user was asked about the first address, not about this one.
+  const named = namedIn({ method: hop.method, url: hop.url, headers: {}, body: null, holes: [] }, parsed(pageUrl), accounts);
+  return named === null ? null : "to an address that names a purchase or a change";
+}

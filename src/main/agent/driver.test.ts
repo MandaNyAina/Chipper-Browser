@@ -236,7 +236,7 @@ describe("CdpDriver", () => {
         crashes++;
         return crashed;
       },
-    }, { cookies: () => Promise.resolve([]), isAllowed: () => true });
+    }, { cookies: () => Promise.resolve([]), isAllowed: () => true, blocks: () => null });
   });
 
   function request(id: string, postData: string): void {
@@ -542,7 +542,7 @@ describe("CdpDriver", () => {
     expect(inspected?.element.name).not.toContain("Buy");
     const facts = {
       kind: "click", pageUrl: "https://main.example/", targetUrl: null, element: inspected?.element ?? null, key: null, visitedOrigins: [],
-      taintedOrigins: [], accounts: [], modelFlaggedSensitive: false, total: null, totalUnknown: true, allowLoopback: false,
+      taintedOrigins: [], accounts: [], modelFlaggedSensitive: false, total: null, totalUnknown: true, request: null, allowLoopback: false,
     } as const;
     expect(decide(facts).verdict).toBe("ask");
   });

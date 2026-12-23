@@ -6,7 +6,7 @@
  * repeat the data they refuse.
  */
 
-import { KEYS, type Key } from "./agent-protocol";
+import { KEYS, type Key } from "./keys";
 
 export type StepDo = "open" | "back" | "scroll" | "click" | "type" | "select" | "press" | "read" | "expect";
 

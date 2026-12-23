@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_PAGE_TEXT_CHARS } from "../../shared/ax-snapshot";
 import { type CookieSeen, type PageStores, RecordedNetwork } from "./page-network";
 import { RequestRecorder } from "./request-recorder";
@@ -15,6 +15,7 @@ let stores: PageStores[];
 let typed: string[];
 let answers: Map<string, string>;
 
+const sender = { prepare: vi.fn(), send: vi.fn(), stop: vi.fn() };
 const EMPTY: PageStores = { meta: [], local: [], session: [], isComplete: true };
 
 beforeEach(() => {
@@ -28,7 +29,7 @@ beforeEach(() => {
     isAllowed: (url) => !url.includes("192.168."),
     pageUrl: () => PAGE,
     secrets: () => Promise.resolve({ stores, typed }),
-  });
+  }, sender);
 });
 
 function add(id: string, url: string, body = "{}", request: object = {}, documentURL = PAGE): void {
@@ -168,8 +169,43 @@ describe("the detail", () => {
   });
 
   it("fails when the secrets of the page cannot be read", async () => {
-    network = new RecordedNetwork(recorder, { cookies: () => Promise.reject(new Error("no")), isAllowed: () => true, pageUrl: () => PAGE, secrets: () => Promise.resolve({ stores, typed }) });
+    network = new RecordedNetwork(recorder, { cookies: () => Promise.reject(new Error("no")), isAllowed: () => true, pageUrl: () => PAGE, secrets: () => Promise.resolve({ stores, typed }) }, sender);
     add("1", `${SITE}/api`);
     await expect(network.list()).rejects.toThrow();
+  });
+});
+
+describe("an answer to a request of ours", () => {
+  const answer = { status: 200, url: `${SITE}/api?s=${encodeURIComponent(SESSION)}`, contentType: "application/json", text: `{"id":7,"s":"${SESSION}"}`, end: "closed", isCut: false } as const;
+
+  it("is masked, with the values taken from it", async () => {
+    expect(await network.shown(answer, ["7", SESSION])).toEqual({ url: `${SITE}/api?s=[secret]`, contentType: "application/json", text: '{"id":7,"s":"[secret]"}', values: ["7", "[secret]"], note: null });
+  });
+
+  it("hides what the answer itself made a secret", async () => {
+    cookies = [{ name: "sid", value: "rotated-value-22", domain: "shop.example", httpOnly: true }];
+    expect((await network.shown({ ...answer, text: "rotated-value-22" }, [])).text).toBe("[secret]");
+  });
+
+  it("is masked, then cut", async () => {
+    const { text, note } = await network.shown({ ...answer, text: `${"x ".repeat(MAX_PAGE_TEXT_CHARS / 2 - 4)}${SESSION} ${"y ".repeat(50)}`, isCut: true }, []);
+    expect(text?.length).toBeLessThanOrEqual(MAX_PAGE_TEXT_CHARS);
+    expect(text).not.toContain(SESSION.slice(0, 7));
+    expect(note).toContain("its end is missing");
+    expect(note).toContain("is cut");
+  });
+
+  it("is not shown with what was typed, a card or bytes", async () => {
+    typed = ["hunter22"];
+    expect(await network.shown({ ...answer, text: "a hunter22" }, ["hunter22"])).toMatchObject({ text: null, values: ["[secret]"] });
+    expect(await network.shown({ ...answer, text: "4111 1111 1111 1111" }, [])).toMatchObject({ text: null });
+    expect(await network.shown({ ...answer, text: "a\0b" }, [])).toMatchObject({ text: null });
+  });
+
+  it("tells the sender which kept value is a secret of the page", async () => {
+    typed = ["hunter22"];
+    await network.prepare({} as never, new Map());
+    const isSecret = sender.prepare.mock.lastCall?.[2] as (value: string) => Promise<boolean>;
+    expect(await Promise.all([SESSION, "hunter22", "order-12345"].map(isSecret))).toEqual([true, true, false]);
   });
 });

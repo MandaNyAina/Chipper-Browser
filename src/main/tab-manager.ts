@@ -70,8 +70,8 @@ export interface TabManagerDeps {
   readonly blocklist: BlocklistStore;
   readonly bookmarks: BookmarkStore;
   readonly history: HistoryStore;
-  /** The ad engine, asked about the target of every popup. */
-  readonly ads: Pick<AdEngine, "shouldBlockPopup">;
+  /** The ad engine, asked about the target of every popup, and about what the agent sends. */
+  readonly ads: Pick<AdEngine, "shouldBlockPopup" | "shouldBlock">;
   /** Shows a short message in the toolbar. */
   readonly notify: (text: string) => void;
   /** Receives the whole tab list after every change (coalesced). */
@@ -294,7 +294,11 @@ export class TabManager {
   private holdForAgent(tab: Tab, group: AgentGroup): void {
     const control = controlTab(
       tab.view.webContents,
-      (url) => this.isListed(url),
+      {
+        isListed: (url) => this.isListed(url),
+        // As the request filter will ask when the page fetches it.
+        isAd: (url, pageUrl) => this.deps.ads.shouldBlock({ id: 0, url, method: "GET", resourceType: "xhr", referrer: pageUrl, timestamp: Date.now(), uploadData: [] }),
+      },
       () => {
         if (tab.agent !== null) {
           tab.agent.presses += 1;
@@ -382,7 +386,7 @@ export class TabManager {
     this.order = this.order.filter((other) => other !== id);
     this.runFullscreen({ kind: "tab-closed", tab: id });
     this.deps.host.window.contentView.removeChildView(tab.view);
-    tab.view.webContents.close();
+    this.closeContents(tab);
     if (this.order.length === 0) {
       this.active = null;
       this.create();
@@ -401,6 +405,21 @@ export class TabManager {
       }
     }
     this.scheduleChanged();
+  }
+
+  /** At once, unless the agent is sending a request: closing would let go of one that is held back. */
+  private closeContents({ agent, view }: Tab): void {
+    const stopping = agent?.control.stopSending() ?? null;
+    if (stopping === null) {
+      view.webContents.close();
+      return;
+    }
+    const { webContents } = view;
+    void stopping.finally(() => {
+      if (!webContents.isDestroyed()) {
+        webContents.close();
+      }
+    });
   }
 
   /** The user typed `input` in the address bar of tab `id`. */

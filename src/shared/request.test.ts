@@ -9,6 +9,8 @@ import {
   MAX_BODY_BYTES,
   operationOf,
   parseRequest,
+  resolveRequest,
+  sentPlace,
   RequestError,
   type RequestSpec,
 } from "./request";
@@ -474,5 +476,29 @@ describe("isSignInAddress", () => {
   });
   it.each([`${SITE}/`, `${SITE}/orders?next=/login`, `${SITE}/blog/how-to-login-faster`, `${SITE}/authors`, `${SITE}/plugin`, "https://logins.example/", "login"])("not %s", (url) => {
     expect(isSignInAddress(url)).toBe(false);
+  });
+});
+
+describe("resolveRequest", () => {
+  const spec = parseRequest({ ...POST, headers: { "x-t": "" }, body: { type: "form", fields: [["a", "1"], ["t", ""]] }, holes: [{ at: "/headers/x-t", value: meta }, { at: "/body/1", value: meta }] });
+
+  it("puts the values in, and tells the type of the body", () => {
+    expect(resolveRequest(spec, new Map([["/headers/x-t", "v1"], ["/body/1", "v&2"]]))).toEqual({
+      method: "POST", url: POST.url, headers: { "x-t": "v1", "content-type": "application/x-www-form-urlencoded" }, body: "a=1&t=v%262",
+    });
+    expect(resolveRequest(parseRequest(json({ a: 1 })), new Map())).toMatchObject({ headers: { "content-type": "application/json" }, body: '{"a":1}' });
+  });
+
+  it("fails without a value, or with one that would make another header, and never quotes it", () => {
+    expect(() => resolveRequest(spec, new Map([["/headers/x-t", "v1"]]))).toThrow(RequestError);
+    const bad = new Map([["/headers/x-t", "secret-1\r\nx: y"], ["/body/1", "b"]]);
+    expect(() => resolveRequest(spec, bad)).toThrow(RequestError);
+    expect(() => resolveRequest(spec, bad)).not.toThrow(/secret-1/u);
+  });
+
+  it("names the field of a form", () => {
+    expect(sentPlace(spec, "/body/1")).toBe("/body/t");
+    expect(sentPlace(spec, "/headers/x-t")).toBe("/headers/x-t");
+    expect(sentPlace(parseRequest(json({ list: ["a"] })), "/body/list/0")).toBe("/body/list/0");
   });
 });

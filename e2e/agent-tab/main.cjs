@@ -177,7 +177,7 @@ async function run() {
     blocklist: { isBlocked: (url) => url.hostname === "blocked.test" },
     bookmarks: { onChange: () => undefined, contains: () => false },
     history: { visit: () => false, setTitle: () => undefined },
-    ads: { shouldBlockPopup: () => false },
+    ads: { shouldBlockPopup: () => false, shouldBlock: () => false },
     notify: () => undefined,
     changed: () => undefined,
     userActed: (id) => {

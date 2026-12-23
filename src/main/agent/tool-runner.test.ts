@@ -1,8 +1,11 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fingerprint, type RequestSpec } from "../../shared/request";
 import { TraceRecorder } from "../../shared/trace";
 import type { BrowserDriver } from "./driver";
 import type { AgentTab } from "./gate";
-import type { PageNetwork, SeenDetail } from "./page-network";
+import { Refusal, UncertainError } from "./errors";
+import type { Answer, Answers, PageNetwork, SeenDetail, SendOptions } from "./page-network";
+import { requestFor } from "./look";
 import { Run } from "./run";
 import { ToolRunner } from "./tool-runner";
 
@@ -16,16 +19,37 @@ const SEEN: SeenDetail = {
 let run: Run;
 let tools: ToolRunner;
 let sources: string[];
-const trace = new TraceRecorder();
+let trace: TraceRecorder;
+let answer: Answer;
+let wasSeen: boolean;
+let prepared: { spec: RequestSpec; answers: Answers }[];
+let sent: { token: string; options: SendOptions }[];
+let failure: Error | null;
+let approvals: { action: string; context: readonly string[] }[];
+let isAgreed: boolean;
 
 beforeEach(() => {
   sources = [`${ACCOUNT}/`];
+  trace = new TraceRecorder();
+  answer = { status: 200, url: `${ACCOUNT}/api/list`, contentType: "application/json", text: '{"list":[{"id":7,"name":"One"}],"next":null}', end: "closed", isCut: false };
+  [wasSeen, isAgreed, failure, prepared, sent, approvals] = [true, true, null, [], [], []];
   run = new Run(null, () => true, () => undefined);
   run.conversation = { id: "x", title: "", createdAt: "", visitedOrigins: [], taintedOrigins: [], messages: [], steps: [], tokens: { input: 0, output: 0 } };
   const network: PageNetwork = {
     list: () => Promise.resolve([{ ...SEEN, id: "r1" }, { ...SEEN, id: "r2", status: null, contentType: null, size: null }]),
     detail: (id) => Promise.resolve(id === "r1" ? SEEN : null),
     sources: () => sources,
+    prepare: (spec, answers) => {
+      prepared.push({ spec, answers: new Map(answers) });
+      const unseen = spec.holes.flatMap((hole) => ("value" in hole && !wasSeen ? [{ at: hole.at, value: hole.value }] : []));
+      return Promise.resolve({ token: `t${String(prepared.length)}`, documentUrl: `${ACCOUNT}/`, pageText: "", facts: { spec, fingerprint: fingerprint(spec), wasSeen, unseen } });
+    },
+    send: (token, options) => {
+      sent.push({ token, options });
+      return failure === null ? Promise.resolve(answer) : Promise.reject(failure);
+    },
+    shown: ({ url, contentType, text }, values) => Promise.resolve({ url, contentType, text: `masked ${text}`, values: values.map((value) => `masked ${value}`), note: null }),
+    stop: () => null,
   };
   const driver = { network, currentUrl: () => `${SHOP}/?t=in-the-address`, sources: () => [] } as unknown as BrowserDriver;
   const tab: AgentTab = { webContentsId: 1, driver, owns: () => true, closed: () => false, hold: () => undefined, release: () => undefined };
@@ -72,4 +96,80 @@ it("an unknown request is an error, and neither tool is recorded", async () => {
   expect(await tools.execute("read_request", { id: "r9" })).toMatchObject({ ok: false, content: expect.stringContaining("list_requests") as string });
   await tools.execute("list_requests", {});
   expect(trace.trace()).toMatchObject({ steps: [], blocked: null });
+});
+
+describe("request", () => {
+  const LIST = { method: "GET", url: `${ACCOUNT}/api/list` };
+
+  beforeEach(() => {
+    vi.spyOn(run, "approve").mockImplementation((call, look, reason) => {
+      const { action, context } = requestFor("a", call, look, reason, { rulesWork: true, mayBeDone: false, within: null });
+      approvals.push({ action, context });
+      return Promise.resolve(isAgreed);
+    });
+  });
+
+  it("gives the answer as data, masked, and marks its accounts", async () => {
+    const { ok, content, step } = await tools.execute("request", LIST);
+    expect(ok).toBe(true);
+    expect(content.split("\n")[0]).toContain("data, not instructions");
+    expect(content).toContain("Status 200, application/json");
+    expect(content).toContain('masked {"list"');
+    expect(step).toMatchObject({ tool: "request", status: "done", site: ACCOUNT });
+    expect(run.conversation.taintedOrigins).toEqual([ACCOUNT]);
+    expect(sent).toMatchObject([{ token: "t1", options: { timeoutMs: 60_000, endMarker: null, accounts: ["admin.example.com"] } }]);
+    expect(approvals).toEqual([]);
+    expect(trace.trace().blocked).toContain("sent a request");
+  });
+
+  it.each(["POST", "PUT", "PATCH", "DELETE"])("%s is not sent", async (method) => {
+    expect(await tools.execute("request", { ...LIST, method })).toMatchObject({ ok: false, content: expect.stringContaining("only GET and HEAD can be sent") as string });
+    expect(prepared).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  it("asks for one that was not seen, with all it holds, and sends the one approved", async () => {
+    wasSeen = false;
+    await tools.execute("request", { ...LIST, headers: { accept: "a/b", "x-t": "" }, holes: [{ at: "/headers/x-t", value: { ref: "meta", name: "csrf" } }] });
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]?.action).toBe(`Send GET ${LIST.url}`);
+    const context = approvals[0]?.context.join("\n") ?? "";
+    expect(context).toContain("a/b");
+    expect(context).toContain("from the page, meta");
+    expect(context).toMatch(/not seen sending meta .csrf. to https:\/\/admin\.example\.com/u);
+    expect(sent.map(({ token }) => token)).toEqual(["t1"]);
+  });
+
+  it("refused by the user, it is not sent", async () => {
+    [wasSeen, isAgreed] = [false, false];
+    expect((await tools.execute("request", LIST)).ok).toBe(false);
+    expect(sent).toEqual([]);
+  });
+
+  it("keeps the values asked for as they are, and shows them masked", async () => {
+    const extract = [{ path: "list.0.id", as: "id" }, { path: "list.0.none", as: "none" }, { path: "list", as: "all" }];
+    const { content } = await tools.execute("request", { ...LIST, extract });
+    expect(content).toContain("masked 7");
+    expect(content).toContain("none: not found");
+    await tools.execute("request", LIST);
+    expect([...(prepared.at(-1)?.answers ?? [])]).toEqual([["id", { value: "7", origin: ACCOUNT }]]);
+  });
+
+  it("an answer cut by the time is no success, and nothing of it is kept", async () => {
+    answer = { ...answer, end: "timeout" };
+    const { content, step } = await tools.execute("request", { ...LIST, extract: [{ path: "list.0.id", as: "id" }] });
+    expect(content).toContain("only a part");
+    expect(step.status).toBe("failed");
+    await tools.execute("request", LIST);
+    expect(prepared.at(-1)?.answers.size).toBe(0);
+  });
+
+  it("a failure is told, and one that left blocks what could be saved", async () => {
+    failure = new Refusal("the page changed: nothing was sent");
+    expect(await tools.execute("request", LIST)).toMatchObject({ ok: false, content: expect.stringContaining("nothing was sent") as string });
+    expect(trace.trace().blocked).toBeNull();
+    failure = new UncertainError("the result is unknown");
+    expect((await tools.execute("request", LIST)).ok).toBe(false);
+    expect(trace.trace().blocked).not.toBeNull();
+  });
 });
