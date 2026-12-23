@@ -470,6 +470,10 @@ export class TabManager {
     for (const tab of this.tabs.values()) {
       if (tab.view.webContents.getURL() === url) {
         this.activate(tab.id);
+        // Its lists are read again when it gets the focus. One that is in front and has it already would not be told.
+        tab.view.webContents.executeJavaScript('window.dispatchEvent(new Event("focus"))').catch(() => {
+          // The page is gone, or loads again: then it reads them anyway.
+        });
         return;
       }
     }

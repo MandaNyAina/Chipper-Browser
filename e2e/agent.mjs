@@ -382,6 +382,23 @@ const scenarios = {
     await toolbar.click("#tabs .tab:first-child .tab-main");
   },
 
+  "the library, opened again while it is in front, lists what is new": async () => {
+    await (await panel()).click("#library-btn");
+    const page = await app.page("chipper://library/");
+    // Its first list is there. A click sent by DevTools does not take the focus from it, so being activated tells it nothing.
+    await until("the list", async () => (await page.isReady("#empty")) || (await page.isReady(".item")));
+    await sleep(500);
+    const id = "5b0de1b4-2f0c-4d53-8a35-0c7f2f8c9e21";
+    const file = join(profile, "library", `${id}.json`);
+    writeFileSync(file, JSON.stringify({ version: 1, name: "New", kind: "action", description: "", params: [], needsUser: false, steps: [{ do: "open", url: `${SITE}/account.html` }] }));
+    try {
+      await (await panel()).click("#library-btn");
+      await until("the new entry", () => page.isReady(`.item[data-id="${id}"]`), 5000);
+    } finally {
+      rmSync(file);
+    }
+  },
+
   "a test recorded from Ask, then run twice without the model": async () => {
     use("library-record");
     await ask("Test that a product can be added to the cart");
