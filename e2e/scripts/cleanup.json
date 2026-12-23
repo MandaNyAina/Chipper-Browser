@@ -1,0 +1,17 @@
+{
+  "toolCalls": [
+    [
+      {
+        "id": "1",
+        "name": "propose_cleanup",
+        "args": {
+          "name": "See an order",
+          "description": "Opens an order from the list and checks that it shows.",
+          "drop": [1],
+          "params": [{ "step": 2, "field": "text", "part": "Hello", "name": "note" }]
+        }
+      }
+    ]
+  ],
+  "text": ""
+}

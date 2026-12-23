@@ -19,6 +19,7 @@ import { createMiddleware, tool } from "langchain";
 import { z } from "zod";
 import { type ProviderId, supportsVision } from "../shared/agent-config";
 import { type AgentToMain, type MainToAgent, parseAgentToMain, type RunConfig } from "../shared/agent-protocol";
+import { proposeCleanup } from "./cleanup";
 import { adaptMessages } from "./model";
 import { browserTools, Calls } from "./tools";
 
@@ -36,6 +37,7 @@ interface Deps {
 
 type Start = Extract<MainToAgent, { type: "start" }>;
 type Test = Extract<MainToAgent, { type: "test" }>;
+type Cleanup = Extract<MainToAgent, { type: "cleanup" }>;
 
 interface Run {
   readonly controller: AbortController;
@@ -44,6 +46,8 @@ interface Run {
 
 /** How long the `test` of the settings page waits for the model. */
 export const TEST_TIMEOUT_MS = 30_000;
+/** A model that thinks takes its time on a long list of steps. */
+export const CLEANUP_TIMEOUT_MS = 90_000;
 const RECURSION_LIMIT = 250;
 const SKILLS = ["browser", "report"];
 const MAX_ERROR_CHARS = 500;
@@ -241,6 +245,15 @@ async function runTest(deps: Deps, test: Test, run: Run, post: (message: AgentTo
   post(done(test.runId, "The model is ready."));
 }
 
+async function runCleanup(deps: Deps, cleanup: Cleanup, run: Run, post: (message: AgentToMain) => void): Promise<void> {
+  const { runId, config, steps } = cleanup;
+  const model = deps.createModel(config);
+  const proposal = await withDeadline(CLEANUP_TIMEOUT_MS, run.controller.signal, (signal) =>
+    proposeCleanup(model, steps, { signal, callbacks: [new UsageReporter(runId, post)] }),
+  );
+  post(parseAgentToMain({ type: "cleaned", runId, proposal }));
+}
+
 /** Whether the error, or one of its causes, is a connection that could not be made. */
 function isUnreachable(error: unknown): boolean {
   for (let cause = error, depth = 0; cause instanceof Error && depth < 5; cause = cause.cause, depth++) {
@@ -277,7 +290,7 @@ function errorMessage(error: unknown, { settings, secrets }: RunConfig): string 
 export function serveAgent(port: Port, deps: Deps): void {
   const runs = new Map<string, Run>();
 
-  function begin(message: Start | Test): void {
+  function begin(message: Start | Test | Cleanup): void {
     const { runId, config } = message;
     if (runs.has(runId)) {
       return;
@@ -291,7 +304,7 @@ export function serveAgent(port: Port, deps: Deps): void {
     };
     const run: Run = { controller, calls: new Calls(runId, post, controller.signal) };
     runs.set(runId, run);
-    const work = message.type === "start" ? runTask(deps, message, run, post) : runTest(deps, message, run, post);
+    const work = carryOut(message, run, post);
     work
       .catch((error: unknown) => {
         post({ type: "error", runId, message: errorMessage(error, config) });
@@ -301,10 +314,22 @@ export function serveAgent(port: Port, deps: Deps): void {
       .catch(() => undefined);
   }
 
+  function carryOut(message: Start | Test | Cleanup, run: Run, post: (message: AgentToMain) => void): Promise<void> {
+    switch (message.type) {
+      case "start":
+        return runTask(deps, message, run, post);
+      case "test":
+        return runTest(deps, message, run, post);
+      case "cleanup":
+        return runCleanup(deps, message, run, post);
+    }
+  }
+
   port.onMessage((message) => {
     switch (message.type) {
       case "start":
       case "test":
+      case "cleanup":
         begin(message);
         break;
       case "tool-result":

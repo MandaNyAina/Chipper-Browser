@@ -390,3 +390,28 @@ describe("test message", () => {
     expect((await port.waitFor("error")).message).toContain("skills");
   });
 });
+
+describe("cleanup message", () => {
+  const steps = JSON.stringify([{ step: 0, do: "open", url: "https://shop.example/" }]);
+  const clean = (turns: Turn[]) => {
+    const served = serve(turns);
+    served.port.send({ type: "cleanup", runId: "c", config: config(), steps });
+    return served;
+  };
+
+  test("gives the model the steps and one tool, and posts what it proposes", async () => {
+    const proposal = { name: "Look", description: "", drop: [1], params: [] };
+    const { port, model } = clean([[{ name: "propose_cleanup", args: proposal }]]);
+    expect((await port.waitFor("cleaned")).proposal).toEqual(proposal);
+    expect(model.offered).toEqual(["propose_cleanup"]);
+    expect(model.seen[0]?.at(-1)?.text).toBe(steps);
+    expect(port.of("tool-call")).toHaveLength(0);
+    expect(port.of("usage")).toMatchObject([{ runId: "c", input: 10, output: 2 }]);
+  });
+
+  test("is an error when the model does not use the tool", async () => {
+    for (const turns of [["Drop them all"], [[{ name: "other", args: {} }]]]) {
+      expect((await clean(turns).port.waitFor("error")).message).toContain("proposed nothing");
+    }
+  });
+});

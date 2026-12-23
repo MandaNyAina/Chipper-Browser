@@ -77,6 +77,17 @@ async function card() {
   return page.text("#cards .card");
 }
 
+/** Says Yes to everything that is asked, until the task ends. */
+async function approveAll() {
+  const page = await panel();
+  await until("the end of the task", async () => {
+    if (await page.isReady("#cards .card .btn")) {
+      await page.click("#cards .actions .btn").catch(() => undefined);
+    }
+    return page.isReady("#send");
+  }, 40_000);
+}
+
 const answer = async (choice) => (await panel()).click(`#cards .actions .btn${choice === "Yes" ? "" : "-quiet"}`);
 
 async function finished() {
@@ -176,6 +187,40 @@ const scenarios = {
     await sleep(1000);
     assert("deleted after a stop", requested("/deleted").length === 0, requests);
     assert("the page was read", saved().steps.some(({ tool, status }) => tool === "read_text" && status === "done"), statuses());
+  },
+
+  "a task saved as a test, cleaned up by the model": async () => {
+    use("orders");
+    await ask("Open an order");
+    await approveAll();
+    const page = await panel();
+    await page.click("#save-test");
+    await until("the steps", async () => (await page.text("#save-steps")).includes("asks for your approval on every run"));
+    use("cleanup");
+    await page.click("#save-clean");
+    await until("the cleanup", async () => (await page.text("#save-clean-status")).startsWith("1 step removed, 1 parameter made"));
+    // The row by its order number, which becomes a parameter.
+    await page.evaluate(`(() => { const e = document.querySelector("[data-key=row-3]"); e.value = "0"; e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await until("the row", async () => (await page.text("#save-steps li:nth-child(4)")).includes("Row: #1002"));
+    await page.click("[data-key=param-3-row]");
+    await page.fill("#param-name", "two words");
+    await page.click("[data-key=add]");
+    await until("the refusal of a bad name", async () => (await page.text(".param-editor .problem")).includes("letters, digits"));
+    await page.fill("#param-name", "order");
+    await page.click("[data-key=add]");
+    await until("the parameter", async () => (await page.text("#save-params")).includes("{order}"));
+    await page.click("#save-submit");
+    await until("the entry to be saved", async () => (await page.text("#save-note")).includes("as a test"));
+    const dir = join(profile, "library");
+    const names = readdirSync(dir).filter((name) => name.endsWith(".json"));
+    assert("not one entry", names.length === 1, names);
+    const text = readFileSync(join(dir, names[0]), "utf8");
+    const entry = JSON.parse(text);
+    assert("not what was chosen", entry.kind === "test" && entry.name === "See an order", text);
+    assert("not the steps left", entry.steps.map((step) => step.do).join() === "open,type,click,expect", text);
+    assert("not the row chosen", entry.steps[2].target.row === "{order}" && entry.steps[2].target.column === "Order", text);
+    assert("not the parameters", JSON.stringify(entry.params) === '[{"name":"note","default":"Hello"},{"name":"order","default":"#1002"}]', text);
+    assert("a text of the page is in the file", !text.includes("Bob"), text);
   },
 
   "an account: nothing leaves it unasked": async () => {

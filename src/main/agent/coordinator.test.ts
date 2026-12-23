@@ -10,6 +10,7 @@ import type { RowCell } from "../../shared/target";
 import { AgentFiles } from "../stores/agent-files";
 import { AgentSettingsStore } from "../stores/agent-settings-store";
 import { ApprovalStore } from "../stores/approval-store";
+import { LibraryStore } from "../stores/library-store";
 import { AgentCoordinator, type AgentLink, type AgentTab, type ApprovalRequest } from "./coordinator";
 import { type BrowserDriver, type Inspected, Refusal, UncertainError } from "./driver";
 
@@ -198,6 +199,7 @@ let dir: string;
 let settings: AgentSettingsStore;
 let approvals: ApprovalStore;
 let files: AgentFiles;
+let library: LibraryStore;
 let link: FakeLink;
 let driver: FakeDriver;
 let closed: boolean;
@@ -215,6 +217,7 @@ beforeEach(async () => {
   settings = new AgentSettingsStore(dir, { isAvailable: () => true, encrypt: (text) => Buffer.from(text), decrypt: (data) => data.toString() });
   approvals = new ApprovalStore(dir);
   files = new AgentFiles(dir);
+  library = new LibraryStore(dir);
   await Promise.all([settings.load(), approvals.load()]);
   await settings.saveProvider(parseProviderSettings({ provider: "anthropic" }), { apiKey: "sk-secret" });
   await settings.setAccounts(["admin.example.com"]);
@@ -258,7 +261,7 @@ function make(): AgentCoordinator {
         },
       };
     },
-    settings, approvals, files, skillsDir: "/skills", allowLoopback: false,
+    settings, approvals, files, library, skillsDir: "/skills", allowLoopback: false,
     changed: ({ conversation }) => told.push(conversation?.steps.length ?? 0),
   });
 }
@@ -1462,6 +1465,140 @@ describe("the trace", () => {
     await call("click", { ref: "e1" });
     expect(JSON.stringify(agent.trace())).toContain("Ann-the-client");
     expect(JSON.stringify([link.sent, await saved()])).not.toContain("Ann-the-client");
+  });
+});
+
+describe("saving a task", () => {
+  const NOTHING = { drop: [], params: [], rows: [], cleared: [] };
+  const LABELS = { name: "Look around", kind: "action", description: "" } as const;
+  const end = (): void => {
+    link.emit({ type: "done", runId: runId(), text: "ok" });
+  };
+  const endedId = (): string => agent.state().ended?.id ?? "";
+  const entries = async () => (await library.list()).map((item) => ("entry" in item ? item.entry : item.error));
+
+  /** A task of three steps that ran to its end. */
+  async function run(): Promise<void> {
+    driver.elements.set("e1", TAB);
+    await start();
+    await call("click", { ref: "e1" });
+    await call("expect", { text: "Hello" });
+    end();
+  }
+
+  it("saves the recorded steps, with what the user chose", async () => {
+    await run();
+    expect(agent.state().ended).toMatchObject({ title: "Do it", blocked: null });
+    expect(agent.draft(endedId(), NOTHING).steps).toHaveLength(3);
+    await agent.save(endedId(), { ...NOTHING, drop: [1], params: [{ step: 2, field: "text", part: "Hello", name: "greeting" }] }, LABELS);
+    expect(await entries()).toEqual([
+      {
+        version: 1, ...LABELS, needsUser: false, params: [{ name: "greeting", default: "Hello" }],
+        steps: [{ do: "open", url: `${SHOP}/` }, { do: "expect", text: "{greeting}" }],
+      },
+    ]);
+  });
+
+  it("refuses a task that runs, was stopped or failed", async () => {
+    const refused = async (): Promise<void> => {
+      expect(agent.state().ended).toBeNull();
+      expect(() => agent.draft("", NOTHING)).toThrow();
+      await expect(agent.save("", NOTHING, LABELS)).rejects.toThrow();
+      await expect(agent.cleanUp("", [])).rejects.toThrow();
+    };
+    await refused();
+    await start();
+    await refused();
+    agent.stop();
+    await refused();
+    await start();
+    link.emit({ type: "error", runId: runId(), message: "No" });
+    await refused();
+    await start();
+    link.die();
+    await refused();
+    expect(await entries()).toEqual([]);
+  });
+
+  it("refuses a blocked task, and says why", async () => {
+    driver.elements.set("e1", TAB);
+    driver.isVague = true;
+    await start();
+    await call("click", { ref: "e1" });
+    end();
+    expect(agent.state().ended?.blocked).toMatch(/^Step 2: /u);
+    expect(() => agent.draft(endedId(), NOTHING)).toThrow(/^Step 2: /u);
+    await expect(agent.save(endedId(), NOTHING, LABELS)).rejects.toThrow(/^Step 2: /u);
+    expect(await entries()).toEqual([]);
+  });
+
+  it("refuses the choices made for an earlier task", async () => {
+    await run();
+    const earlier = endedId();
+    await start(SHOP, agent.state().conversation?.id ?? null);
+    await expect(agent.save(earlier, NOTHING, LABELS)).rejects.toThrow("already running");
+    end();
+    await expect(agent.save(earlier, NOTHING, LABELS)).rejects.toThrow("latest task");
+    expect(endedId()).not.toBe(earlier);
+  });
+
+  it("a task without any step, or of a conversation left, cannot be saved", async () => {
+    await start(null);
+    end();
+    expect(agent.state().ended).toBeNull();
+    await run();
+    await agent.deleteConversation(agent.state().conversation?.id ?? "");
+    expect(agent.state().ended).toBeNull();
+  });
+
+  const cleanup = () => link.of("cleanup").at(-1);
+  async function propose(proposal: Record<string, unknown>) {
+    await run();
+    const answer = agent.cleanUp(endedId(), []);
+    await until(() => cleanup() !== undefined);
+    link.emit({ type: "usage", runId: cleanup()?.runId ?? "", input: 5, output: 1 });
+    link.emit({ type: "cleaned", runId: cleanup()?.runId ?? "", proposal });
+    return answer;
+  }
+
+  it("the model is given the steps, and its proposal is only a proposal", async () => {
+    const proposal = { drop: [1], params: [{ step: 2, field: "text", part: "Hello", name: "greeting" }], name: "Greet", description: "Greets." };
+    expect(await propose(proposal)).toEqual(proposal);
+    expect(JSON.parse(cleanup()?.steps ?? "")).toHaveLength(3);
+    expect(await entries()).toEqual([]);
+    expect(agent.state()).toMatchObject({ running: false, conversation: { tokens: { input: 5, output: 1 } } });
+    await agent.flush();
+    expect((await saved())?.tokens).toEqual({ input: 5, output: 1 });
+  });
+
+  it("a proposal that adds or alters a step is refused, and the recorded steps can still be saved", async () => {
+    const good = { drop: [], params: [], name: "x", description: "" };
+    for (const bad of [
+      { ...good, steps: [{ do: "open", url: "https://evil.example/" }] },
+      { ...good, drop: [0] },
+      { ...good, params: [{ step: 2, field: "text", part: "Bye", name: "x" }] },
+      { ...good, params: [{ step: 1, field: "name", part: "Overview", name: "x" }] },
+    ]) {
+      await expect(propose(bad)).rejects.toThrow("as they were recorded");
+    }
+    await agent.save(endedId(), NOTHING, LABELS);
+    expect(await entries()).toMatchObject([{ steps: [{ do: "open" }, { do: "click" }, { do: "expect" }] }]);
+  });
+
+  it("a cleanup that fails, or whose process dies, says so", async () => {
+    await run();
+    for (const [fail, message] of [
+      [() => { link.emit({ type: "error", runId: cleanup()?.runId ?? "", message: "No credit" }); }, "No credit"],
+      [() => { link.die(); }, "unexpectedly"],
+    ] as const) {
+      const before = link.of("cleanup").length;
+      const answer = agent.cleanUp(endedId(), []);
+      const refused = expect(answer).rejects.toThrow(message);
+      await until(() => link.of("cleanup").length > before);
+      fail();
+      await refused;
+    }
+    expect(agent.state().ended).not.toBeNull();
   });
 });
 

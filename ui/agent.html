@@ -41,6 +41,47 @@
   <section id="chat" aria-label="Conversation">
     <p id="empty" class="empty muted">Ask for something to be done on the web. The agent works in its own tab and asks before it changes, sends or buys anything.</p>
     <div id="log" class="log"></div>
+    <div id="save-row" class="save-row" hidden>
+      <p id="save-note" class="muted" role="status"></p>
+      <div id="save-buttons" class="save-buttons">
+        <button id="save-action" class="btn-quiet" type="button">Save as action</button>
+        <button id="save-test" class="btn-quiet" type="button">Save as test</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="save" class="save" aria-labelledby="save-h" hidden>
+    <div class="report-tools"><button id="save-back" class="btn-quiet" type="button">Back</button></div>
+    <h2 id="save-h" tabindex="-1">Save this task</h2>
+    <form id="save-form" autocomplete="off">
+      <label for="save-name">Name</label>
+      <input id="save-name" class="field" type="text" maxlength="200">
+      <fieldset class="kinds">
+        <legend>Save as</legend>
+        <label><input type="radio" name="kind" value="action"> <span>Action <small class="muted">does it again and gives what it read</small></span></label>
+        <label><input type="radio" name="kind" value="test"> <span>Test <small class="muted">passes when every step passes</small></span></label>
+      </fieldset>
+      <label for="save-description">Description <small class="muted">optional</small></label>
+      <textarea id="save-description" class="field" rows="2" maxlength="2000"></textarea>
+
+      <h3>Steps</h3>
+      <p class="muted">Names, texts and addresses below are saved in a file. Remove what is private, or make it a parameter.</p>
+      <p id="save-needs-user" class="note" hidden>You had to act yourself during this task, such as to sign in. A run stops if the site asks for it again.</p>
+      <button id="save-clean" class="btn-quiet" type="button" aria-describedby="save-clean-hint">Clean up with AI</button>
+      <p id="save-clean-hint" class="hint">Optional. Sends these steps to your model, which can only remove steps and turn values into parameters.</p>
+      <p id="save-clean-status" class="done" role="status" hidden></p>
+      <ol id="save-steps" class="save-steps"></ol>
+
+      <div id="save-params-block" hidden>
+        <h3 id="save-params-h" tabindex="-1">Parameters</h3>
+        <ul id="save-params" class="save-params"></ul>
+      </div>
+
+      <div class="save-end">
+        <p id="save-problem" class="problem" role="alert" hidden></p>
+        <button id="save-submit" class="btn" type="submit">Save</button>
+      </div>
+    </form>
   </section>
 </main>
 
@@ -56,7 +97,7 @@
   <div id="cards"></div>
 </div>
 
-<footer class="composer">
+<footer id="composer" class="composer">
   <form id="form" autocomplete="off">
     <label for="prompt" class="visually-hidden">Your request</label>
     <textarea id="prompt" class="field" rows="3" maxlength="8000" placeholder="Ask the agent"></textarea>

@@ -11,6 +11,7 @@ describe("parseAgentToMain", () => {
       call("click", { ref: "e1" }),
       { type: "usage", runId: "r1", input: 0, output: 12 },
       done(""),
+      { type: "cleaned", runId: "r1", proposal: { drop: [1] } },
       { type: "error", runId: "r1", message: "no network" },
     ];
     for (const message of messages) {
@@ -42,6 +43,8 @@ describe("parseAgentToMain", () => {
       { type: "done", runId: "x".repeat(201), text: "" },
       { type: "done", runId: "r1", text: 1 },
       { type: "done", runId: "r1", text: "", extra: true },
+      { type: "cleaned", runId: "r1", proposal: [] },
+      { type: "cleaned", runId: "r1", proposal: {}, steps: [] },
       { type: "error", runId: "r1" },
       { type: "usage", runId: "r1", input: -1, output: 0 },
       { type: "usage", runId: "r1", input: 1.5, output: 0 },

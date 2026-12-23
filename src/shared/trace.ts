@@ -85,7 +85,8 @@ function stringsOf(value: unknown): string[] {
   return typeof value === "object" && value !== null ? Object.values(value).flatMap(stringsOf) : [];
 }
 
-function holdsSecret(text: string): boolean {
+/** Whether a text holds what may be a card number or a key. */
+export function holdsSecret(text: string): boolean {
   return [text, decoded(text)].some((one) => KEY.test(one) || holdsCard(one));
 }
 

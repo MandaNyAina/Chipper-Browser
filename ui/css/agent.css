@@ -361,3 +361,241 @@ h2 {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+
+/* ------------------------------------------------------------------ saving a task */
+
+.save-row {
+  margin-top: var(--s-4);
+  padding-top: var(--s-3);
+  border-top: 1px solid var(--p-line);
+  overflow-wrap: anywhere;
+}
+
+.save-row p {
+  margin: 0 0 var(--s-2);
+}
+
+.save-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.save h3 {
+  margin: var(--s-5) 0 var(--s-1);
+  font-size: 14px;
+  font-weight: var(--w-bold);
+}
+
+.save p {
+  margin: 0 0 var(--s-2);
+  overflow-wrap: anywhere;
+}
+
+.save small,
+.save .hint {
+  font-size: 12px;
+}
+
+.save .hint {
+  margin-top: var(--s-1);
+  color: var(--p-muted);
+}
+
+.save form > label,
+.kinds legend,
+.row-choice label,
+.param-editor label {
+  display: block;
+  margin: var(--s-3) 0 var(--s-1);
+  padding: 0;
+  font-weight: var(--w-semibold);
+}
+
+.save textarea {
+  display: block;
+  resize: vertical;
+}
+
+.kinds {
+  margin: var(--s-3) 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.kinds label,
+.check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  padding: var(--s-1) 0;
+  overflow-wrap: anywhere;
+}
+
+.kinds small {
+  display: block;
+}
+
+.save input[type="radio"],
+.save input[type="checkbox"] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--p-accent);
+}
+
+.save .note {
+  padding: var(--s-2);
+  border-radius: var(--r-sm);
+  background: var(--p-warn-tint);
+  color: var(--p-warn);
+}
+
+.save .done {
+  padding: var(--s-2);
+  border-radius: var(--r-sm);
+  background: var(--p-surface);
+}
+
+.save .problem {
+  color: var(--p-danger);
+}
+
+.save-steps,
+.save-params {
+  margin: var(--s-3) 0 0;
+  padding: 0;
+  border-radius: var(--r-md);
+  box-shadow: inset 0 0 0 1px var(--p-line);
+  list-style: none;
+  counter-reset: step;
+}
+
+.save-steps .step {
+  position: relative;
+  padding-left: 36px;
+  counter-increment: step;
+}
+
+.save-steps .step:first-child,
+.save-params li:first-child {
+  border-top: 0;
+}
+
+.save-steps .step::before {
+  content: counter(step);
+  position: absolute;
+  left: var(--s-3);
+  color: var(--p-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.save-steps .step > p {
+  margin-bottom: var(--s-1);
+}
+
+.save-steps .dropped > p:first-child {
+  color: var(--p-muted);
+  text-decoration: line-through;
+}
+
+/* Written by the page or the user: its own direction, lines kept. */
+.save .value {
+  unicode-bidi: isolate;
+  white-space: pre-wrap;
+}
+
+.param {
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  background: var(--p-accent);
+  color: var(--p-accent-ink);
+  font-size: 12px;
+  font-weight: var(--w-medium);
+}
+
+.step-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s-3);
+}
+
+.btn-link {
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--p-accent);
+  font-weight: var(--w-semibold);
+}
+
+.btn-link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.row-choice,
+.param-editor {
+  margin-bottom: var(--s-2);
+}
+
+.param-editor {
+  padding: 0 var(--s-3) var(--s-3);
+  border-radius: var(--r-sm);
+  background: var(--p-surface);
+}
+
+.param-editor label {
+  padding-top: var(--s-2);
+}
+
+.param-editor .problem:empty {
+  display: none;
+}
+
+.param-editor .btn-quiet {
+  margin-top: 0;
+}
+
+.param-editor .actions,
+.param-editor .problem {
+  margin-top: var(--s-2);
+}
+
+.save-params li {
+  padding: var(--s-1) var(--s-3) var(--s-2);
+  border-top: 1px solid var(--p-line);
+  font-size: 13px;
+}
+
+.param-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+
+/* Always in reach, with what is wrong next to it. */
+.save-end {
+  position: sticky;
+  bottom: calc(-1 * var(--s-4));
+  margin: var(--s-4) calc(-1 * var(--s-4)) calc(-1 * var(--s-4));
+  padding: var(--s-3) var(--s-4);
+  border-top: 1px solid var(--p-line);
+  background: var(--p-bg);
+}
+
+.save-end .btn {
+  width: 100%;
+}
+
+/* The heading takes the focus when the screen opens, for assistive technology only. */
+.save h2:focus,
+.save h3:focus {
+  outline: none;
+}
+
+.btn-quiet[aria-disabled="true"] {
+  opacity: 0.6;
+}

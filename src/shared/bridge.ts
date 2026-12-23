@@ -10,6 +10,8 @@
 import type { ProviderSecrets } from "./agent-config";
 import { isMaxAmount } from "./agent-policy";
 import type { Amount } from "./agent-types";
+import { MAX_DESCRIPTION_CHARS, parseChoices, type SaveChoices } from "./cleanup";
+import { LibraryError } from "./library";
 import { parseMode, parseTarget, validateText, HomeError, type HomeMode, type HomeTarget } from "./home";
 
 /** Longest accepted address-bar input / URL, in bytes. */
@@ -74,6 +76,16 @@ export type Op =
   | { readonly op: "agent.reply"; readonly requestId: string; readonly text: string }
   | { readonly op: "agent.open" | "agent.delete"; readonly id: string }
   | { readonly op: "agent.report" | "agent.reveal_report"; readonly name: string }
+  /** `id` is the task shown: the steps are the browser's own, the page only says what to do with them. */
+  | { readonly op: "library.draft" | "library.cleanup"; readonly id: string; readonly choices: SaveChoices }
+  | {
+      readonly op: "library.save";
+      readonly id: string;
+      readonly choices: SaveChoices;
+      readonly name: string;
+      readonly kind: "action" | "test";
+      readonly description: string;
+    }
   | { readonly op: "settings.open" | "settings.get" | "settings.test" }
   | {
       readonly op: "settings.save";
@@ -138,6 +150,9 @@ const AUDIENCE: Readonly<Record<Op["op"], Sender>> = {
   "agent.delete": "agent-panel",
   "agent.report": "agent-panel",
   "agent.reveal_report": "agent-panel",
+  "library.draft": "agent-panel",
+  "library.cleanup": "agent-panel",
+  "library.save": "agent-panel",
   "settings.open": "agent-panel",
   "settings.get": "settings-page",
   "settings.save": "settings-page",
@@ -264,6 +279,11 @@ function build(op: string, fields: Fields): Op {
     case "agent.report":
     case "agent.reveal_report":
       return { op, name: plainText(fields, "name", MAX_FIELD_BYTES) };
+    case "library.draft":
+    case "library.cleanup":
+      return { op, id: plainText(fields, "id", MAX_FIELD_BYTES), choices: saveChoices(fields) };
+    case "library.save":
+      return librarySave(fields);
     case "settings.save":
       return settingsSave(fields);
     case "settings.accounts":
@@ -346,6 +366,36 @@ function homeGo(fields: Fields): Op {
     throw error;
   }
   return { op: "home.go", mode, text, target };
+}
+
+function saveChoices(fields: Fields): SaveChoices {
+  try {
+    return parseChoices(fields.choices);
+  } catch (error) {
+    if (error instanceof LibraryError) {
+      throw new BridgeError("field `choices` is not valid");
+    }
+    throw error;
+  }
+}
+
+function librarySave(fields: Fields): Op {
+  const { kind } = fields;
+  if (kind !== "action" && kind !== "test") {
+    throw new BridgeError("field `kind` is out of range");
+  }
+  const description = typedText(fields, "description");
+  if (description.length > MAX_DESCRIPTION_CHARS) {
+    throw new BridgeError("field `description` is too long");
+  }
+  return {
+    op: "library.save",
+    id: plainText(fields, "id", MAX_FIELD_BYTES),
+    choices: saveChoices(fields),
+    name: plainText(fields, "name", MAX_FIELD_BYTES),
+    kind,
+    description,
+  };
 }
 
 /** A settings field of one line. */

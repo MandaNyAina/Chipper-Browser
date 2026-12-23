@@ -59,12 +59,12 @@ export class LibraryError extends Error {
   }
 }
 
-const MAX_STEPS = 200;
-const MAX_PARAMS = 50;
+export const MAX_STEPS = 200;
+export const MAX_PARAMS = 50;
 /** Most zones a target may be described with. */
 export const MAX_WITHIN = 20;
 /** Entry names and the names reads are stored under. */
-const MAX_NAME_CHARS = 200;
+export const MAX_NAME_CHARS = 200;
 
 /** `{{` and `}}` are literal braces, `{name}` is a placeholder; any other brace is plain text. */
 const TEMPLATE = /\{\{|\}\}|\{([\p{L}\p{N}_-]{1,64})\}/gu;
@@ -137,6 +137,40 @@ function render(template: string, value: (name: string) => string): string {
 
 function placeholders(template: string): string[] {
   return Array.from(template.matchAll(TEMPLATE), (match) => match[1]).filter((name) => name !== undefined);
+}
+
+/** A template cut in literal texts, as they read, and placeholders, by their name. */
+export function templateParts(template: string): { readonly text: string; readonly isParam: boolean }[] {
+  const parts: { text: string; isParam: boolean }[] = [];
+  const add = (text: string): void => {
+    const last = parts.at(-1);
+    if (last?.isParam === false) {
+      last.text += text;
+    } else if (text !== "") {
+      parts.push({ text, isParam: false });
+    }
+  };
+  let end = 0;
+  for (const match of template.matchAll(TEMPLATE)) {
+    add(template.slice(end, match.index));
+    end = match.index + match[0].length;
+    if (match[1] === undefined) {
+      add(match[0].slice(1));
+    } else {
+      parts.push({ text: match[1], isParam: true });
+    }
+  }
+  add(template.slice(end));
+  return parts;
+}
+
+/** Whether a value of an address goes before its query: there it chooses the page. */
+export function putsValueInPath(template: string): boolean {
+  return placeholders(template.split(/[?#]/u, 1)[0] ?? "").length > 0;
+}
+
+export function isParamName(name: string): boolean {
+  return PARAM_NAME.test(name) && name !== "__proto__";
 }
 
 /** The fields of a step that `fill` renders. */

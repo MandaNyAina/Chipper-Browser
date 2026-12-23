@@ -1,0 +1,11 @@
+{
+  "toolCalls": [
+    [{ "id": "1", "name": "open_url", "args": { "url": "{SITE}/orders.html?status=paid" } }],
+    [{ "id": "2", "name": "scroll", "args": { "direction": "down" } }],
+    [{ "id": "3", "name": "snapshot", "args": {} }],
+    [{ "id": "4", "name": "type", "args": { "ref": "e1", "text": "Hello" } }],
+    [{ "id": "5", "name": "click", "args": { "ref": "e4" } }],
+    [{ "id": "6", "name": "expect", "args": { "text": "Order opened" } }]
+  ],
+  "text": "The order is open."
+}

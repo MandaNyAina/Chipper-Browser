@@ -5,18 +5,19 @@
 
 import { BridgeError, type Op } from "../../shared/bridge";
 import { ConfigError, DEFAULT_MODELS, parseProviderSettings, type ProviderId, type ProviderSecrets } from "../../shared/agent-config";
+import { LibraryError } from "../../shared/library";
 import { type AgentFiles, AgentFilesError } from "../stores/agent-files";
 import type { AgentSettingsStore } from "../stores/agent-settings-store";
 import { ApprovalError, type ApprovalStore } from "../stores/approval-store";
 import { type AgentCoordinator, CoordinatorError } from "./coordinator";
 import { visible } from "./look";
 
-export type AgentOp = Extract<Op, { op: Exclude<Extract<Op["op"], `agent.${string}` | `settings.${string}`>, "agent.toggle"> }>;
+export type AgentOp = Extract<Op, { op: Exclude<Extract<Op["op"], `agent.${string}` | `library.${string}` | `settings.${string}`>, "agent.toggle"> }>;
 
 export interface PanelDeps {
   readonly coordinator: Pick<
     AgentCoordinator,
-    "ready" | "state" | "ask" | "answer" | "reply" | "stop" | "resume" | "open" | "test" | "deleteConversation"
+    "ready" | "state" | "ask" | "answer" | "reply" | "stop" | "resume" | "open" | "test" | "deleteConversation" | "draft" | "cleanUp" | "save"
   >;
   readonly settings: AgentSettingsStore;
   readonly approvals: ApprovalStore;
@@ -32,7 +33,11 @@ export interface PanelDeps {
 /** The errors whose message is written for the user and names no path. */
 export function isShownError(error: unknown): error is Error {
   return (
-    error instanceof CoordinatorError || error instanceof ConfigError || error instanceof ApprovalError || error instanceof AgentFilesError
+    error instanceof CoordinatorError ||
+    error instanceof ConfigError ||
+    error instanceof ApprovalError ||
+    error instanceof AgentFilesError ||
+    error instanceof LibraryError
   );
 }
 
@@ -150,6 +155,13 @@ export async function runAgentOp(op: AgentOp, deps: PanelDeps): Promise<string> 
       return JSON.stringify({ name: op.name, text: (await report(deps.files, op.name)).text });
     case "agent.reveal_report":
       deps.reveal((await report(deps.files, op.name)).path);
+      return "";
+    case "library.draft":
+      return JSON.stringify(coordinator.draft(op.id, op.choices));
+    case "library.cleanup":
+      return JSON.stringify(await coordinator.cleanUp(op.id, op.choices.rows));
+    case "library.save":
+      await coordinator.save(op.id, op.choices, { name: op.name, kind: op.kind, description: op.description });
       return "";
     case "settings.open":
       deps.openSettings();

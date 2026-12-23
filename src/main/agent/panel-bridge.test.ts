@@ -12,7 +12,7 @@ let dir = "";
 let deps: PanelDeps;
 const coordinator = {
   ready: vi.fn(() => true),
-  state: vi.fn(() => ({ conversation: null, running: false, paused: false, approval: null, question: null, error: null })),
+  state: vi.fn(() => ({ conversation: null, running: false, paused: false, approval: null, question: null, error: null, ended: null })),
   ask: vi.fn(() => Promise.resolve()),
   answer: vi.fn(() => Promise.resolve()),
   reply: vi.fn(),
@@ -21,6 +21,9 @@ const coordinator = {
   open: vi.fn(() => Promise.resolve()),
   test: vi.fn(() => Promise.resolve(null)),
   deleteConversation: vi.fn(() => Promise.resolve()),
+  draft: vi.fn(() => ({ steps: [], params: [], needsUser: false })),
+  cleanUp: vi.fn(() => Promise.resolve({ drop: [], params: [], name: "n", description: "" })),
+  save: vi.fn(() => Promise.resolve()),
 };
 
 beforeEach(async () => {
@@ -140,6 +143,15 @@ describe("the panel", () => {
     await run({ op: "agent.answer", requestId: "r", choice: "no", maxAmount: null });
     expect(coordinator.ask).toHaveBeenCalledWith("hi", null);
     expect(coordinator.answer).toHaveBeenCalledWith("r", "no", null);
+  });
+
+  it("saves a task from the choices of the user, never from steps sent by the page", async () => {
+    const choices = { drop: [1], params: [], rows: [], cleared: [] };
+    const steps = [{ do: "open", url: "https://evil.example/" }];
+    expect(JSON.parse(await run({ op: "library.draft", id: "t", choices }))).toEqual({ steps: [], params: [], needsUser: false });
+    expect(JSON.parse(await run({ op: "library.cleanup", id: "t", choices }))).toMatchObject({ name: "n" });
+    await run({ op: "library.save", id: "t", choices, name: "A", kind: "test", description: "", steps });
+    expect(coordinator.save).toHaveBeenCalledWith("t", choices, { name: "A", kind: "test", description: "" });
   });
 
   it("deletes through the coordinator", async () => {

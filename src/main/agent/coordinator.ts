@@ -12,16 +12,20 @@ import { isAccountHost } from "../../shared/agent-config";
 import { ruleFor } from "../../shared/agent-policy";
 import type { AgentToMain, MainToAgent } from "../../shared/agent-protocol";
 import type { Amount, Conversation } from "../../shared/agent-types";
+import { type Cleanup, parseCleanup, type SaveChoices } from "../../shared/cleanup";
 import { LibraryError, type RunResult } from "../../shared/library";
+import { clipText } from "../../shared/text";
 import { newTabMemory, type Trace, TraceRecorder } from "../../shared/trace";
 import { type AgentFiles, AgentFilesError } from "../stores/agent-files";
 import type { AgentSettingsStore } from "../stores/agent-settings-store";
 import type { ApprovalStore } from "../stores/approval-store";
 import type { LibraryStore } from "../stores/library-store";
+import { Asides, type Usage } from "./asides";
 import { accountsOf, type AgentTab, StoppedError, TabClosedError } from "./gate";
 import { type ApprovalRequest, visible } from "./look";
 import { replay } from "./replay";
 import { Run } from "./run";
+import { checkCleanup, type Draft, draftOf, type EntryLabels, entryOf, stepsForModel } from "./saving";
 import { ToolRunner } from "./tool-runner";
 
 export type { ApprovalRequest } from "./look";
@@ -44,6 +48,8 @@ export interface AgentState {
   readonly approval: ApprovalRequest | null;
   readonly question: { readonly id: string; readonly text: string } | null;
   readonly error: string | null;
+  /** The latest task of the conversation, once it ran to its end: it can be saved unless `blocked`. */
+  readonly ended: { readonly id: string; readonly title: string; readonly blocked: string | null } | null;
 }
 
 export interface CoordinatorDeps {
@@ -53,8 +59,8 @@ export interface CoordinatorDeps {
   readonly settings: AgentSettingsStore;
   readonly approvals: ApprovalStore;
   readonly files: AgentFiles;
-  /** Without it, nothing can be replayed. */
-  readonly library?: Pick<LibraryStore, "get" | "setLastRun">;
+  /** Without it, nothing can be saved or replayed. */
+  readonly library?: Pick<LibraryStore, "add" | "get" | "setLastRun">;
   readonly skillsDir: string;
   /** Tests only: lets the agent reach pages served on this computer. */
   readonly allowLoopback: boolean;
@@ -65,6 +71,8 @@ export interface CoordinatorDeps {
 export const MAX_CALLS = 50;
 /** Longer than the limit the agent process sets itself. */
 const TEST_TIMEOUT_MS = 45_000;
+const CLEANUP_TIMEOUT_MS = 105_000;
+const MAX_TITLE_CHARS = 80;
 
 const NOT_READY = "no provider configured";
 const DIED = "The agent stopped unexpectedly.";
@@ -72,12 +80,9 @@ const FAILED = "The task failed.";
 const STOPPED = "The task was stopped. An action already under way may still have gone through: check the site.";
 const BUSY = "a task is already running";
 const NO_ENTRY = "This entry no longer exists.";
+const NOT_ENDED = "Only the latest task can be saved, once it ran to its end.";
+const BAD_CLEANUP = "What the AI proposed cannot be used. The steps are as they were recorded.";
 const NOT_SAVED = "The conversation could not be saved, so the task was stopped.";
-
-interface Test {
-  readonly link: AgentLink;
-  readonly settle: (failure: string | null) => void;
-}
 
 export class AgentCoordinator {
   /** What runs: a task or a replay. */
@@ -88,6 +93,8 @@ export class AgentCoordinator {
   private tab: AgentTab | null = null;
   /** What the latest task of the shown conversation did. */
   private recorder = new TraceRecorder();
+  /** That task, once it ran to its end. Stopped or failed, it would be replayed half way. */
+  private ended: { readonly id: string; readonly title: string } | null = null;
   /** Of `tab`, for the next task of the conversation. */
   private memory = newTabMemory();
   /** The last action and the last save of the runs before. Never rejects. */
@@ -95,7 +102,7 @@ export class AgentCoordinator {
   /** Actions of any run with an unknown result. For as long as the browser runs: an entry is easily run again. */
   private readonly uncertain = new Set<string>();
   private readonly known = new WeakSet<AgentLink>();
-  private readonly tests = new Map<string, Test>();
+  private readonly asides = new Asides(() => this.connect());
 
   constructor(private readonly deps: CoordinatorDeps) {}
 
@@ -113,12 +120,82 @@ export class AgentCoordinator {
       approval: run?.approval?.request ?? null,
       question: run?.asked ? { id: run.asked.id, text: visible(run.asked.text) } : null,
       error: this.error,
+      ended: this.endedState(),
     };
+  }
+
+  private endedState(): AgentState["ended"] {
+    if (this.ended === null || this.isRunning()) {
+      return null;
+    }
+    const { steps, blocked } = this.recorder.trace();
+    return steps.length === 0 && blocked === null ? null : { ...this.ended, blocked };
   }
 
   /** The steps of the latest task of the shown conversation, so far when it still runs. */
   trace(): Trace {
     return this.recorder.trace();
+  }
+
+  /**
+   * The trace of the task the page shows. Another one may have taken its place since: what the user
+   * chose would then be about other steps.
+   */
+  private endedTrace(id: string): Trace {
+    if (this.endedState()?.id !== id) {
+      throw new CoordinatorError(this.isRunning() ? BUSY : NOT_ENDED);
+    }
+    const trace = this.recorder.trace();
+    if (trace.blocked !== null) {
+      throw new LibraryError(trace.blocked);
+    }
+    return trace;
+  }
+
+  /** What would be saved. Throws when the choices cannot be applied. */
+  draft(id: string, choices: SaveChoices): Draft {
+    return draftOf(this.endedTrace(id), choices, accountsOf(this.deps.settings));
+  }
+
+  /** Saves the latest task in the library. */
+  async save(id: string, choices: SaveChoices, labels: EntryLabels): Promise<void> {
+    const entry = entryOf(this.endedTrace(id), choices, labels);
+    if (this.deps.library === undefined) {
+      throw new CoordinatorError("There is no library.");
+    }
+    await this.deps.library.add(entry);
+  }
+
+  /** Asks the model which steps to leave out and which values to name. It is given the steps only. */
+  async cleanUp(id: string, rows: SaveChoices["rows"]): Promise<Cleanup> {
+    const steps = stepsForModel(this.endedTrace(id), rows);
+    if (this.deps.settings.keyPending) {
+      await this.deps.settings.unlock();
+    }
+    this.throwIfNotReady();
+    const config = this.deps.settings.credentials();
+    if (config === null) {
+      throw new CoordinatorError(NOT_READY);
+    }
+    const { conversation } = this;
+    const answer = await this.asides.ask(
+      (runId) => ({ type: "cleanup", runId, config, steps }),
+      CLEANUP_TIMEOUT_MS,
+      (usage) => {
+        this.countAside(conversation, usage);
+      },
+    );
+    if (answer.type === "error") {
+      throw new CoordinatorError(answer.message);
+    }
+    const trace = this.endedTrace(id);
+    try {
+      const cleanup = parseCleanup(answer.type === "cleaned" ? answer.proposal : null);
+      checkCleanup(trace, rows, cleanup);
+      return cleanup;
+    } catch (cause) {
+      throw new CoordinatorError(BAD_CLEANUP, { cause });
+    }
   }
 
   /** Starts a task, in a new conversation or in a saved one. Settles once it runs. */
@@ -142,7 +219,7 @@ export class AgentCoordinator {
     );
     this.current = run;
     this.error = null;
-    this.recorder = new TraceRecorder();
+    this.record();
     this.notify();
     try {
       await this.start(run, prompt);
@@ -287,23 +364,9 @@ export class AgentCoordinator {
     if (config === null || !this.ready()) {
       return this.deps.settings.view().lockedReason ?? NOT_READY;
     }
-    const runId = globalThis.crypto.randomUUID();
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      return await new Promise<string | null>((settle) => {
-        const link = this.connect();
-        this.tests.set(runId, { link, settle });
-        timer = setTimeout(() => {
-          settle("The agent did not answer in time.");
-        }, TEST_TIMEOUT_MS);
-        link.send({ type: "test", runId, config, skillsDir: this.deps.skillsDir });
-      });
-    } catch {
-      return "The agent could not be started.";
-    } finally {
-      clearTimeout(timer);
-      this.tests.delete(runId);
-    }
+    const { skillsDir } = this.deps;
+    const answer = await this.asides.ask((runId) => ({ type: "test", runId, config, skillsDir }), TEST_TIMEOUT_MS);
+    return answer.type === "error" ? answer.message : null;
   }
 
   /** Shows a saved conversation. Not while a task runs: the panel shows that one. */
@@ -320,11 +383,28 @@ export class AgentCoordinator {
     }
     if (conversation.id !== this.conversation?.id) {
       this.dropTab(); // The tab belongs to the conversation left.
-      this.recorder = new TraceRecorder();
+      this.record();
     }
     this.conversation = conversation;
     this.error = null;
     this.notify();
+  }
+
+  /** Tokens spent on a conversation between two tasks. */
+  private countAside(conversation: Conversation | null, usage: Usage): void {
+    if (conversation === null || conversation !== this.conversation || this.isRunning()) {
+      return;
+    }
+    countTokens(conversation, usage);
+    // In line with the other saves: the next task waits for it before it reads the file.
+    this.previous = this.previous.then(() => this.keep(conversation)).catch(() => undefined);
+    this.notify();
+  }
+
+  /** Starts a new trace. The task before can no longer be saved. */
+  private record(memory = newTabMemory()): void {
+    this.recorder = new TraceRecorder(memory);
+    this.ended = null;
   }
 
   private throwIfNotReady(): void {
@@ -371,7 +451,7 @@ export class AgentCoordinator {
     await this.deps.files.delete(id);
     if (this.task === null && this.conversation?.id === id) {
       this.dropTab();
-      this.recorder = new TraceRecorder();
+      this.record();
       this.conversation = null;
       this.error = null;
       this.notify();
@@ -408,13 +488,13 @@ export class AgentCoordinator {
     run.conversation = conversation;
     this.conversation = conversation;
     this.notify();
-    await this.save(conversation);
+    await this.keep(conversation);
     run.throwIfOver();
     const config = settings.credentials();
     if (config === null || !this.ready()) {
       throw new CoordinatorError(NOT_READY);
     }
-    this.recorder = new TraceRecorder(this.memory);
+    this.record(this.memory);
     run.tools = new ToolRunner(
       {
         ...this.deps,
@@ -479,22 +559,14 @@ export class AgentCoordinator {
   }
 
   private lost(link: AgentLink): void {
-    for (const test of this.tests.values()) {
-      if (test.link === link) {
-        test.settle(DIED);
-      }
-    }
+    this.asides.lost(link, DIED);
     if (this.current?.link === link) {
       this.finish(this.current, DIED, false);
     }
   }
 
   private receive(link: AgentLink, message: AgentToMain): void {
-    const test = this.tests.get(message.runId);
-    if (test?.link === link) {
-      if (message.type === "done" || message.type === "error") {
-        test.settle(message.type === "done" ? null : message.message);
-      }
+    if (this.asides.receive(link, message)) {
       return;
     }
     const { current: run } = this;
@@ -503,17 +575,17 @@ export class AgentCoordinator {
       return;
     }
     switch (message.type) {
-      case "usage": {
-        const { tokens } = run.conversation;
-        const add = (a: number, b: number): number => Math.min(a + b, Number.MAX_SAFE_INTEGER);
-        run.conversation.tokens = { input: add(tokens.input, message.input), output: add(tokens.output, message.output) };
+      case "usage":
+        countTokens(run.conversation, message);
         this.notify();
         break;
-      }
+      case "cleaned":
+        break; // Nothing asked for it.
       case "done":
         if (message.text.trim() !== "") {
           run.conversation.messages.push({ role: "assistant", text: message.text });
         }
+        this.ended = { id: globalThis.crypto.randomUUID(), title: titleOf(run.conversation) };
         this.finish(run, null, false);
         break;
       case "error":
@@ -547,7 +619,7 @@ export class AgentCoordinator {
       run.conversation.steps.push(step);
       run.throwIfOver(); // The end of the run saves the step.
       // Before the answer: if this fails, the agent never sees what an account's page said.
-      await this.save(run.conversation);
+      await this.keep(run.conversation);
       this.send(run, { type: "tool-result", callId: call.callId, ok, content, image });
       this.notify();
     } catch (error) {
@@ -557,7 +629,7 @@ export class AgentCoordinator {
     }
   }
 
-  private async save(conversation: Conversation): Promise<void> {
+  private async keep(conversation: Conversation): Promise<void> {
     try {
       await this.deps.files.save(conversation);
     } catch (cause) {
@@ -585,7 +657,7 @@ export class AgentCoordinator {
       const { conversation } = run;
       // After the action in progress, if any: it cannot be taken back, so it is recorded.
       this.previous = run.work
-        .then(() => this.save(conversation))
+        .then(() => this.keep(conversation))
         .then(() => {
           // What the action under way did is only now in the conversation.
           if (this.conversation === conversation) {
@@ -612,6 +684,17 @@ export class AgentCoordinator {
   private notify(): void {
     this.deps.changed(this.state());
   }
+}
+
+function countTokens({ tokens }: Conversation, { input, output }: { readonly input: number; readonly output: number }): void {
+  tokens.input = Math.min(tokens.input + input, Number.MAX_SAFE_INTEGER);
+  tokens.output = Math.min(tokens.output + output, Number.MAX_SAFE_INTEGER);
+}
+
+/** What the user asked for last, on one line. */
+function titleOf({ messages }: Conversation): string {
+  const text = messages.findLast(({ role }) => role === "user")?.text ?? "";
+  return clipText(text.replace(/[\s\p{Cc}]+/gu, " ").trim(), MAX_TITLE_CHARS);
 }
 
 /** What the coordinator refused. `message` is shown to the user. */

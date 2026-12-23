@@ -51,12 +51,16 @@ export type MainToAgent =
   /** `image` is a PNG in base64. */
   | { readonly type: "tool-result"; readonly callId: string; readonly ok: boolean; readonly content: string; readonly image: string | null }
   | { readonly type: "test"; readonly runId: string; readonly config: RunConfig; readonly skillsDir: string }
+  /** Asks what to leave out of a recorded task before it is saved. `steps` is JSON. */
+  | { readonly type: "cleanup"; readonly runId: string; readonly config: RunConfig; readonly steps: string }
   | { readonly type: "stop"; readonly runId: string };
 
 export type AgentToMain =
   | { readonly type: "tool-call"; readonly runId: string; readonly callId: string; readonly name: ToolName; readonly args: Record<string, unknown> }
   | { readonly type: "usage"; readonly runId: string; readonly input: number; readonly output: number }
   | { readonly type: "done"; readonly runId: string; readonly text: string }
+  /** The answer to `cleanup`. The proposal comes from the model: `parseCleanup` checks it. */
+  | { readonly type: "cleaned"; readonly runId: string; readonly proposal: Record<string, unknown> }
   | { readonly type: "error"; readonly runId: string; readonly message: string };
 
 /** A tool call whose arguments have been checked. */
@@ -178,7 +182,7 @@ export function parseAgentToMain(raw: unknown): AgentToMain {
 }
 
 function build(fields: Fields): AgentToMain {
-  const type = oneOf(fields.type, ["tool-call", "usage", "done", "error"], "unknown message type");
+  const type = oneOf(fields.type, ["tool-call", "usage", "done", "cleaned", "error"], "unknown message type");
   const runId = id(fields, "runId");
   switch (type) {
     case "tool-call": {
@@ -197,6 +201,14 @@ function build(fields: Fields): AgentToMain {
     case "done":
       onlyKeys(fields, ["type", "runId", "text"]);
       return { type, runId, text: text(fields, "text") };
+    case "cleaned": {
+      onlyKeys(fields, ["type", "runId", "proposal"]);
+      const { proposal } = fields;
+      if (!isObject(proposal)) {
+        throw new ProtocolError("field `proposal` must be an object");
+      }
+      return { type, runId, proposal };
+    }
     case "error":
       onlyKeys(fields, ["type", "runId", "message"]);
       return { type, runId, message: text(fields, "message") };

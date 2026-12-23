@@ -7,7 +7,7 @@
  * is ever tried twice.
  */
 
-import { type Entry, fill, type LibraryStep, type RunResult, type Target } from "../../shared/library";
+import { type Entry, fill, type LibraryStep, putsValueInPath, type RunResult, type Target } from "../../shared/library";
 import { shownText } from "../../shared/target";
 import { type BrowserDriver, type Inspected, mayHaveHappened, Refusal, UncertainError } from "./driver";
 import { type AgentTab, Gate, type GateDeps, loadFailure, messageOf, RefusedError, type RunControl, StoppedError, TabClosedError } from "./gate";
@@ -526,10 +526,6 @@ function callOf(step: StepOf<"click" | "type" | "select">, ref: string): Action 
     case "select":
       return { name: "select", ref, value: step.value, sensitive };
   }
-}
-
-function putsValueInPath(template: string): boolean {
-  return (template.split(/[?#]/u, 1)[0] ?? "").includes("{");
 }
 
 /** A target without its row, which may be told in several ways. */

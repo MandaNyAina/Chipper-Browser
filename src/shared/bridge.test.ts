@@ -194,6 +194,9 @@ const AGENT_OPS: readonly (readonly [ReturnType<typeof audience>, Record<string,
   ["agent-panel", { op: "agent.delete", id: ID }],
   ["agent-panel", { op: "agent.report", name: "2026-01-01-a.md" }],
   ["agent-panel", { op: "agent.reveal_report", name: "2026-01-01-a.md" }],
+  ["agent-panel", { op: "library.draft", id: ID, choices: {} }],
+  ["agent-panel", { op: "library.cleanup", id: ID, choices: {} }],
+  ["agent-panel", { op: "library.save", id: ID, choices: {}, name: "a", kind: "action", description: "" }],
   ["agent-panel", { op: "settings.open" }],
   ["settings-page", { op: "settings.get" }],
   ["settings-page", { op: "settings.save", provider: "anthropic", model: "", region: "", baseUrl: "", apiKey: "k", accessKeyId: "", secretAccessKey: "" }],
@@ -210,6 +213,14 @@ describe("agent ops", () => {
       for (const sender of SENDERS) {
         expect(opAllowed(sender, op), `${sender} ${op.op}`).toBe(sender === owner);
       }
+    }
+  });
+
+  it("library.save takes choices, a name and a kind, and refuses steps among them", () => {
+    const save = { op: "library.save", id: ID, choices: { drop: [1] }, name: "a", kind: "test", description: "b\nc" };
+    expect(ok({ ...save, steps: [] })).toEqual({ ...save, choices: { drop: [1], params: [], rows: [], cleared: [] } });
+    for (const bad of [{ choices: { steps: [] } }, { choices: null }, { choices: { drop: ["1"] } }, { kind: "tests" }, { name: "a\nb" }, { description: "x".repeat(2001) }]) {
+      expect(() => ok({ ...save, ...bad }), JSON.stringify(bad)).toThrow(BridgeError);
     }
   });
 

@@ -4,6 +4,7 @@
 
 import { icon, node, send } from "./bridge.js";
 import { renderMarkdown } from "./markdown.js";
+import { createSaveView } from "./save.js";
 
 const $ = (id) => document.getElementById(id);
 /** A card that just appeared ignores clicks this long: the user may be clicking on something else. */
@@ -67,6 +68,9 @@ function show(next) {
   $("list").hidden = view !== "list";
   $("report").hidden = view !== "report";
   $("chat").hidden = view !== "chat";
+  $("save").hidden = view !== "save";
+  // The screen has a form of its own. A task that runs closes it, so Stop is never missing.
+  $("composer").hidden = view === "save";
   showSetup();
   $("list-btn").setAttribute("aria-expanded", String(view === "list"));
 }
@@ -165,8 +169,6 @@ function renderLog(conversation) {
   const signature = JSON.stringify([conversation?.id, messages, steps]);
   if (signature === shownLog) return;
   shownLog = signature;
-  const scroll = $("scroll");
-  const atEnd = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 40;
   const items = messages.map((message) => {
     const block = node("div", "message " + message.role);
     if (message.role === "user") {
@@ -181,7 +183,42 @@ function renderLog(conversation) {
   if (steps.length > 0) items.splice(messages.findLastIndex((m) => m.role === "user") + 1, 0, stepsBlock(steps));
   $("log").replaceChildren(...items);
   $("empty").hidden = items.length > 0;
-  if (atEnd) scroll.scrollTop = scroll.scrollHeight;
+}
+
+// ------------------------------------------------------------------ saving
+
+const saveView = createSaveView({
+  close: (note) => {
+    show("chat");
+    if (note) $("save-note").textContent = note;
+    $("save-action").focus();
+  },
+});
+
+/** Offered once the task ran to its end. */
+function renderSaveRow(ended) {
+  const row = $("save-row");
+  row.hidden = ended === null;
+  if (row.dataset.id !== (ended?.id ?? "")) {
+    row.dataset.id = ended?.id ?? "";
+    $("save-note").textContent = ended?.blocked ? "This task cannot be saved as an action or a test. " + ended.blocked : "Run this again later, without AI.";
+  }
+  $("save-buttons").hidden = Boolean(ended?.blocked);
+  if (view === "save" && ended?.id !== saveView.id()) show("chat");
+}
+
+async function openSave(kind) {
+  const { ended } = payload.state;
+  try {
+    await saveView.open(ended, kind, payload.ready);
+  } catch (error) {
+    showError(error.message);
+    return;
+  }
+  if (payload.state.ended?.id !== saveView.id()) return; // Another task took its place meanwhile.
+  show("save");
+  $("scroll").scrollTop = 0;
+  $("save-h").focus();
 }
 
 // ------------------------------------------------------------------ cards
@@ -325,7 +362,12 @@ function render() {
   showSetup();
   enableRows();
   $("setup-text").textContent = reason ?? "No provider configured. Choose a model provider and give its key to use the agent.";
+  const scroll = $("scroll");
+  const atEnd = view === "chat" && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 40;
   renderLog(conversation);
+  renderSaveRow(conversation === null ? null : state.ended);
+  if (atEnd) scroll.scrollTop = scroll.scrollHeight;
+  saveView.setReady(ready);
   renderCards(state);
   $("paused").hidden = !state.paused;
   showError(state.error);
@@ -383,6 +425,8 @@ $("new-btn").addEventListener("click", () => {
   showError("");
   $("prompt").focus();
 });
+$("save-action").addEventListener("click", () => openSave("action"));
+$("save-test").addEventListener("click", () => openSave("test"));
 $("report-back").addEventListener("click", () => show("chat"));
 $("report-reveal").addEventListener("click", () => act({ op: "agent.reveal_report", name: reportName }));
 
