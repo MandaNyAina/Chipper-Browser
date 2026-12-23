@@ -1,0 +1,280 @@
+/**
+ * What stands between a task and the user's accounts. The Ask agent (`tool-runner`) and the replay of
+ * a library entry (`replay`) act through this same code: every action is decided on by the policy
+ * right before it is done, on facts read from the page at that moment, and every read marks the
+ * accounts it came from.
+ */
+
+import { isAccountHost } from "../../shared/agent-config";
+import { decide, ruleAllows } from "../../shared/agent-policy";
+import type { ActionFacts, ActionKind, AskReason, Conversation } from "../../shared/agent-types";
+import { readTotal } from "../../shared/amount";
+import { clipText } from "../../shared/text";
+import { AgentFilesError } from "../stores/agent-files";
+import type { AgentSettingsStore } from "../stores/agent-settings-store";
+import type { ApprovalStore } from "../stores/approval-store";
+import { type BrowserDriver, type Inspected, mayHaveHappened, UncertainError } from "./driver";
+import { type Action, isStillApproved, type Look, originOf } from "./look";
+
+/** A tab made for the agent. When a popup it opened comes to the front of it, both change. */
+export interface AgentTab {
+  readonly webContentsId: number;
+  readonly driver: BrowserDriver;
+  /** Whether this is one of its tabs, the ones behind a popup included. */
+  owns(webContentsId: number): boolean;
+  closed(): boolean;
+  /** Whether a page is on its way in the tab in front. Absent: it cannot be told. */
+  isLoading?(): boolean;
+  /**
+   * The agent is done with its tabs. They close, unless the user used or is looking at one: then
+   * they stay, as ordinary tabs. Nothing may be done with them after.
+   */
+  release(): void;
+}
+
+/** The run was stopped while a tool waited. Nothing is sent or recorded. */
+export class StoppedError extends Error {}
+
+/** The user closed the agent's tab. The run ends. */
+export class TabClosedError extends Error {}
+
+type DenyReason = keyof typeof REFUSALS;
+
+/** The policy or the user said no. `message` is for the model. */
+export class RefusedError extends Error {
+  constructor(
+    message: string,
+    /** Why the policy refused; `null` when the user did. */
+    readonly denied: DenyReason | null,
+  ) {
+    super(message);
+  }
+}
+
+/** The run, as its tools see it. Every wait throws {@link StoppedError} once the run is over. */
+export interface RunControl {
+  readonly conversation: Conversation;
+  /** Aborted once the run is over. */
+  readonly signal: AbortSignal;
+  /** How many times the user was seen using the tab. */
+  readonly interruptions: number;
+  isPaused(): boolean;
+  /** Settles once the user is not using the tab. */
+  resumed(): Promise<void>;
+  throwIfOver(): void;
+  sleep(ms: number): Promise<void>;
+  approve(call: Action, look: Look, reason: AskReason, mayBeDone: boolean): Promise<boolean>;
+  question(text: string): Promise<string>;
+}
+
+export interface GateDeps {
+  readonly approvals: Pick<ApprovalStore, "list">;
+  readonly allowLoopback: boolean;
+  /** The user's listed accounts. Throws when they cannot be read. */
+  accounts(): readonly string[];
+  /** The tab of the run, or `null` before its first page. */
+  tab(): AgentTab | null;
+}
+
+export const NO_PAGE = "there is no web page the agent may read here: use open_url";
+const MAX_ERROR_CHARS = 500;
+
+const REFUSALS = {
+  "forbidden-target": "this address is not allowed: only public http and https sites are",
+  "secret-field": "this field is secret: use ask_user so that the user fills it in the tab",
+} as const;
+
+export class Gate {
+  constructor(
+    private readonly deps: GateDeps,
+    private readonly run: RunControl,
+    /** Actions with an unknown result: a remembered approval must not do them twice. */
+    private readonly uncertain = new Set<string>(),
+  ) {}
+
+  /**
+   * Lets an action through, or throws. Gives back the look it was allowed on: its token is the one
+   * to act with, so that what is done is what was decided on, or what the user approved.
+   */
+  async pass(call: Action, saw: (look: Look) => void, look: () => Promise<Look>): Promise<Look> {
+    let now = await this.undisturbed(look);
+    for (;;) {
+      saw(now);
+      const decision = decide(now.facts);
+      if (decision.verdict === "deny") {
+        throw new RefusedError(REFUSALS[decision.reason], decision.reason);
+      }
+      if (decision.verdict === "allow" || this.isRemembered(now, decision.reason)) {
+        return now;
+      }
+      if (!(await this.run.approve(call, now, decision.reason, this.uncertain.has(identityOf(now))))) {
+        throw new RefusedError("the user refused this action: do not try to reach the same effect another way", null);
+      }
+      const approved = now;
+      // The page had all the time of the answer to change.
+      now = await this.undisturbed(look);
+      if (isStillApproved(approved, now, decision.reason)) {
+        return approved;
+      }
+    }
+  }
+
+  /** Does what was let through. An {@link UncertainError} says that it may have been done all the same. */
+  async send({ driver, ...look }: Look, action: (driver: BrowserDriver) => Promise<void>): Promise<void> {
+    if (driver === null) {
+      throw new Error(NO_PAGE);
+    }
+    try {
+      await action(driver);
+    } catch (error) {
+      if (!mayHaveHappened(error)) {
+        throw error;
+      }
+      this.uncertain.add(identityOf(look));
+      throw error instanceof UncertainError ? error : new UncertainError(`${messageOf(error)}: the result is unknown, do not repeat the action`);
+    }
+  }
+
+  /** Does `work` while the user leaves the tab alone, again if they did not. It must not act. */
+  async undisturbed<T>(work: () => Promise<T>): Promise<T> {
+    for (;;) {
+      await this.run.resumed();
+      const result = await work();
+      this.run.throwIfOver();
+      if (!this.run.isPaused()) {
+        return result;
+      }
+    }
+  }
+
+  /**
+   * Marks the accounts the content comes from. The caller saves that before it sends anything.
+   * `sourcesOf` tells the documents it came from, besides the page itself.
+   */
+  async checkedRead<T>(
+    take: (driver: BrowserDriver) => Promise<T>,
+    sourcesOf: (driver: BrowserDriver) => readonly string[] = (driver) => driver.sources(),
+  ): Promise<T> {
+    const driver = this.driver();
+    if (this.isForbidden(driver.currentUrl())) {
+      throw new Error(NO_PAGE);
+    }
+    const content = await take(driver);
+    const url = driver.currentUrl();
+    const sources = [url, ...sourcesOf(driver)];
+    // A page may lead or embed what is on this computer or its network.
+    if (this.isForbidden(url) || sources.some((source) => /^https?:/iu.test(source) && this.isForbidden(source))) {
+      throw new Error(NO_PAGE);
+    }
+    const { taintedOrigins } = this.run.conversation;
+    const accounts = this.deps.accounts();
+    for (const source of sources) {
+      const origin = originOf(source);
+      if (origin !== null && isAccountHost(new URL(origin).hostname, accounts) && !taintedOrigins.includes(origin)) {
+        taintedOrigins.push(origin);
+      }
+    }
+    return content;
+  }
+
+  lookAtAddress(url: string, more: Partial<ActionFacts> = {}): Look {
+    const tab = this.deps.tab();
+    if (tab?.closed() === true) {
+      throw new TabClosedError();
+    }
+    const facts = this.facts("open_url", { ...more, pageUrl: tab?.driver.currentUrl() ?? null, targetUrl: url });
+    return { facts, inspected: null, driver: tab?.driver ?? null };
+  }
+
+  lookAt(kind: ActionKind, driver: BrowserDriver, inspected: Inspected | null, more: Partial<ActionFacts>): Look {
+    const facts = this.facts(kind, {
+      ...more,
+      // The element's own document: in a frame, that is where the action goes.
+      pageUrl: inspected?.frameUrl ?? driver.currentUrl(),
+      targetUrl: inspected?.element.href ?? null,
+      element: inspected?.element ?? null,
+      ...readTotal(inspected?.pageText ?? null),
+    });
+    return { facts, inspected, driver };
+  }
+
+  facts(kind: ActionKind, more: Partial<ActionFacts>): ActionFacts {
+    const { visitedOrigins, taintedOrigins } = this.run.conversation;
+    return {
+      kind,
+      pageUrl: null,
+      targetUrl: null,
+      element: null,
+      key: null,
+      visitedOrigins,
+      taintedOrigins,
+      accounts: this.deps.accounts(),
+      modelFlaggedSensitive: false,
+      // Nothing was read: not the same as a page that shows no total.
+      ...readTotal(null),
+      allowLoopback: this.deps.allowLoopback,
+      ...more,
+    };
+  }
+
+  /** The tab in front. Throws when there is none, or when the user closed it. */
+  driver(): BrowserDriver {
+    const tab = this.deps.tab();
+    if (tab === null) {
+      throw new Error(NO_PAGE);
+    }
+    if (tab.closed()) {
+      throw new TabClosedError();
+    }
+    return tab.driver;
+  }
+
+  site(): string | null {
+    const tab = this.deps.tab();
+    return tab === null || tab.closed() ? null : originOf(tab.driver.currentUrl());
+  }
+
+  noteVisit(): void {
+    const origin = this.site();
+    const { visitedOrigins } = this.run.conversation;
+    if (origin?.startsWith("http") === true && !visitedOrigins.includes(origin)) {
+      visitedOrigins.push(origin);
+    }
+  }
+
+  private isRemembered(look: Look, reason: AskReason): boolean {
+    return !this.uncertain.has(identityOf(look)) && this.deps.approvals.list().some((rule) => ruleAllows(rule, look.facts, reason));
+  }
+
+  private isForbidden(url: string): boolean {
+    return decide(this.facts("open_url", { targetUrl: url })).verdict === "deny";
+  }
+}
+
+/** The user's listed accounts. Throws when they cannot be read: none would be protected. */
+export function accountsOf(settings: Pick<AgentSettingsStore, "view">): readonly string[] {
+  const { accounts, lockedReason } = settings.view();
+  if (lockedReason !== null) {
+    throw new Error("the list of the user's accounts cannot be read");
+  }
+  return accounts;
+}
+
+/** What to tell of an address that did not open. The browser's own message quotes it, and a redirect may have changed it. */
+export function loadFailure(error: unknown): unknown {
+  const code = /\bERR_[A-Z_]+\b/u.exec(error instanceof Error ? error.message : "")?.[0];
+  return code === undefined ? error : new Error(`the page could not be opened (${code})`);
+}
+
+/** For the model and the steps. A system error may quote a path, and with it the user's name. */
+export function messageOf(error: unknown): string {
+  if (!(error instanceof Error) || (!(error instanceof AgentFilesError) && "code" in error)) {
+    return "the action failed";
+  }
+  return clipText(error.message, MAX_ERROR_CHARS);
+}
+
+/** What makes two actions the same one to the user. */
+function identityOf({ facts }: Pick<Look, "facts">): string {
+  return JSON.stringify([facts.kind, facts.key, originOf(facts.pageUrl), facts.element?.role, facts.element?.name]);
+}

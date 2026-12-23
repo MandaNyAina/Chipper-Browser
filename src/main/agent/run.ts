@@ -1,9 +1,13 @@
-/** One task of the agent, from the user's request to its end: what it waits for, and that it ended. */
+/**
+ * One task of the agent, or one replay of a library entry, from the user's request to its end: what
+ * it waits for, and that it ended.
+ */
 
 import type { ActionFacts, AskReason, Conversation } from "../../shared/agent-types";
 import type { AgentLink } from "./coordinator";
+import { type AgentTab, type RunControl, StoppedError } from "./gate";
 import { type Action, type ApprovalRequest, type Look, requestFor } from "./look";
-import { type RunControl, StoppedError, type ToolRunner } from "./tool-runner";
+import type { ToolRunner } from "./tool-runner";
 
 interface Waiting<T> {
   settle(value: T): void;
@@ -28,6 +32,8 @@ export class Run implements RunControl {
   link: AgentLink | null = null;
   tools: ToolRunner | null = null;
   calls = 0;
+  /** The tab of a replay. That of a task is the conversation's, which outlives it. */
+  tab: AgentTab | null = null;
   /** The tool calls so far, one after the other. Never rejects. */
   work: Promise<void> = Promise.resolve();
   approval: PendingApproval | null = null;
@@ -35,6 +41,7 @@ export class Run implements RunControl {
   private stored: Conversation | null = null;
   private readonly end = new AbortController();
   private paused = false;
+  private seen = 0;
   private readonly onResume = new Set<() => void>();
 
   constructor(
@@ -42,6 +49,8 @@ export class Run implements RunControl {
     readonly conversationId: string | null,
     private readonly rulesWork: () => boolean,
     private readonly changed: () => void,
+    /** Its conversation is then only a list of the sites visited and read, never shown nor saved. */
+    readonly isReplay = false,
   ) {}
 
   get conversation(): Conversation {
@@ -84,8 +93,14 @@ export class Run implements RunControl {
     return this.paused;
   }
 
+  get interruptions(): number {
+    return this.seen;
+  }
+
+  /** The user is using the tab. */
   pause(): void {
     this.paused = true;
+    this.seen += 1;
   }
 
   resume(): void {

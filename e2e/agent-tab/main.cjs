@@ -11,6 +11,7 @@ const { join } = require("node:path");
 const dist = join(__dirname, "..", "..", "dist");
 const { AgentCoordinator } = require(join(dist, "main/agent/coordinator.js"));
 const { AgentHost } = require(join(dist, "main/agent/host.js"));
+const { LibraryStore } = require(join(dist, "main/stores/library-store.js"));
 const { AgentFiles } = require(join(dist, "main/stores/agent-files.js"));
 const { AgentSettingsStore } = require(join(dist, "main/stores/agent-settings-store.js"));
 const { ApprovalStore } = require(join(dist, "main/stores/approval-store.js"));
@@ -42,7 +43,7 @@ function finish(code) {
 setTimeout(() => {
   console.log("FAIL the run took too long");
   finish(1);
-}, 90_000);
+}, 150_000);
 
 const STYLE = "<style>body{margin:0}a,button,iframe{position:fixed;left:0;width:200px;height:40px;border:0}</style>";
 const pages = {
@@ -55,6 +56,13 @@ const pages = {
     <iframe style="top:200px" src="http://b.test:PORT/frame"></iframe>`,
   "/frame": `${STYLE}<button role="tab" onclick="document.title='x';this.textContent='Pressed'">Inner</button>`,
   "/popup": "<title>Popup</title>Popup text",
+  "/start": `${STYLE}<title>Start</title><script>window.hits=[]</script>
+    <button role="tab" style="top:0" onclick="setTimeout(()=>{location='/slow'},400)">Go</button>
+    <a href="/slow" target="_blank" style="top:50px">Later</a>
+    <button style="top:100px" onclick="fetch('/sent')">Send</button>
+    <label style="position:fixed;top:150px">Name <input onkeydown="hits.push(event.key);document.title=hits.join()"></label>
+    <p style="position:fixed;top:200px">First text</p>`,
+  "/slow": "<title>Slow</title>Slow text",
 };
 
 /** "Send" is the fourth element of the page. */
@@ -120,9 +128,14 @@ async function checkPanelLinks() {
 
 async function run() {
   await checkPanelLinks();
+  const requests = [];
   const server = createServer((request, response) => {
+    requests.push(request.url);
     response.setHeader("content-type", "text/html;charset=utf-8");
-    response.end((pages[request.url] ?? "none").replaceAll("PORT", String(server.address().port)));
+    // Longer than a replay waits on a page where nothing moves.
+    setTimeout(() => {
+      response.end((pages[request.url] ?? "none").replaceAll("PORT", String(server.address().port)));
+    }, request.url === "/slow" ? 2500 : 0);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const site = `http://localhost:${server.address().port}`;
@@ -261,6 +274,7 @@ async function run() {
   await Promise.all([settings.load(), approvals.load()]);
   await settings.saveProvider({ provider: "anthropic", model: "", region: null, baseUrl: null }, { apiKey: "none" });
   const processes = [];
+  const library = new LibraryStore(profile);
   const host = new AgentHost({
     fork: (...args) => {
       processes.push(utilityProcess.fork(...args));
@@ -275,6 +289,7 @@ async function run() {
     settings,
     approvals,
     files: new AgentFiles(dir),
+    library,
     skillsDir: join(dist, "..", "skills"),
     allowLoopback: true,
     changed: () => undefined,
@@ -316,6 +331,36 @@ async function run() {
   processes.at(-1).kill();
   check("a dead process ends the task", (await until(() => !coordinator.state().running)) && coordinator.state().approval === null && coordinator.state().error !== null);
   check("nothing more was sent", (await agentPage().executeJavaScript("hits.length")) === 0);
+
+  // --- Library entries, replayed with no agent process
+  await coordinator.flush();
+  const count0 = processes.length;
+  const play = async (...steps) => {
+    const entry = { version: 1, name: "e2e", kind: "test", description: "", params: [], needsUser: false, steps };
+    return coordinator.run(await library.add(entry), {});
+  };
+  const opens = { do: "open", url: `${site}/start` };
+  const target = (role, name) => ({ role, name, within: [], frame: new URL(site).origin });
+  const readsPage = { do: "read", target: null, as: "page" };
+  const tabsBefore = tabs.list().length;
+  let played = await play(opens, { do: "click", target: target("tab", "Go") }, readsPage);
+  check("a replay reads the page that came late, not the one before", played.status === "passed" && played.reads.page.includes("Slow text"), played);
+  played = await play(opens, { do: "click", target: target("link", "Later") }, readsPage);
+  check("and the popup that came late", played.status === "passed" && played.reads.page.includes("Slow text"), played);
+  const name = target("textbox", "Name");
+  played = await play(opens, { do: "type", target: name, text: "Ann" }, { do: "press", target: name, key: "ArrowDown" }, { do: "read", target: name, as: "field" });
+  check("a key goes to the element it was recorded on", played.status === "passed", played);
+  played = await play(opens, { do: "press", target: name, key: "ArrowDown" });
+  check("and to no other", played.status === "failed" && played.step === 2 && /focus/.test(played.reason), played);
+  const sending = play(opens, { do: "click", target: target("button", "Send") });
+  check("a replayed click waits for the user", await until(() => coordinator.state().approval !== null), coordinator.state());
+  check("nothing was sent before the answer", !requests.includes("/sent"));
+  await coordinator.answer(coordinator.state().approval.id, "once", null);
+  played = await sending;
+  check("then it is sent, once", played.status === "passed" && requests.filter((url) => url === "/sent").length === 1, played);
+  played = await play(opens, { do: "click", target: target("tab", "Gone") });
+  check("an element that is gone fails its step", played.status === "failed" && played.step === 2, played);
+  check("the tabs of the replays are closed, and no process was started", tabs.list().length === tabsBefore && processes.length === count0, tabs.list().length);
 
   console.log(failures === 0 ? "all checks passed" : `${failures} failed`);
   finish(failures === 0 ? 0 : 1);

@@ -84,7 +84,10 @@ export interface BrowserDriver {
    * what names the row. Empty: it is in no table row, or the row cannot be told.
    */
   rowCells(ref: string | null): Promise<readonly RowCell[]>;
-  /** The visible text of one element, without its secrets. Counts as a read for `sources`. */
+  /**
+   * The visible text of one element, without its secrets. Counts as a read for `sources`. Refused
+   * when what `find` was given does not fit it any more.
+   */
   readRegion(ref: string): Promise<string>;
   /** Waits for a text to be shown, whatever its spaces and line breaks. Counts as a read. `signal` ends the wait. */
   hasText(text: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean>;
@@ -505,6 +508,8 @@ export class CdpDriver implements BrowserDriver {
         await this.noteSources(list);
         const scan = await this.scan(list);
         const read = await this.tracker.call(at.frame, "text", MAX_TOTAL_TEXT_CHARS, false, at.handle);
+        // The page may have put another row in the same element since it was found.
+        await this.ensureAlone(at);
         return shortened(redactor(scan.fields.values(), HIDDEN)(read.text), read.complete && !scan.hidesText);
       }),
     );

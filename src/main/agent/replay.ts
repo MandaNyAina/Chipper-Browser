@@ -1,0 +1,508 @@
+/**
+ * Replays a library entry in a tab, without a model.
+ *
+ * The file may come from another machine and have been changed by hand, and it runs in the accounts
+ * the user is signed in to. So each action goes through the same {@link Gate} as the agent's, on an
+ * element that must be found alone, and at the least doubt about the page the replay fails. Nothing
+ * is ever tried twice.
+ */
+
+import { type Entry, fill, type LibraryStep, type RunResult, type Target } from "../../shared/library";
+import { shownText } from "../../shared/target";
+import { type BrowserDriver, type Inspected, mayHaveHappened, Refusal } from "./driver";
+import { type AgentTab, Gate, type GateDeps, loadFailure, messageOf, RefusedError, type RunControl, StoppedError, TabClosedError } from "./gate";
+import type { Action, Look } from "./look";
+
+export interface ReplayDeps extends GateDeps {
+  /** Its conversation says which sites were visited, and which accounts were read. */
+  readonly run: RunControl;
+  /** Actions of earlier replays with an unknown result: no remembered approval lets them through. */
+  readonly uncertain?: Set<string>;
+  /** Opens the tab that `tab` gives from then on. */
+  openTab(): AgentTab;
+}
+
+type StepOf<T extends LibraryStep["do"]> = Extract<LibraryStep, { do: T }>;
+
+interface Found {
+  readonly driver: BrowserDriver;
+  readonly ref: string;
+}
+
+/** Longest wait for what a step needs, the time the user takes left out. */
+const WAIT_MS = 15_000;
+/** The page is taken for settled when nothing moved for this long: a click may lead somewhere late. */
+const QUIET_MS = 1000;
+const POLL_MS = 100;
+/** Longest look before checking again which tab is in front. */
+const LOOK_MS = 2000;
+/** Of all that was read, as JSON. With the rest of the result, a file of 256 KiB must hold it. */
+const MAX_READS_BYTES = 240 * 1024;
+const CUT = "\n(The rest was left out: the result is too long to be kept.)";
+
+const CHANGED = "the page changed while it was looked at";
+const LOADING = "the page did not finish loading";
+const NOT_FOUND = "its element was not found on the page";
+const SEVERAL = "more than one element of the page fits: none was chosen";
+const NOT_SHOWN = "the page does not show this text";
+const NO_FOCUS = "its element does not have the focus: the key was not pressed";
+const OTHER_FOCUS = "an element has the focus, and none had it when this was recorded: the key was not pressed";
+const USED = "you used the tab, so this may not be the page that was recorded";
+const UNCERTAIN = "it may have been done, but the result is unknown: check the site before you run it again";
+const STOPPED = "the replay was stopped. An action already under way may still have gone through: check the site";
+const SIGN_IN = "the site asks to sign in";
+
+const DENIED = {
+  "forbidden-target": "this address is not allowed: only public http and https sites are",
+  "secret-field": "a password or card field is never filled by a replay",
+} as const;
+
+class SignInError extends Error {}
+
+/** The time a step may wait. */
+class Clock {
+  private spent = 0;
+
+  get left(): number {
+    return WAIT_MS - this.spent;
+  }
+
+  async count<T>(work: () => Promise<T>): Promise<T> {
+    const since = Date.now();
+    try {
+      return await work();
+    } finally {
+      this.spent += Date.now() - since;
+    }
+  }
+}
+
+/** Settles once the entry ended, one way or another. Never rejects. The tab is left to the caller. */
+export function replay(entry: Entry, values: Readonly<Record<string, string>>, deps: ReplayDeps): Promise<RunResult> {
+  return new Replay(entry, deps).play(values);
+}
+
+class Replay {
+  private readonly gate: Gate;
+  private readonly run: RunControl;
+  private readonly reads = new Map<string, string>();
+  private clock = new Clock();
+  /** What the last step was: the page may still be moving because of it. */
+  private last: LibraryStep["do"] | null = null;
+  /** `run.interruptions` when the latest page was opened. */
+  private interruptions = 0;
+
+  constructor(
+    private readonly entry: Entry,
+    private readonly deps: ReplayDeps,
+  ) {
+    this.run = deps.run;
+    this.gate = new Gate(deps, deps.run, deps.uncertain);
+  }
+
+  async play(values: Readonly<Record<string, string>>): Promise<RunResult> {
+    let index = 0;
+    try {
+      if (this.entry.steps.length === 0) {
+        throw new Error("there is nothing to run");
+      }
+      // All of them first: a missing value must not stop the work half way.
+      const ready: { readonly step: LibraryStep; readonly template: LibraryStep }[] = [];
+      const all = this.valuesWith(values);
+      const names = new Set<string>();
+      for (const [at, template] of this.entry.steps.entries()) {
+        index = at;
+        if (template.do === "read" && names.size === names.add(template.as).size) {
+          throw new Error("another step reads under the same name");
+        }
+        ready.push({ step: fill(template, all), template });
+      }
+      for (const [at, { step, template }] of ready.entries()) {
+        index = at;
+        await this.take(step, template);
+      }
+      // The tab closes next, which would take back what the last step has just sent.
+      this.clock = new Clock();
+      await this.settle();
+      this.run.throwIfOver();
+      return this.result({ status: "passed" });
+    } catch (error) {
+      return this.result({ ...this.endOf(error), ...(index < this.entry.steps.length ? { step: index + 1 } : {}) });
+    }
+  }
+
+  private valuesWith(values: Readonly<Record<string, string>>): Readonly<Record<string, string>> {
+    return Object.fromEntries(
+      this.entry.params.flatMap(({ name, default: usual }) => {
+        const value = Object.hasOwn(values, name) ? values[name] : usual;
+        return value === undefined ? [] : [[name, value]];
+      }),
+    );
+  }
+
+  private async take(step: LibraryStep, template: LibraryStep): Promise<void> {
+    this.run.throwIfOver();
+    this.clock = new Clock();
+    const aimsAt = "target" in step ? step.target : null;
+    // Typing rarely leads to another page, and a form has many fields.
+    if ((this.last !== "type" || aimsAt === null) && !(await this.settle())) {
+      throw new Error(LOADING);
+    }
+    this.last = step.do;
+    await this.perform(step, template);
+    this.run.throwIfOver();
+    this.gate.noteVisit();
+  }
+
+  private async perform(step: LibraryStep, template: LibraryStep): Promise<void> {
+    switch (step.do) {
+      case "open":
+        return this.open(step.url, template.do === "open" && putsValueInPath(template.url));
+      case "back":
+        await this.run.resumed();
+        this.throwIfUsed();
+        return this.gate.driver().goBack();
+      case "scroll":
+        await this.run.resumed();
+        this.throwIfUsed();
+        return this.gate.driver().scroll(step.direction);
+      case "click":
+      case "type":
+      case "select":
+        return this.act(step);
+      case "press":
+        return step.target === null ? this.pressOnPage(step.key) : this.pressOn(step.target, step.key);
+      case "read":
+        this.reads.set(step.as, step.target === null ? await this.readPage() : await this.readPart(step.target));
+        return;
+      case "expect":
+        return this.expect(step.text);
+    }
+  }
+
+  private async open(url: string, isComposed: boolean): Promise<void> {
+    const call: Action = { name: "open_url", url };
+    await this.gate.pass(call, unseen, () => {
+      const look = this.gate.lookAtAddress(url);
+      // The policy only sees data after the path. A value in the path tells the site as much.
+      const isNew = !look.facts.visitedOrigins.includes(new URL(url).origin);
+      return Promise.resolve(isComposed && isNew ? this.gate.lookAtAddress(url, { modelFlaggedSensitive: true }) : look);
+    });
+    const { interruptions } = this.run;
+    const { driver } = this.deps.tab() ?? this.deps.openTab();
+    try {
+      await driver.open(url);
+    } catch (error) {
+      throw loadFailure(error);
+    }
+    this.interruptions = interruptions;
+  }
+
+  private async act(step: StepOf<"click" | "type" | "select">): Promise<void> {
+    const { driver, ref } = await this.find(step.target);
+    const look = await this.gate.pass(callOf(step, ref), unseen, async () => {
+      this.ensureInFront(driver);
+      const inspected = await driver.inspect(ref);
+      if (inspected === null) {
+        throw new Error(CHANGED);
+      }
+      return this.gate.lookAt(step.do, driver, inspected, { modelFlaggedSensitive: step.sensitive === true });
+    });
+    const token = look.inspected?.token ?? "";
+    await this.gate.send(look, () => {
+      switch (step.do) {
+        case "click":
+          return driver.click(ref, token);
+        case "type":
+          return driver.type(ref, step.text, token);
+        case "select":
+          return driver.select(ref, step.value, token);
+      }
+    });
+  }
+
+  private async pressOn(target: Target, key: StepOf<"press">["key"]): Promise<void> {
+    // The focus may come after the element.
+    const { driver, value } = await this.until(
+      async (one, ms) => {
+        const found = await one.find(target, ms);
+        const isFocused = typeof found === "object" && (await focusedAs(one, found.ref, target)) !== null;
+        return { done: isFocused, value: found };
+      },
+      () => [target.frame],
+    );
+    const { ref } = await this.foundOr(driver, value);
+    await this.press(key, driver, async () => {
+      const inspected = await focusedAs(driver, ref, target);
+      if (inspected === null) {
+        throw new Error(NO_FOCUS);
+      }
+      return inspected;
+    });
+  }
+
+  /** A key that no element was to get. */
+  private async pressOnPage(key: StepOf<"press">["key"]): Promise<void> {
+    const driver = this.gate.driver();
+    await this.press(key, driver, async () => {
+      this.throwIfUsed();
+      if ((await driver.inspectFocused()) !== null) {
+        throw new Error(OTHER_FOCUS);
+      }
+      return null;
+    });
+  }
+
+  private async press(key: StepOf<"press">["key"], driver: BrowserDriver, focused: () => Promise<Inspected | null>): Promise<void> {
+    const look = await this.gate.pass({ name: "press_key", key }, unseen, async (): Promise<Look> => {
+      this.ensureInFront(driver);
+      return this.gate.lookAt("press_key", driver, await focused(), { key });
+    });
+    await this.gate.send(look, () => driver.pressKey(key, look.inspected?.token ?? null));
+  }
+
+  private async readPart(target: Target): Promise<string> {
+    const { driver, ref } = await this.find(target);
+    return this.gate.undisturbed(() => {
+      this.ensureInFront(driver);
+      return this.gate.checkedRead(() => driver.readRegion(ref));
+    });
+  }
+
+  private async readPage(): Promise<string> {
+    const { value } = await this.until(async (driver) => {
+      this.throwIfUsed();
+      const url = driver.currentUrl();
+      const text = await driver.readText();
+      const isSame = driver.currentUrl() === url && !this.isLoading();
+      return { done: isSame, value: isSame ? text : null };
+    });
+    this.throwIfUsed();
+    if (value === null) {
+      throw new Error(CHANGED);
+    }
+    return value;
+  }
+
+  private async expect(text: string): Promise<void> {
+    const { value: isShown } = await this.until(async (driver, ms) => {
+      this.throwIfUsed();
+      const found = await driver.hasText(text, ms, this.run.signal);
+      return { done: found, value: found };
+    });
+    this.throwIfUsed();
+    if (!isShown) {
+      throw new Error(NOT_SHOWN);
+    }
+  }
+
+  private async find(target: Target): Promise<Found> {
+    const { driver, value } = await this.until(
+      async (one, ms) => {
+        const found = await one.find(target, ms);
+        return { done: typeof found === "object", value: found };
+      },
+      // Whether an element is there tells something of the account too.
+      () => [target.frame],
+    );
+    return this.foundOr(driver, value);
+  }
+
+  private async foundOr(driver: BrowserDriver, found: { readonly ref: string } | "none" | "many"): Promise<Found> {
+    if (typeof found === "object") {
+      return { driver, ref: found.ref };
+    }
+    if (found === "none" && (await this.gate.undisturbed(() => driver.hasPasswordField().catch(() => false)))) {
+      throw new SignInError();
+    }
+    throw new Error(found === "none" ? NOT_FOUND : SEVERAL);
+  }
+
+  /**
+   * Looks at the tab in front until it is done or the time is over, and gives the last answer. In
+   * slices, as a popup may come to the front meanwhile: only an answer from the tab that still is in
+   * front counts.
+   */
+  private async until<T>(
+    look: (driver: BrowserDriver, ms: number) => Promise<{ readonly done: boolean; readonly value: T }>,
+    sourcesOf?: (driver: BrowserDriver) => readonly string[],
+  ): Promise<{ readonly driver: BrowserDriver; readonly value: T }> {
+    for (;;) {
+      try {
+        const { driver, done, value } = await this.gate.undisturbed(() =>
+          this.clock.count(() =>
+            this.gate.checkedRead(async (one) => ({ driver: one, ...(await look(one, Math.min(LOOK_MS, Math.max(this.clock.left, 0)))) }), sourcesOf),
+          ),
+        );
+        const isInFront = this.gate.driver() === driver;
+        if (isInFront && (done || this.clock.left <= 0)) {
+          return { driver, value };
+        }
+        if (this.clock.left <= 0) {
+          throw new Error(CHANGED);
+        }
+      } catch (error) {
+        // Any other error may come from a page that is being replaced.
+        if (this.clock.left <= 0 || error instanceof StoppedError || error instanceof TabClosedError || error instanceof Refusal || error instanceof UsedError) {
+          throw error;
+        }
+      }
+      await this.pause();
+    }
+  }
+
+  /**
+   * Waits until the tab has shown the same page for a while: what the last step did may open a popup
+   * or another page late. `false`: it still is loading, or changing.
+   */
+  private async settle(): Promise<boolean> {
+    if (this.last === null || this.last === "read" || this.last === "expect" || this.last === "scroll") {
+      return true;
+    }
+    let before = this.gate.driver();
+    let url = before.currentUrl();
+    let since = Date.now();
+    while (Date.now() - since < QUIET_MS) {
+      await this.run.resumed();
+      await this.pause();
+      const now = this.gate.driver();
+      if (now !== before || now.currentUrl() !== url || this.isLoading()) {
+        if (this.clock.left <= 0) {
+          return false;
+        }
+        before = now;
+        url = now.currentUrl();
+        since = Date.now();
+      }
+    }
+    // Where it led is a site visited, as when the agent looks at the page.
+    this.gate.noteVisit();
+    return true;
+  }
+
+  private pause(): Promise<void> {
+    return this.clock.count(() => this.run.sleep(POLL_MS));
+  }
+
+  private isLoading(): boolean {
+    return this.deps.tab()?.isLoading?.() === true;
+  }
+
+  /** Refs and tokens only mean something in their own tab, and the user watches the one in front. */
+  private ensureInFront(driver: BrowserDriver): void {
+    if (this.gate.driver() !== driver) {
+      throw new Error(CHANGED);
+    }
+  }
+
+  /** A step that names no element cannot tell that the user went to another page. */
+  private throwIfUsed(): void {
+    if (this.run.interruptions !== this.interruptions) {
+      throw new UsedError(USED);
+    }
+  }
+
+  private endOf(error: unknown): Pick<RunResult, "status" | "reason"> {
+    // First: that the tab is closed or the replay stopped must not hide it.
+    if (mayHaveHappened(error)) {
+      return { status: "failed", reason: UNCERTAIN };
+    }
+    if (error instanceof StoppedError || this.run.signal.aborted) {
+      return { status: "failed", reason: STOPPED };
+    }
+    if (error instanceof TabClosedError || this.deps.tab()?.closed() === true) {
+      return { status: "failed", reason: "the tab was closed" };
+    }
+    if (error instanceof SignInError) {
+      return { status: "sign-in", reason: SIGN_IN };
+    }
+    if (error instanceof RefusedError) {
+      return error.denied === null ? { status: "refused", reason: "you refused this action" } : { status: "failed", reason: DENIED[error.denied] };
+    }
+    // What the driver tells the agent to do next is not for the user.
+    return { status: "failed", reason: messageOf(error).replace(/: (?:take a new snapshot|use open_url)\b.*$/su, "") };
+  }
+
+  private result(end: Omit<RunResult, "reads" | "at">): RunResult {
+    return { ...end, reads: capped(this.reads), at: new Date().toISOString() };
+  }
+}
+
+/** The user used the tab, and the step cannot tell which page this is. */
+class UsedError extends Error {}
+
+const unseen = (): void => undefined;
+
+function callOf(step: StepOf<"click" | "type" | "select">, ref: string): Action {
+  const sensitive = step.sensitive === true;
+  switch (step.do) {
+    case "click":
+      return { name: "click", ref, sensitive };
+    case "type":
+      return { name: "type", ref, text: step.text, sensitive };
+    case "select":
+      return { name: "select", ref, value: step.value, sensitive };
+  }
+}
+
+function putsValueInPath(template: string): boolean {
+  return (template.split(/[?#]/u, 1)[0] ?? "").includes("{");
+}
+
+/** A target without its row, which may be told in several ways. */
+function partsOf({ role, name, within, frame }: Target): string {
+  return JSON.stringify([role, shownText(name), within.map(shownText), frame]);
+}
+
+/**
+ * The focused element when it is the one of `ref`, found for `target`; else `null`. A key goes to
+ * whatever has the focus, so the two are compared: what they are, and which of its lookalikes each is.
+ */
+async function focusedAs(driver: BrowserDriver, ref: string, target: Target): Promise<Inspected | null> {
+  const described = await driver.targetFor(null);
+  if (described === null || partsOf(described) !== partsOf(target)) {
+    return null;
+  }
+  const wanted = await driver.inspect(ref);
+  const focused = await driver.inspectFocused();
+  const identity = ({ element, position, frameUrl }: Inspected): string => JSON.stringify([element, position, frameUrl]);
+  return wanted !== null && focused !== null && identity(wanted) === identity(focused) ? focused : null;
+}
+
+function bytesOf(text: string): number {
+  return Buffer.byteLength(JSON.stringify(text));
+}
+
+/** What was read, cut where a file could not hold it all. A text that was cut says so. */
+function capped(reads: ReadonlyMap<string, string>): Record<string, string> {
+  // The names are all kept, each with room for its line and for the mark.
+  let left = MAX_READS_BYTES;
+  for (const name of reads.keys()) {
+    left -= bytesOf(name) + bytesOf(CUT) + 10;
+  }
+  return Object.fromEntries(
+    Array.from(reads, ([name, text]) => {
+      const kept = cut(text, Math.max(left, 0));
+      left -= bytesOf(kept);
+      return [name, kept === text ? text : kept + CUT];
+    }),
+  );
+}
+
+/** The start of `text` that takes at most `max` bytes as JSON. */
+function cut(text: string, max: number): string {
+  if (bytesOf(text) <= max) {
+    return text;
+  }
+  let [fits, over] = [0, text.length];
+  while (over - fits > 1) {
+    const middle = Math.floor((fits + over) / 2);
+    if (bytesOf(text.slice(0, middle)) <= max) {
+      fits = middle;
+    } else {
+      over = middle;
+    }
+  }
+  // Never half a surrogate pair.
+  return text.slice(0, fits).replace(/[\ud800-\udbff]$/u, "");
+}

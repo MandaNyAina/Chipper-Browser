@@ -26,6 +26,7 @@ import { ApprovalStore } from "./stores/approval-store";
 import { BlocklistStore } from "./stores/blocklist-store";
 import { BookmarkStore } from "./stores/bookmark-store";
 import { HistoryStore } from "./stores/history-store";
+import { LibraryStore } from "./stores/library-store";
 import { HISTORY_URL, SETTINGS_URL, TabManager } from "./tab-manager";
 import { AppWindow } from "./window";
 
@@ -260,6 +261,7 @@ async function main(): Promise<void> {
     settings: agentSettings,
     approvals,
     files: agentFiles,
+    library: new LibraryStore(profile),
     skillsDir: join(__dirname, "..", "..", "skills"),
     // Unpackaged only: lets the end-to-end scenarios use pages served on this computer.
     allowLoopback: !app.isPackaged && process.env.CHIPPER_AGENT_ALLOW_LOOPBACK === "1",

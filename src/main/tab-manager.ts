@@ -202,6 +202,11 @@ export class TabManager {
       },
       owns: (contentsId) => group.tabs.some((tab) => tab.contentsId === contentsId),
       closed: () => !this.tabs.has(current().id),
+      isLoading: () => {
+        const { webContents } = current().view;
+        // Undefined once the contents are destroyed.
+        return (webContents as WebContents | undefined)?.isDestroyed() === false && webContents.isLoadingMainFrame();
+      },
       release: () => {
         this.releaseGroup(group);
       },

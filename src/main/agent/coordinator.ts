@@ -1,6 +1,7 @@
 /**
  * The Ask agent in the main process: starts a task, passes the tool calls of the agent process to
- * {@link ToolRunner}, and holds what waits for the user.
+ * {@link ToolRunner}, and holds what waits for the user. Library entries are replayed from here too,
+ * as only one of the two may run at a time, and both ask the user in the same way.
  *
  * Fail closed: without an answer nothing is done; a task that stops, for any reason, throws away
  * what it was asking; and nothing read from a page is sent before the conversation is saved with
@@ -11,16 +12,20 @@ import { isAccountHost } from "../../shared/agent-config";
 import { ruleFor } from "../../shared/agent-policy";
 import type { AgentToMain, MainToAgent } from "../../shared/agent-protocol";
 import type { Amount, Conversation } from "../../shared/agent-types";
+import { LibraryError, type RunResult } from "../../shared/library";
 import { newTabMemory, type Trace, TraceRecorder } from "../../shared/trace";
 import { type AgentFiles, AgentFilesError } from "../stores/agent-files";
 import type { AgentSettingsStore } from "../stores/agent-settings-store";
 import type { ApprovalStore } from "../stores/approval-store";
+import type { LibraryStore } from "../stores/library-store";
+import { accountsOf, type AgentTab, StoppedError, TabClosedError } from "./gate";
 import { type ApprovalRequest, visible } from "./look";
+import { replay } from "./replay";
 import { Run } from "./run";
-import { type AgentTab, StoppedError, TabClosedError, ToolRunner } from "./tool-runner";
+import { ToolRunner } from "./tool-runner";
 
 export type { ApprovalRequest } from "./look";
-export type { AgentTab } from "./tool-runner";
+export type { AgentTab } from "./gate";
 
 /** The channel to one agent process. */
 export interface AgentLink {
@@ -48,6 +53,8 @@ export interface CoordinatorDeps {
   readonly settings: AgentSettingsStore;
   readonly approvals: ApprovalStore;
   readonly files: AgentFiles;
+  /** Without it, nothing can be replayed. */
+  readonly library?: Pick<LibraryStore, "get" | "setLastRun">;
   readonly skillsDir: string;
   /** Tests only: lets the agent reach pages served on this computer. */
   readonly allowLoopback: boolean;
@@ -63,6 +70,8 @@ const NOT_READY = "no provider configured";
 const DIED = "The agent stopped unexpectedly.";
 const FAILED = "The task failed.";
 const STOPPED = "The task was stopped. An action already under way may still have gone through: check the site.";
+const BUSY = "a task is already running";
+const NO_ENTRY = "This entry no longer exists.";
 const NOT_SAVED = "The conversation could not be saved, so the task was stopped.";
 
 interface Test {
@@ -71,7 +80,8 @@ interface Test {
 }
 
 export class AgentCoordinator {
-  private run: Run | null = null;
+  /** What runs: a task or a replay. */
+  private current: Run | null = null;
   private conversation: Conversation | null = null;
   private error: string | null = null;
   /** The tab of the shown conversation, until the user takes it over. */
@@ -82,6 +92,8 @@ export class AgentCoordinator {
   private memory = newTabMemory();
   /** The last action and the last save of the runs before. Never rejects. */
   private previous: Promise<void> = Promise.resolve();
+  /** Actions of the replays with an unknown result. For as long as the browser runs: an entry is easily run again. */
+  private readonly uncertain = new Set<string>();
   private readonly known = new WeakSet<AgentLink>();
   private readonly tests = new Map<string, Test>();
 
@@ -93,7 +105,7 @@ export class AgentCoordinator {
   }
 
   state(): AgentState {
-    const { run } = this;
+    const { current: run } = this;
     return {
       conversation: this.conversation,
       running: run !== null,
@@ -111,8 +123,8 @@ export class AgentCoordinator {
 
   /** Starts a task, in a new conversation or in a saved one. Settles once it runs. */
   async ask(prompt: string, conversationId: string | null): Promise<void> {
-    if (this.run !== null) {
-      throw new CoordinatorError("a task is already running");
+    if (this.current !== null) {
+      throw new CoordinatorError(BUSY);
     }
     // With a saved key still to be decrypted, `start` tells.
     if (!this.deps.settings.keyPending) {
@@ -128,7 +140,7 @@ export class AgentCoordinator {
         this.notify();
       },
     );
-    this.run = run;
+    this.current = run;
     this.error = null;
     this.recorder = new TraceRecorder();
     this.notify();
@@ -145,11 +157,43 @@ export class AgentCoordinator {
   }
 
   /**
+   * Replays a library entry in a tab of its own, and keeps its result. Needs no provider. Settles
+   * once it ended; `stop` ends it as a failed one. When only the result could not be kept, `state`
+   * tells why: what was done is done.
+   */
+  run(id: string, values: Readonly<Record<string, string>>): Promise<RunResult> {
+    const { approvals, files, library, settings } = this.deps;
+    const refusal = this.current !== null ? BUSY : library === undefined ? NO_ENTRY : settings.view().lockedReason;
+    if (refusal !== null || library === undefined) {
+      return Promise.reject(new CoordinatorError(refusal ?? NO_ENTRY));
+    }
+    const run = new Run(
+      null,
+      () => approvals.lockedReason === null,
+      () => {
+        this.notify();
+      },
+      true,
+    );
+    run.conversation = files.create("");
+    this.current = run;
+    this.error = null;
+    // The run before may still be ending an action.
+    const result = this.previous.then(() => this.replay(run, library, id, values));
+    run.work = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.notify();
+    return result;
+  }
+
+  /**
    * The user's answer. An unknown id, such as that of a request thrown away, does nothing. Throws
    * when an "Always" cannot be granted: the request then still waits.
    */
   async answer(requestId: string, choice: "once" | "always" | "no", maxAmount: Amount | null): Promise<void> {
-    const { run } = this;
+    const { current: run } = this;
     const pending = run?.approval ?? null;
     if (run === null || pending?.request.id !== requestId) {
       return;
@@ -186,26 +230,33 @@ export class AgentCoordinator {
 
   /** The user's answer to the agent's question. */
   reply(questionId: string, text: string): void {
-    const asked = this.run?.asked ?? null;
+    const asked = this.current?.asked ?? null;
     if (asked?.id === questionId) {
       asked.settle(text);
     }
   }
 
   stop(): void {
-    if (this.run !== null) {
-      this.finish(this.run, STOPPED, true);
+    if (this.current !== null) {
+      this.finish(this.current, STOPPED, true);
     }
   }
 
   resume(): void {
-    this.run?.resume();
+    this.current?.resume();
     this.notify();
   }
 
   /** The user clicked or typed in this tab, or sent it somewhere. */
   userActed(webContentsId: number): void {
-    const { run, tab } = this;
+    const { current, tab } = this;
+    if (current?.tab?.owns(webContentsId) === true) {
+      current.pause(); // Each time: the replay counts them.
+      this.notify();
+      return;
+    }
+    // While an entry is replayed, the conversation shown is between two tasks.
+    const run = this.task;
     if (tab?.owns(webContentsId) !== true) {
       return;
     }
@@ -257,7 +308,7 @@ export class AgentCoordinator {
   /** Shows a saved conversation. Not while a task runs: the panel shows that one. */
   async open(id: string): Promise<void> {
     if (this.isRunning()) {
-      throw new CoordinatorError("a task is already running");
+      throw new CoordinatorError(BUSY);
     }
     const conversation = await this.deps.files.get(id);
     if (conversation === null) {
@@ -296,8 +347,13 @@ export class AgentCoordinator {
     }
   }
 
+  /** The task of the agent that runs, not a replay. */
+  private get task(): Run | null {
+    return this.current?.isReplay === true ? null : this.current;
+  }
+
   private isRunning(): boolean {
-    return this.run !== null;
+    return this.current !== null;
   }
 
   /** Settles once what the ended runs did is saved: awaited before the browser quits. */
@@ -307,12 +363,12 @@ export class AgentCoordinator {
 
   /** Deletes a conversation, once the task that fills it has stopped and can no longer save it. */
   async deleteConversation(id: string): Promise<void> {
-    if (this.run !== null && (this.run.conversationId === id || this.conversation?.id === id)) {
+    if (this.task !== null && (this.task.conversationId === id || this.conversation?.id === id)) {
       this.stop();
     }
     await this.previous;
     await this.deps.files.delete(id);
-    if (this.run === null && this.conversation?.id === id) {
+    if (this.task === null && this.conversation?.id === id) {
       this.dropTab();
       this.recorder = new TraceRecorder();
       this.conversation = null;
@@ -371,6 +427,41 @@ export class AgentCoordinator {
     run.link.send({ type: "start", runId: run.id, config, skillsDir, memory, history, prompt });
   }
 
+  private async replay(run: Run, library: Pick<LibraryStore, "get" | "setLastRun">, id: string, values: Readonly<Record<string, string>>): Promise<RunResult> {
+    const { allowLoopback, approvals, openTab, settings } = this.deps;
+    let failure: string | null = null;
+    try {
+      const entry = await library.get(id);
+      if (entry === null) {
+        throw new LibraryError(NO_ENTRY);
+      }
+      const result = await replay(entry, values, {
+        run,
+        approvals,
+        allowLoopback,
+        uncertain: this.uncertain,
+        accounts: () => accountsOf(settings),
+        tab: () => run.tab,
+        openTab: () => (run.tab = openTab()),
+      });
+      run.tab?.release();
+      await library.setLastRun(id, result).catch((error: unknown) => {
+        failure = `The result could not be saved. ${error instanceof LibraryError ? error.message : ""}`.trim();
+      });
+      return result;
+    } catch (cause) {
+      failure = cause instanceof LibraryError ? cause.message : FAILED;
+      throw new CoordinatorError(failure, { cause });
+    } finally {
+      if (!run.over) {
+        this.finish(run, failure, false);
+      } else if (failure !== null && this.current === null) {
+        this.error = failure; // Stopped meanwhile.
+        this.notify();
+      }
+    }
+  }
+
   private connect(): AgentLink {
     const link = this.deps.link();
     if (!this.known.has(link)) {
@@ -391,8 +482,8 @@ export class AgentCoordinator {
         test.settle(DIED);
       }
     }
-    if (this.run?.link === link) {
-      this.finish(this.run, DIED, false);
+    if (this.current?.link === link) {
+      this.finish(this.current, DIED, false);
     }
   }
 
@@ -404,7 +495,7 @@ export class AgentCoordinator {
       }
       return;
     }
-    const { run } = this;
+    const { current: run } = this;
     // A message of a run that is over, or of another process, has no effect.
     if (run?.link !== link || run.id !== message.runId) {
       return;
@@ -484,9 +575,11 @@ export class AgentCoordinator {
       return;
     }
     run.finish();
-    this.run = null;
+    this.current = null;
     this.error = error;
-    if (run.started) {
+    if (run.isReplay) {
+      this.previous = run.work;
+    } else if (run.started) {
       const { conversation } = run;
       // After the action in progress, if any: it cannot be taken back, so it is recorded.
       this.previous = run.work
@@ -498,7 +591,7 @@ export class AgentCoordinator {
           }
         })
         .catch((cause: unknown) => {
-          if (this.run === null && this.conversation === conversation) {
+          if (this.current === null && this.conversation === conversation) {
             this.error ??= failureOf(cause);
             this.notify();
           }

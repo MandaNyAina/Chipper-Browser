@@ -718,6 +718,14 @@ describe("CdpDriver", () => {
       expect(port.inputs()).toContain("dispatchMouseEvent mousePressed");
     });
 
+    it("is not read when the page put another row in it meanwhile", async () => {
+      addRow("Order 1");
+      const ref = await found();
+      expect(await driver.readRegion(ref)).toBe(port.main.text);
+      addRow("Order 2");
+      await expect(driver.readRegion(ref)).rejects.toThrow("changed");
+    });
+
     it("is refused when its row changed before or after it was inspected", async () => {
       addRow("Order 1");
       const ref = await found();
