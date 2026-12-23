@@ -223,6 +223,30 @@ const scenarios = {
     assert("a text of the page is in the file", !text.includes("Bob"), text);
   },
 
+  "the library: a double click does not delete": async () => {
+    const dir = join(profile, "library");
+    const left = () => readdirSync(dir).filter((name) => name.endsWith(".json")).length;
+    const before = left();
+    await (await panel()).click("#library-btn");
+    const page = await app.page("chipper://library/");
+    await until("the entry", () => page.isReady(".delete .icon-btn"));
+    const { x, y } = await page.evaluate(`(() => { const r = document.querySelector(".delete .icon-btn").getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    for (const clickCount of [1, 2]) {
+      for (const type of ["mousePressed", "mouseReleased"]) {
+        await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount });
+      }
+    }
+    await sleep(1000);
+    assert("deleted by a double click", left() === before && before > 0);
+    if (await page.isReady(".delete .icon-btn")) {
+      await page.click(".delete .icon-btn");
+    }
+    await page.click(".delete .btn-danger");
+    await until("the entry to be deleted", () => left() === before - 1, 5000);
+    const toolbar = await app.page("chipper://ui/");
+    await toolbar.click("#tabs .tab:first-child .tab-main");
+  },
+
   "an account: nothing leaves it unasked": async () => {
     await (await panel()).click("#settings-btn");
     const settings = await app.page("chipper://settings/");

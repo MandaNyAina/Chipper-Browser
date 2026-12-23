@@ -17,7 +17,7 @@ const MAX_ENTRIES = 200;
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const UNREADABLE = "This file could not be read, so it is left untouched.";
-const BAD_RUN = "The last result of this entry could not be read, so it is left untouched. New results cannot be kept.";
+const BAD_RUN = "The last result of this entry could not be read, so it is left untouched. New results cannot be kept. Deleting the entry clears it.";
 
 export type LibraryItem =
   /** `runError`: there is a last run, and why it cannot be read. */

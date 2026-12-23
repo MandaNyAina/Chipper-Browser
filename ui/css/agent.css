@@ -77,6 +77,19 @@ h2 {
   white-space: pre-wrap;
 }
 
+.message.user p {
+  margin: 0;
+}
+
+.message.user summary {
+  color: var(--p-muted);
+}
+
+.analysis-text {
+  margin-top: var(--s-2);
+  unicode-bidi: isolate;
+}
+
 .markdown > :first-child {
   margin-top: 0;
 }
@@ -261,7 +274,7 @@ h2 {
 }
 
 /* Only when something shows: the hidden banners are children too. */
-.dock:has(> :not([hidden]):not(#cards), #cards > .card) {
+.dock:has(> :not([hidden]):not(#cards), #cards:not([hidden]) > .card) {
   padding-top: var(--s-2);
   padding-bottom: var(--s-2);
   border-top: 1px solid var(--p-line);

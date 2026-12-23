@@ -84,7 +84,7 @@ describe("LibraryStore", () => {
     await plant(join("runs", `${id}.json`), "garbage");
     // Said, not hidden: the results to come cannot be kept either.
     expect(await store.list()).toEqual([{ id, entry, lastRun: null, runError: expect.any(String) as string }]);
-    await expect(store.lastRun(id)).rejects.toThrow(LibraryError);
+    await expect(store.lastRun(id)).rejects.toThrow("Deleting the entry clears it");
     await expect(store.setLastRun(id, run)).rejects.toThrow(LibraryError);
     expect(await readFile(library("runs", `${id}.json`), "utf8")).toBe("garbage");
   });

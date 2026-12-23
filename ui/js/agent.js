@@ -2,14 +2,14 @@
 // (window.__chipper.onEvent, "agent.state") and sends the user's answers. Everything that comes
 // from a model or a page is set as text; only markdown.js turns some of it into elements.
 
+import { arm } from "./arm.js";
 import { icon, node, send } from "./bridge.js";
+import { analysisOf } from "./library-format.js";
 import { renderMarkdown } from "./markdown.js";
 import { createReplayView } from "./replay.js";
 import { createSaveView } from "./save.js";
 
 const $ = (id) => document.getElementById(id);
-/** A card that just appeared ignores clicks this long: the user may be clicking on something else. */
-const ARM_MS = 500;
 const REPORT_NAME = /\((\d{4}-\d{2}-\d{2}-[a-z0-9-]{1,65}\.md)\)$/;
 const REASONS = {
   purchase: "This looks like a purchase",
@@ -32,6 +32,7 @@ let replayId = null;
 let leftReplay = null;
 let shownLog = "";
 let stepsOpen = true;
+let analysisOpen = false;
 let cardKey = "";
 let reportName = "";
 
@@ -93,6 +94,8 @@ function show(next) {
   $("chat").hidden = view !== "chat";
   $("save").hidden = view !== "save";
   $("replay").hidden = view !== "replay";
+  // A card never shows over something else than what it is about.
+  $("cards").hidden = view !== "chat" && view !== "replay";
   showComposer();
   showSetup();
   $("list-btn").setAttribute("aria-expanded", String(view === "list"));
@@ -186,6 +189,17 @@ function stepsBlock(steps) {
   return details;
 }
 
+/** In short: what was read may be long, and the user has seen it. */
+function analysisBlock({ name, texts }) {
+  const details = node("details");
+  details.open = analysisOpen;
+  details.addEventListener("toggle", () => {
+    analysisOpen = details.open;
+  });
+  details.append(node("summary", "", "What was read"), node("div", "analysis-text", texts));
+  return [node("p", "", `Analyze what “${name}” read`), details];
+}
+
 function renderLog(conversation) {
   const messages = conversation?.messages ?? [];
   const steps = conversation?.steps ?? [];
@@ -195,7 +209,8 @@ function renderLog(conversation) {
   const items = messages.map((message) => {
     const block = node("div", "message " + message.role);
     if (message.role === "user") {
-      block.textContent = message.text;
+      const analysis = analysisOf(message.text);
+      block.append(...(analysis === null ? [message.text] : analysisBlock(analysis)));
     } else {
       block.classList.add("markdown");
       block.append(renderMarkdown(document, message.text));
@@ -250,14 +265,6 @@ function button(className, text) {
   const made = node("button", className, text);
   made.type = "button";
   return made;
-}
-
-/** Disabled for a moment, then ready. */
-function arm(buttons) {
-  for (const one of buttons) one.disabled = true;
-  setTimeout(() => {
-    for (const one of buttons) one.disabled = false;
-  }, ARM_MS);
 }
 
 /** "€42.50": as many decimals as the currency has. */
@@ -375,8 +382,8 @@ function renderCards(state) {
   const card = state.approval ? approvalCard(state.approval, state.replay !== null) : state.question ? questionCard(state.question) : null;
   $("cards").replaceChildren(...(card ? [card] : []));
   if (!card) return;
-  // Never over something else than what it is about.
-  if (state.replay !== null) show("replay");
+  // It waits for the user: where it shows comes to the front.
+  show(state.replay !== null ? "replay" : "chat");
   $("status").textContent = state.approval ? `${state.replay ? "The saved action" : "The agent"} needs your approval.` : "The agent has a question.";
 }
 

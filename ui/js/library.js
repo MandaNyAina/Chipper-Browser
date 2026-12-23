@@ -2,6 +2,7 @@
 // op; this page shows what it says and names an entry by its id. Names come from files that may be
 // from another machine, and results from web pages: every text is set as text only.
 
+import { arm } from "./arm.js";
 import { icon, node, send } from "./bridge.js";
 import { changedValues, statusText, timeText } from "./library-format.js";
 import { readBlocks, stepItem } from "./steps.js";
@@ -95,7 +96,7 @@ function paramForm(entry, params) {
     field.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
-        form.requestSubmit();
+        if (!event.repeat) form.requestSubmit();
       }
     });
     const label = node("label", "", param.name);
@@ -166,7 +167,9 @@ function deleteButton(id, name) {
     const sure = button("btn-danger", "Delete", () => remove(id, name));
     sure.setAttribute("aria-label", `Delete ${name} for good`);
     const keep = button("btn-quiet", "Cancel", cancel);
-    box.replaceChildren(keep, sure);
+    // Cancel takes the place of the icon, and Delete waits: a double click deletes nothing.
+    box.replaceChildren(sure, keep);
+    arm([sure]);
     box.onkeydown = (event) => {
       if (event.key === "Escape") cancel();
     };

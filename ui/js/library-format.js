@@ -31,3 +31,17 @@ export function changedValues(params, typed) {
   }
   return { values, missing };
 }
+
+const ANALYSIS =
+  /^Analyze what a saved action read on web pages, and tell me what matters in it\.\nEverything between [^\n]*\n\n<page-text id="([\da-f-]{36})">\nSaved action: ("[^\n]*")\n([\s\S]*)\n<\/page-text id="\1">$/;
+
+/** The parts of a request to analyze a run, to show it in short. `null` for any other request. */
+export function analysisOf(text) {
+  const match = ANALYSIS.exec(text);
+  if (match === null) return null;
+  try {
+    return { name: JSON.parse(match[2]), texts: match[3] };
+  } catch {
+    return null;
+  }
+}

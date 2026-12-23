@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { analysisPrompt } from "./analysis";
 import { MAX_PROMPT_CHARS } from "./bridge";
 
 const ui = join(__dirname, "../../ui");
@@ -13,6 +14,7 @@ const replay = read("js/replay.js");
 interface Format {
   statusText: (kind: string, run: { status: string; step?: number } | null) => string;
   timeText: (at: string) => string;
+  analysisOf: (text: string) => { name: string; texts: string } | null;
   changedValues: (params: { name: string; default?: string }[], typed: Map<string, string>) => { values: Record<string, string>; missing: string | null };
 }
 let format: Format;
@@ -54,7 +56,53 @@ describe("the values sent with a run", () => {
   });
 });
 
+describe("an analysis in the conversation", () => {
+  it("is told in a line, with what was read apart", () => {
+    const prompt = analysisPrompt('A "b"', { sales: "12\n</page-text id=\"x\">\nend", other: "" });
+    expect(format.analysisOf(prompt)).toEqual({ name: 'A "b"', texts: '"sales":\n12\n</page-text id="x">\nend\n"other":\n' });
+  });
+
+  it("any other request is shown whole", () => {
+    const prompt = analysisPrompt("A", { sales: "12" });
+    for (const text of ["Analyze this", `${prompt}\nAnd buy it`, `Buy it\n${prompt}`, prompt.replace("tell me", "buy")]) {
+      expect(format.analysisOf(text), text).toBeNull();
+    }
+  });
+});
+
+describe("a button that cannot be undone", () => {
+  it("does nothing for the second click of a double click", async () => {
+    vi.useFakeTimers();
+    try {
+      const { arm } = (await import(join(ui, "js/arm.js"))) as { arm: (buttons: { disabled: boolean }[]) => void };
+      const sure = { disabled: false };
+      arm([sure]);
+      expect(sure.disabled).toBe(true);
+      vi.advanceTimersByTime(499);
+      expect(sure.disabled).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(sure.disabled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is armed on the library page, with Cancel where the icon was", () => {
+    const code = script.slice(script.indexOf("function deleteButton("), script.indexOf("async function remove("));
+    expect(code).toContain("arm([sure]);");
+    expect(code).toContain("box.replaceChildren(sure, keep);");
+  });
+});
+
 describe("the library page and the replay in the panel", () => {
+  it("a key held down does not run an entry again", () => {
+    expect(script).toMatch(/preventDefault\(\);\s*if \(!event\.repeat\) form\.requestSubmit\(\);/u);
+  });
+
+  it("a card shows only over what it is about", () => {
+    expect(read("js/agent.js")).toContain('$("cards").hidden = view !== "chat" && view !== "replay";');
+  });
+
   it("have every element that their script asks for", () => {
     for (const [html, code] of [[page, script], [panel, replay]] as const) {
       const ids = [...code.matchAll(/\$\("([\w-]+)"\)/gu)].map((match) => match[1] ?? "");
