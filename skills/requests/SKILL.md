@@ -43,7 +43,7 @@ If the page was not seen sending that value there, the user is asked first, and 
 - Every POST, PUT, PATCH and DELETE asks the user, even one that only reads, such as a GraphQL query, unless they already allowed that same request for good. The card shows all of it (a secret only by its name). Send only what they asked for.
 - A status from 400 to 499, except 408, means the site refused it: you may correct it, such as a missing field, and send it again.
 - No answer, 408, 5xx, a partial answer or GraphQL errors leave the result unknown. Never send the write again: check with a read, or in the page, then tell the user.
-- Never pay through a request. Use the page, so that the user sees the total.
+- Pay through a request only when the user asked for that purchase. The card shows the request, not the shop's total: read the total in the page first, and say it.
 
 ## Partial answers
 An answer that arrives in pieces is waited for, 60 seconds by default (`timeout_seconds`, 300 at most). Give `end_marker` when the site ends with a fixed text, such as `[DONE]`. "Partial" means that it went silent for 3 seconds without ending, ran out of time or was too long: say so, and do not present it as complete. For a chat whose requests you cannot find, use `read` with `settled: true` on the element that holds the conversation.
