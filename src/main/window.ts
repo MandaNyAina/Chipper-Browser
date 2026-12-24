@@ -5,6 +5,7 @@
 
 import { BaseWindow, WebContentsView, app, type Rectangle } from "electron";
 import { computeLayout } from "../shared/layout";
+import type { SuggestView } from "./suggestions";
 import { viewPreferences } from "./web-preferences";
 
 /** Height used until the toolbar page tells us its real one, in pixels. */
@@ -34,6 +35,8 @@ export class AppWindow implements TabHost {
   /** The agent panel, made the first time it opens. Not a tab: the agent never gets hold of it. */
   private panel: { readonly view: WebContentsView; readonly loaded: Promise<void> } | null = null;
   private panelOpen = false;
+  /** The list under the address bar, in a view over the page: the toolbar is too short to hold it. */
+  private list: { readonly view: WebContentsView; readonly loaded: Promise<void> } | null = null;
 
   /** @param preloadPath the script that gives our own pages their bridge */
   constructor(
@@ -91,6 +94,32 @@ export class AppWindow implements TabHost {
   get isPanelOpen(): boolean {
     return this.panelOpen;
   }
+
+  /** The list view's web contents id, or `null` before it was first shown. */
+  get suggestContentsId(): number | null {
+    return this.list?.view.webContents.id ?? null;
+  }
+
+  /** The list under the address bar. Never focused: the field keeps the keyboard. */
+  readonly suggestView: SuggestView = {
+    show: (bounds) => {
+      const { view } = this.addList();
+      this.window.contentView.addChildView(view); // Above every page, whatever was added since.
+      view.setBounds(bounds);
+      view.setVisible(true);
+    },
+    hide: () => {
+      this.list?.view.setVisible(false);
+    },
+    send: (event) => {
+      const { view, loaded } = this.addList();
+      void loaded
+        .then(() => view.webContents.executeJavaScript(`window.__suggest&&window.__suggest.onEvent(${JSON.stringify(event)});`))
+        .catch(() => {
+          // Gone while the window closes.
+        });
+    },
+  };
 
   /** Shows or hides the agent panel on the right of the page. */
   setPanel(open: boolean): void {
@@ -209,6 +238,26 @@ export class AppWindow implements TabHost {
     });
     this.panel = { view, loaded };
     return this.panel;
+  }
+
+  private addList(): NonNullable<AppWindow["list"]> {
+    if (this.list !== null) {
+      return this.list;
+    }
+    const view = new WebContentsView({ webPreferences: viewPreferences({ preload: this.preloadPath, devTools: !app.isPackaged }) });
+    view.setBackgroundColor("#00000000");
+    view.setVisible(false);
+    this.window.contentView.addChildView(view);
+    const loaded = new Promise<void>((resolve) => {
+      view.webContents.once("did-finish-load", () => {
+        resolve();
+      });
+    });
+    view.webContents.loadURL("chipper://suggest/").catch(() => {
+      // Our own page: the field works without the list, and Chromium logs why.
+    });
+    this.list = { view, loaded };
+    return this.list;
   }
 
   /** Reads the real height of the toolbar's header once the page is up. */

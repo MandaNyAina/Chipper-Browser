@@ -28,5 +28,8 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm audit --omit=dev
+      # The committed examples of exported tests, run headless: that needs the headless shell alone.
+      - run: npx playwright install --only-shell chromium
+      - run: npm run e2e:playwright
       # Ad-hoc signature only: no signing secrets here. package.mjs checks fuses and signature.
       - run: npm run package

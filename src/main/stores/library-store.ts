@@ -7,15 +7,16 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { readdir, unlink } from "node:fs/promises";
+import { lstat, readdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { LibraryError, parseEntry, parseRunResult, type Entry, type RunResult } from "../../shared/library";
-import { readCapped, writeAtomic } from "../fs-util";
+import { readCapped, writeAtomic, serialQueue, isNotFound } from "../fs-util";
 
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_ENTRIES = 200;
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+const EXPORT_NAME = /^([a-z0-9][a-z0-9-]{0,63})\.spec\.ts$/u;
 const UNREADABLE = "This file could not be read, so it is left untouched.";
 const BAD_RUN = "The last result of this entry could not be read, so it is left untouched. New results cannot be kept. Deleting the entry clears it.";
 
@@ -23,10 +24,6 @@ export type LibraryItem =
   /** `runError`: there is a last run, and why it cannot be read. */
   | { readonly id: string; readonly entry: Entry; readonly lastRun: RunResult | null; readonly runError?: string }
   | { readonly id: string; readonly error: string };
-
-function isNotFound(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
-}
 
 /** Whether the store may read and delete `<id>.json`: any other file may be the user's own. */
 export function isLibraryId(id: string): boolean {
@@ -71,8 +68,21 @@ async function remove(file: string): Promise<void> {
   }
 }
 
+/** Whether something, a dangling symlink included, holds this path. */
+async function isTaken(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if (isNotFound(error)) {
+      return false;
+    }
+    throw error;
+  }
+}
+
 export class LibraryStore {
-  private pending: Promise<unknown> = Promise.resolve();
+  private readonly queue = serialQueue();
   private readonly dir: string;
 
   constructor(profileDir: string) {
@@ -159,6 +169,32 @@ export class LibraryStore {
     });
   }
 
+  /**
+   * Writes an exported test in `exports/`, never over an earlier one, which the user may have
+   * changed. `fileName` is `<letters-and-digits>.spec.ts`. Gives its path.
+   */
+  saveExport(fileName: string, code: string): Promise<string> {
+    const stem = EXPORT_NAME.exec(fileName)?.[1];
+    if (stem === undefined) {
+      return Promise.reject(new LibraryError("This is not a name for an exported test."));
+    }
+    return this.queue(async () => {
+      for (let count = 1; count <= MAX_ENTRIES; count++) {
+        const path = join(this.dir, "exports", `${stem}${count === 1 ? "" : `-${String(count)}`}.spec.ts`);
+        if (!(await isTaken(path))) {
+          await writeAtomic(path, code);
+          return path;
+        }
+      }
+      throw new LibraryError("There are too many exports of this test.");
+    });
+  }
+
+  /** Where an export is, or `null` when `name` is not the name of one. The file may be gone. */
+  exportPath(name: string): string | null {
+    return EXPORT_NAME.test(name) ? join(this.dir, "exports", name) : null;
+  }
+
   /** The `.json` files without their extension, in a stable order. */
   private async names(): Promise<string[]> {
     let names: string[];
@@ -182,11 +218,5 @@ export class LibraryStore {
 
   private runFile(id: string): string {
     return join(this.dir, "runs", `${id}.json`);
-  }
-
-  private queue<T>(job: () => Promise<T>): Promise<T> {
-    const result = this.pending.then(job, job);
-    this.pending = result.catch(() => undefined);
-    return result;
   }
 }

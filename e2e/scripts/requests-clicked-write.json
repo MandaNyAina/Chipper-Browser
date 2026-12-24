@@ -1,0 +1,9 @@
+{
+  "toolCalls": [
+    [{"id": "1", "name": "open_url", "args": {"url": "{SITE}/basket.html"}}],
+    [{"id": "2", "name": "snapshot", "args": {}}],
+    [{"id": "3", "name": "click", "args": {"ref": "e1"}}],
+    [{"id": "4", "name": "snapshot", "args": {}}]
+  ],
+  "text": "The item is ordered."
+}

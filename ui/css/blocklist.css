@@ -194,14 +194,6 @@ h1 {
   color: var(--p-danger);
 }
 
-.field-note {
-  color: var(--p-warn);
-}
-
-.field-note span {
-  color: var(--p-ink);
-}
-
 /* ------------------------------------------------------------------ list */
 
 .list {
@@ -256,11 +248,6 @@ h1 {
   color: var(--p-muted);
   font: var(--w-medium) var(--t-small) / 1.4 var(--font-sans);
   white-space: nowrap;
-}
-
-.row:hover .tag,
-.row.off .tag {
-  color: var(--p-ink);
 }
 
 .state {
@@ -376,16 +363,11 @@ h1 {
   line-height: 1.25;
 }
 
-.lists-lead,
-.lists-note {
+.lists-lead {
   max-width: 62ch;
   margin: 0 0 var(--s-4);
   color: var(--p-muted);
   font-size: 15px;
-}
-
-.lists-note {
-  margin: var(--s-3) 0 0;
 }
 
 .ad-lists {

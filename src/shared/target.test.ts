@@ -454,3 +454,99 @@ describe("what an approval that lasts knows of an element", () => {
     expect(place(null)).toBe("unknown");
   });
 });
+
+describe("a row recorded for a replay", () => {
+  const table = (header: string, ...rows: readonly (readonly [string, string])[]): AxNode[] =>
+    page([
+      el("table", "", [
+        el("row", "", [header, "Status", "Action"].map((name) => el("columnheader", name, [text(name)]))),
+        ...rows.map(([id, status]) => row([text(id), text(status)])),
+      ]),
+    ]);
+  const recorded = (nodes: AxNode[], index = 0): Target => {
+    const target = targetOf(nodes, named(nodes, "Delete", index), { isRecorded: true });
+    if (target === null) {
+      throw new Error("not described");
+    }
+    return target;
+  };
+
+  it.each([["Order", "#1042"], ["Invoice no.", "INV-2024-003"], ["Email", "ann@shop.example"], ["ID", "ORD1042"]])("is named by its identifier, so that its status may change: %s", (header, id) => {
+    const nodes = table(header, [id, "Paid"], ["#9999", "New"]);
+    const target = recorded(nodes);
+    expect(target).toMatchObject({ row: id, column: header });
+    const later = table(header, ["#9999", "Paid"], [id, "Shipped"]);
+    expect(matches(later, replayed(target))).toEqual([named(later, "Delete", 1)]);
+    expect(matches(table(header, ["#9999", "Paid"]), replayed(target))).toEqual([]);
+  });
+
+  it.each([
+    ["a header that names no identifier", "Client", "#1042"],
+    ["a count", "Order", "12"],
+    ["a position", "No.", "#3"],
+    ["a date", "Order date", "2026-12-24"],
+    ["an amount", "Order", "€1042"],
+  ])("keeps the whole row for %s", (_what, header, value) => {
+    const nodes = table(header, [value, "Paid"], ["other", "New"]);
+    expect(recorded(nodes)).toMatchObject({ row: `${value} Paid` });
+  });
+
+  it("is not named by an address of mail beside a number that names the record", () => {
+    const tickets = (...rows: readonly (readonly [string, string])[]): AxNode[] =>
+      page([
+        el("table", "", [
+          el("row", "", ["Ticket", "Assignee email", "Action"].map((name) => el("columnheader", name, [text(name)]))),
+          ...rows.map(([id, mail]) => row([text(id), text(mail)])),
+        ]),
+      ]);
+    const target = recorded(tickets(["1042", "ann@shop.example"], ["1043", "bob@shop.example"]));
+    // Ticket 1042 is gone: the other one of the same person is not it.
+    expect(matches(tickets(["2001", "ann@shop.example"]), replayed(target))).toEqual([]);
+  });
+
+  it("keeps the whole row when two rows share the identifier", () => {
+    const nodes = table("Order", ["#1042", "Paid"], ["#1042", "New"]);
+    expect(recorded(nodes)).toMatchObject({ row: "#1042 Paid" });
+  });
+
+  it("is told whole for an approval that lasts: what changes in it asks again", () => {
+    const nodes = table("Order", ["#1042", "Paid"]);
+    expect(described(nodes, named(nodes, "Delete")).row).toBe("#1042 Paid");
+  });
+});
+
+describe("a heading with a count or a date of update", () => {
+  const list = (heading: string, extra: readonly Tree[] = []): AxNode[] => page([el("heading", heading), el("button", "Refresh"), ...extra]);
+  const target = (heading: string): Target => ({ role: "button", name: "Refresh", within: [heading], frame: SITE });
+
+  it.each([
+    ["Orders (12)", "Orders (13)"], ["Orders (1,204)", "Orders (7)"], ["Inbox [3]", "Inbox"], ["12 orders", "1 order"],
+    ["Orders · 12 results", "Orders · 3 results"], ["Sales, updated 12:05", "Sales, updated 9:41"], ["Balance as of 24 December 2026", "Balance as of 2 January 2027"],
+    ["Today, 24 Dec", "Today, 25 Dec"],
+  ])("still finds what is under it: %s then %s", (before, after) => {
+    const nodes = list(after);
+    expect(matches(nodes, target(before))).toEqual([named(nodes, "Refresh")]);
+  });
+
+  it.each([
+    ["Order #1042", "Order #1043"], ["Invoice 1042", "Invoice 1043"], ["Room (12)", "Room (14)"], ["Plan (2025)", "Plan (2026)"],
+    ["Bookings 24 December 2026", "Bookings 25 December 2026"], ["Updated terms of Ann", "Updated terms of Bob"], ["Orders (12)", "Returns (12)"],
+  ])("takes no other heading for it: %s then %s", (before, after) => {
+    expect(matches(list(after), target(before))).toEqual([]);
+  });
+
+  it("chooses none when the count was what told two apart", () => {
+    const nodes = page([el("heading", "Orders (1)"), el("button", "Refresh"), el("heading", "Orders (2)"), el("button", "Refresh")]);
+    expect(matches(nodes, target("Orders (9)"))).toHaveLength(2);
+  });
+
+  it("prefers the heading that is the same", () => {
+    const nodes = page([el("heading", "Orders (1)"), el("button", "Refresh"), el("heading", "Orders (2)"), el("button", "Refresh")]);
+    expect(matches(nodes, target("Orders (2)"))).toEqual([named(nodes, "Refresh", 1)]);
+  });
+
+  it("does not loosen the name of a dialog", () => {
+    const nodes = page([el("dialog", "Delete files (3)", [el("button", "Refresh")])]);
+    expect(matches(nodes, target("Delete files (2)"))).toEqual([]);
+  });
+});

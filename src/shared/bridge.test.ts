@@ -203,12 +203,15 @@ const AGENT_OPS: readonly (readonly [ReturnType<typeof audience>, Record<string,
   ["library-page", { op: "library.get", id: ID }],
   ["library-page", { op: "library.run", id: ID, values: {} }],
   ["library-page", { op: "library.delete", id: ID }],
+  ["library-page", { op: "library.export", id: ID }],
+  ["library-page", { op: "library.reveal_export", name: "a.spec.ts" }],
   ["agent-panel", { op: "settings.open" }],
   ["settings-page", { op: "settings.get" }],
   ["settings-page", { op: "settings.save", provider: "anthropic", model: "", region: "", baseUrl: "", apiKey: "k", accessKeyId: "", secretAccessKey: "" }],
   ["settings-page", { op: "settings.test" }],
   ["settings-page", { op: "settings.accounts", hosts: ["a.com"] }],
   ["settings-page", { op: "settings.revoke", id: ID }],
+  ["settings-page", { op: "settings.clear_memory" }],
 ];
 const SENDERS = ["toolbar", "blocklist-page", "home-page", "history-page", "suggest-page", "agent-panel", "settings-page", "library-page"] as const;
 
@@ -287,5 +290,23 @@ describe("agent ops", () => {
     for (const hosts of ["a.com", [1], null, Array.from({ length: 1000 }, () => "a.com")]) {
       expect(() => ok({ op: "settings.accounts", hosts })).toThrow(BridgeError);
     }
+  });
+});
+
+describe("the MCP ops", () => {
+  it("are only taken from the page they belong to", () => {
+    const on = parseMessage('{"op":"settings.mcp","enabled":true}');
+    expect(on).toEqual({ op: "settings.mcp", enabled: true });
+    expect(opAllowed("settings-page", on)).toBe(true);
+    expect(opAllowed("agent-panel", on)).toBe(false);
+    expect(opAllowed("library-page", on)).toBe(false);
+    const off = parseMessage('{"op":"agent.disconnect"}');
+    expect(opAllowed("agent-panel", off)).toBe(true);
+    expect(opAllowed("home-page", off)).toBe(false);
+  });
+
+  it("refuses a setting that is not a yes or a no", () => {
+    expect(() => parseMessage('{"op":"settings.mcp"}')).toThrow("missing field");
+    expect(() => parseMessage('{"op":"settings.mcp","enabled":"yes"}')).toThrow("wrong type");
   });
 });

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Menu, app, dialog, ipcMain, safeStorage, session, shell, utilityProcess, type MenuItemConstructorOptions } from "electron";
 import { settledWithin } from "../shared/deadline";
 import { secureDnsOptions } from "../shared/dns";
-import { linkQuestion } from "../shared/link";
+import { claudeCommand } from "../shared/mcp";
 import { classifySender } from "../shared/sender";
 import { browserUserAgent } from "../shared/user-agent";
 import { AdEngine } from "./ad-engine";
@@ -16,11 +16,14 @@ import { AgentHost } from "./agent/host";
 import { type PanelDeps, panelState } from "./agent/panel-bridge";
 import { describeError, errorCode } from "./fs-util";
 import { BridgeHandler, type BridgeReply } from "./bridge-handler";
+import { linkOpener } from "./link-opener";
+import { McpServer } from "./mcp/server";
 import { denyPermissions, refuseCertificates, refuseDownloads, type PolicySession } from "./permissions";
 import { Quitting } from "./quitting";
 import { guardContents } from "./web-contents-policy";
 import { registerChipperScheme, serveChipperScheme } from "./protocol";
 import { RequestFilter } from "./request-filter";
+import { Suggestions } from "./suggestions";
 import { AgentFiles } from "./stores/agent-files";
 import { AgentSettingsStore, type Cipher } from "./stores/agent-settings-store";
 import { ApprovalStore } from "./stores/approval-store";
@@ -46,7 +49,7 @@ let toolbarId: number | null = null;
 let mainWindow: AppWindow | null = null;
 app.on("web-contents-created", (_event, contents) => {
   // The agent panel is as still as the toolbar.
-  guardContents(contents, (id) => id === toolbarId || id === mainWindow?.panelContentsId);
+  guardContents(contents, (id) => id === toolbarId || id === mainWindow?.panelContentsId || id === mainWindow?.suggestContentsId);
 });
 
 // Sites serve their players to browsers, not to "Electron": send what a Chrome would. Set on
@@ -139,15 +142,8 @@ async function main(): Promise<void> {
 
   const profile = profileDirectory();
   const blocklist = new BlocklistStore(join(profile, "blocklist.txt"));
-  const isListed = (url: string): boolean => {
-    try {
-      return blocklist.isBlocked(new URL(url));
-    } catch {
-      return false;
-    }
-  };
   const bookmarks = new BookmarkStore(join(profile, "bookmarks.json"));
-  const history = new HistoryStore(join(profile, "history.json"), isListed, (error) => {
+  const history = new HistoryStore(join(profile, "history.json"), (url) => blocklist.isBlockedAddress(url), (error) => {
     log(`history: the file could not be read or saved (${errorCode(error)})`);
   });
   const ads = new AdEngine(join(profile, "ad-lists.bin"), (error) => {
@@ -194,7 +190,11 @@ async function main(): Promise<void> {
     appWindow.focus();
   };
   let coordinator: AgentCoordinator | null = null;
+  let suggestions: Suggestions | null = null;
   const tabs = new TabManager({
+    switched: () => {
+      suggestions?.close();
+    },
     host: appWindow,
     preloadPath,
     blocklist,
@@ -211,33 +211,21 @@ async function main(): Promise<void> {
       coordinator?.userActed(id);
     },
   });
-  // Asked here, not in the panel page: nothing the page shows can stand in for the answer.
-  let asking = false;
-  openLink = (url) => {
-    const question = linkQuestion(url);
-    if (question === null) {
-      appWindow.emit({ type: "notice", text: "This link cannot be opened." });
-      return;
-    }
-    if (asking) {
-      return;
-    }
-    asking = true;
-    const { address, message, detail } = question;
-    void dialog
-      .showMessageBox(appWindow.window, { type: "warning", message, detail, buttons: ["Cancel", "Open"], defaultId: 0, cancelId: 0 })
-      .then(({ response }) => {
-        if (response === 1) {
-          tabs.create({ url: address });
-        }
-      })
-      .catch((error: unknown) => {
-        log(`agent: a link could not be asked about (${describeError(error)})`);
-      })
-      .finally(() => {
-        asking = false;
-      });
-  };
+  openLink = linkOpener({
+    ask: async (message, detail) => {
+      const { response } = await dialog.showMessageBox(appWindow.window, { type: "warning", message, detail, buttons: ["Cancel", "Open"], defaultId: 0, cancelId: 0 });
+      return response === 1;
+    },
+    open: (url) => {
+      tabs.create({ url });
+    },
+    notify: (text) => {
+      appWindow.emit({ type: "notice", text });
+    },
+    failed: (error) => {
+      log(`agent: a link could not be asked about (${describeError(error)})`);
+    },
+  });
 
   const host = new AgentHost({ fork: (path, args, options) => utilityProcess.fork(path, args, options), isPackaged: app.isPackaged, env: process.env });
   // Coalesced: a run changes its state many times in a row, and the conversation can be large.
@@ -269,7 +257,28 @@ async function main(): Promise<void> {
     skillsDir: join(__dirname, "..", "..", "skills"),
     allowLoopback,
     changed: tellAgentState,
+    profileDir: profile,
+    attention: () => {
+      if (!appWindow.isPanelOpen) {
+        appWindow.setPanel(true);
+        tellAgentState();
+        app.dock?.bounce();
+      }
+    },
   });
+  const agentCoordinator = coordinator;
+  // A folder of the profile: only this macOS user can reach what is in it.
+  const mcp = new McpServer({
+    dir: join(profile, "mcp"),
+    version: app.getVersion(),
+    skillsDir: join(__dirname, "..", "..", "skills"),
+    session: () => agentCoordinator.openExternal(),
+    log,
+  });
+  const applyMcp = (): Promise<void> => {
+    const { mcp: isOn, lockedReason } = agentSettings.view();
+    return mcp.set(isOn && lockedReason === null);
+  };
   const setPanel = (open: boolean): void => {
     appWindow.setPanel(open);
     tellAgentState();
@@ -282,6 +291,7 @@ async function main(): Promise<void> {
     library,
     setPanel,
     changed: tellAgentState,
+    mcp: { command: claudeCommand(mcp.socketPath), problem: () => mcp.problem, apply: applyMcp },
     openSettings: () => {
       tabs.openInternal(SETTINGS_URL);
     },
@@ -293,13 +303,36 @@ async function main(): Promise<void> {
     },
   };
   appWindow.onLayoutChange(() => {
+    suggestions?.close(); // The field may have moved.
     tabs.relayout();
   });
-  new RequestFilter(blocklist, ads, (id, url) => {
-    tabs.handleBlockedNavigation(id, url);
-  }).attach(session.defaultSession);
+  new RequestFilter(
+    blocklist,
+    ads,
+    (id, url) => {
+      tabs.handleBlockedNavigation(id, url);
+    },
+    (id, attempt) => tabs.allowsNavigation(id, attempt),
+  ).attach(session.defaultSession);
 
-  const handler = new BridgeHandler({ tabs, bookmarks, history, blocklist, ads, appWindow, agent, log });
+  suggestions = new Suggestions({
+    history,
+    bookmarks,
+    isBlocked: (url) => blocklist.isBlockedAddress(url),
+    view: appWindow.suggestView,
+    windowWidth: () => appWindow.window.getContentBounds().width,
+    load: (url) => {
+      const id = tabs.activeId;
+      if (id !== null) {
+        tabs.loadTrusted(id, url);
+      }
+    },
+    picked: () => {
+      appWindow.emit({ type: "suggest.picked" });
+    },
+    now: Date.now,
+  });
+  const handler = new BridgeHandler({ suggestions, tabs, bookmarks, history, blocklist, ads, appWindow, agent, log });
   ipcMain.handle("chipper:bridge", (event, raw: unknown): Promise<BridgeReply> => {
     const frame = event.senderFrame;
     const reject = Promise.resolve<BridgeReply>({ ok: false, message: "not allowed" });
@@ -311,8 +344,9 @@ async function main(): Promise<void> {
     // view's current main frame (not a frame left over from an earlier page).
     const isMainFrame = frame.parent === null && frame === event.sender.mainFrame;
     const isPanel = event.sender.id === appWindow.panelContentsId;
-    const sender = classifySender({ isToolbar, isPanel, frameUrl: frame.url, isMainFrame });
-    const isTab = !isToolbar && !isPanel;
+    const isSuggest = event.sender.id === appWindow.suggestContentsId;
+    const sender = classifySender({ isToolbar, isPanel, isSuggest, frameUrl: frame.url, isMainFrame });
+    const isTab = !isToolbar && !isPanel && !isSuggest;
     const tabId = isTab ? tabs.idOfWebContents(event.sender.id) : null;
     if (sender === null || (isTab && tabId === null)) {
       return reject;
@@ -324,17 +358,21 @@ async function main(): Promise<void> {
     setPanel(!appWindow.isPanelOpen);
   });
   tabs.create();
+  await applyMcp();
 
   const quitting = new Quitting(
     () => {
       ads.stop();
       blocklist.dispose();
+      // No new call while the browser goes away.
+      const served = mcp.set(false);
       // Before the tabs of the agent are given up: this one has a limit of its own.
       const requests = tabs.stopSending();
       // Stopped first, so that what the task did is saved, then the process goes.
       coordinator.stop();
+      coordinator.disconnectExternal();
       host.stop();
-      return Promise.allSettled([settledWithin(history.flush(), QUIT_MS), requests, settledWithin(coordinator.flush(), QUIT_MS)]);
+      return Promise.allSettled([settledWithin(history.flush(), QUIT_MS), settledWithin(served, QUIT_MS), requests, settledWithin(coordinator.flush(), QUIT_MS)]);
     },
     () => {
       app.quit();

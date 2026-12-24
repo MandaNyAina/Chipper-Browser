@@ -10,13 +10,15 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createPortHolder } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import electron from "electron";
 import { App, openSettings, sleep, until } from "./app.mjs";
 
 const here = import.meta.dirname;
-const work = mkdtempSync(join(realpathSync(tmpdir()), "chipper-e2e-packaged-"));
+// Short: macOS limits the path of the MCP socket to 103 bytes, and its temporary folder is long.
+const work = realpathSync(mkdtempSync("/tmp/chp-"));
 const home = join(work, "home");
 const bundle = join(here, "..", "out", `Chipper Browser-darwin-${process.arch}`, "Chipper Browser.app", "Contents", "MacOS", "Chipper Browser");
 const ignoredProfile = join(work, "ignored-profile");
@@ -75,7 +77,7 @@ try {
   const chats = [];
   const answers = [
     { tool_calls: [{ function: { name: "read_file", arguments: { file_path: "/browser/SKILL.md" } } }] },
-    { tool_calls: [{ function: { name: "read_file", arguments: { file_path: "/requests/SKILL.md" } } }] },
+    { tool_calls: [{ function: { name: "read_file", arguments: { file_path: "/xhr-request-scrap/SKILL.md" } } }] },
     { tool_calls: [{ function: { name: "open_url", arguments: { url: `http://localhost:${pages.port}/` } } }] },
     { content: "Answer of the stand-in provider." },
   ];
@@ -108,6 +110,22 @@ try {
   app = await App.start(bundle, ["--remote-debugging-port=0", "--use-mock-keychain"], env);
 
   const { home: start, settings } = await openSettings(app);
+
+  // The MCP server of the packaged app, reached as Claude Code would, fuses untouched.
+  const socket = join(home, "Library", "Application Support", "Chipper", "mcp", "chipper.sock");
+  check("MCP is off by default", !existsSync(socket), socket);
+  await settings.click("#mcp-on");
+  await until("the MCP socket", () => existsSync(socket));
+  const client = new Client({ name: "chipper-e2e", version: "1.0.0" });
+  await client.connect(new StdioClientTransport({ command: "/usr/bin/nc", args: ["-U", socket], stderr: "ignore" }));
+  const said = async (name, args) => (await client.callTool({ name, arguments: args })).content.map(({ text }) => text).join("\n");
+  check("the packaged app serves its MCP tools", (await client.listTools()).tools.some(({ name }) => name === "export_test"));
+  check("and reads a guide from the archive", (await said("guide", { topic: "requests" })).includes("Automating by requests"));
+  const local = await said("open_url", { url: `http://localhost:${pages.port}/` });
+  check("a page of this computer is refused over MCP too", local.includes("not allowed") && pageRequests.length === 0, local);
+  await client.close();
+  await settings.click("#mcp-on");
+  await until("the MCP socket to go", () => !existsSync(socket));
   const status = () => settings.text("#provider-status");
   const useServer = async (address) => {
     await settings.choose("#provider", "ollama");
@@ -134,9 +152,9 @@ try {
   await until("the end of the task", async () => (await panel.isReady("#send")) && (await panel.text("#log")).includes("Answer of"), 60_000);
   const log = await panel.text("#log");
   check("the answer is the provider's, not the script's", log.includes("Answer of the stand-in provider."), log);
-  check("the agent is told about the skills", chats[0]?.includes("How to work in the browser tab"), chats[0]?.slice(0, 500));
+  check("the agent is told about the skills", chats[0]?.includes("How to use this browser"), chats[0]?.slice(0, 500));
   check("the agent reads a skill from the archive", chats[1]?.includes("Observe, act, verify"), chats[1]?.slice(-800));
-  check("and the one on requests", chats[2]?.includes("Working with a site's requests"), chats[2]?.slice(-800));
+  check("and the one on requests", chats[2]?.includes("Automating by requests"), chats[2]?.slice(-800));
   await sleep(500);
   check("a page of this computer is refused", log.includes("Refused") && pageRequests.length === 0, { log, pageRequests });
   check("the refusal reaches the model", chats[3]?.includes("this address is not allowed"), chats[3]?.slice(-500));

@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { AIMessage, type BaseMessage } from "@langchain/core/messages";
 import { BaseChatModel, type BindToolsInput } from "@langchain/core/language_models/chat_models";
@@ -214,7 +215,7 @@ describe("serveAgent", () => {
   test("the bundled skills are listed to the model and only they can be read", async () => {
     const { port, model } = serve([
       [
-        { name: "read_file", args: { file_path: "/report/SKILL.md" } },
+        { name: "read_file", args: { file_path: "/browser/SKILL.md" } },
         { name: "read_file", args: { file_path: "/../package.json" } },
         { name: "ls", args: { path: "/" } },
       ],
@@ -224,9 +225,11 @@ describe("serveAgent", () => {
     await port.waitFor("done");
     const system = transcript((model.seen[0] ?? []).filter((m) => m.type === "system"));
     expect(system).toContain("/browser/SKILL.md");
-    expect(system).toContain("/report/SKILL.md");
     expect(system).toContain("/e2e-testing/SKILL.md");
-    expect(system).toContain("/requests/SKILL.md");
+    expect(system).toContain("/xhr-request-scrap/SKILL.md");
+    // The routing table names exactly the skills that are bundled.
+    const bundled = readdirSync(skillsDir).sort();
+    expect([...system.matchAll(/^\| (?!The user|---).*\| ([\w-]+) \|$/gmu)].map((row) => row[1]).sort()).toEqual(bundled);
     const [report, escape, listing] = toolMessages(model).map((m) => m.text);
     expect(report).toContain("save_report");
     expect(escape).not.toContain("devDependencies");

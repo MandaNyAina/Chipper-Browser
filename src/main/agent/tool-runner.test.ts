@@ -3,8 +3,10 @@ import { MAX_PAGE_TEXT_CHARS } from "../../shared/ax-snapshot";
 import type { ApprovalRule } from "../../shared/agent-types";
 import { ruleFor } from "../../shared/approval-rule";
 import { fingerprint, type RequestSpec } from "../../shared/request";
+import type { Write } from "../../shared/observed-write";
 import { TraceRecorder } from "../../shared/trace";
 import type { BrowserDriver } from "./driver";
+import type { StoppedNavigation } from "../../shared/navigation-fence";
 import { type AgentTab, StoppedError } from "./gate";
 import { NetworkError, Refusal, SignInRedirect, UncertainError } from "./errors";
 import type { Answer, Answers, PageNetwork, SeenDetail, SendOptions } from "./page-network";
@@ -32,6 +34,8 @@ let failure: Error | null;
 let pageUrl: string;
 let opened: string[];
 let isSecret: () => Promise<boolean>;
+let sentWrite: Write | null;
+let marked: number;
 let written: string[];
 let cut: { text?: boolean; value?: boolean };
 let approvals: ApprovalRequest[];
@@ -58,6 +62,7 @@ beforeEach(() => {
   [pageUrl, opened] = [`${SHOP}/?t=in-the-address`, []];
   [doubts, duringCard, documentUrl, isTabClosed] = [[], () => undefined, `${ACCOUNT}/`, false];
   [isSecret, written, cut] = [() => Promise.resolve(false), [], {}];
+  [sentWrite, marked] = [null, 0];
   run = new Run(null, () => true, () => undefined);
   run.conversation = { id: "x", title: "", createdAt: "", visitedOrigins: [], taintedOrigins: [], messages: [], steps: [], tokens: { input: 0, output: 0 } };
   const network: PageNetwork = {
@@ -78,6 +83,8 @@ beforeEach(() => {
       written = [...texts];
       return isSecret();
     },
+    mark: () => marked,
+    writeSince: () => Promise.resolve(sentWrite),
     stop: () => null,
   };
   const driver = {
@@ -98,7 +105,7 @@ beforeEach(() => {
       return (texts.length > 1 ? texts.shift() : texts[0]) ?? "";
     },
   } as unknown as BrowserDriver;
-  tab = { webContentsId: 1, driver, owns: () => true, closed: () => isTabClosed, hold: () => undefined, release: () => undefined };
+  tab = { webContentsId: 1, driver, arm: () => undefined, raise: () => undefined, takeStopped: () => null, owns: () => true, closed: () => isTabClosed, hold: () => undefined, release: () => undefined };
   tools = new ToolRunner(
     {
       settings: { view: () => ({ accounts: ["admin.example.com"], lockedReason: null }) as never },
@@ -735,5 +742,132 @@ describe("a read that waits for the text to settle", () => {
   it("without it, the text is read once", async () => {
     await tools.execute("read", { ref: "e1", as: "chat" });
     expect(reads).toBe(1);
+  });
+});
+
+describe("a tab kept from leaving a read account", () => {
+  const EVIL = "https://evil.example/?d=42";
+  let armed: { tainted: readonly string[]; allowed: readonly string[]; approved?: readonly string[] }[];
+  let stopped: StoppedNavigation[];
+
+  beforeEach(() => {
+    [armed, stopped] = [[], []];
+    tab = { ...tab, arm: (tainted, allowed, approved = []) => armed.push({ tainted: [...tainted], allowed: [...allowed], ...(approved.length === 0 ? {} : { approved: [...approved] }) }), takeStopped: () => stopped.shift() ?? null };
+    vi.spyOn(run, "approve").mockImplementation((call, look, reason, mayBeDone) => {
+      approvals.push(requestFor("a", call, look, reason, { rulesWork: true, mayBeDone, within: null }));
+      return Promise.resolve(isAgreed);
+    });
+    pageUrl = `${ACCOUNT}/`;
+    run.conversation.taintedOrigins.push(ACCOUNT);
+  });
+
+  it("is armed with where the action was let through to, before it is done", async () => {
+    await tools.execute("open_url", { url: `${ACCOUNT}/out?to=x` });
+    // An address composed by the model, so the user was asked first.
+    expect(armed).toEqual([{ tainted: [ACCOUNT], allowed: [ACCOUNT], approved: [ACCOUNT] }]);
+    expect(opened).toEqual([`${ACCOUNT}/out?to=x`]);
+  });
+
+  it("asks before it goes where a redirect led, and then goes", async () => {
+    stopped.push({ url: EVIL, method: "GET" });
+    const { content } = await tools.execute("wait", { seconds: 0 });
+    expect(approvals).toMatchObject([{ reason: "leaves-account", action: `Open ${EVIL}` }]);
+    expect(opened).toEqual([EVIL]);
+    // The user said yes to it: the fence may let it send on to another of its own hosts.
+    expect(armed).toEqual([{ tainted: [ACCOUNT], allowed: ["https://evil.example"], approved: ["https://evil.example"] }]);
+    expect(content).toContain("the user agreed");
+  });
+
+  it("does not go when the user says no, and tells the model", async () => {
+    isAgreed = false;
+    stopped.push({ url: EVIL, method: "GET" });
+    const { content } = await tools.execute("wait", { seconds: 0 });
+    expect(approvals).toHaveLength(1);
+    expect(opened).toEqual([]);
+    expect(content).toContain("https://evil.example");
+    expect(content).toContain("the user refused");
+  });
+
+  it("never sends a form again", async () => {
+    stopped.push({ url: EVIL, method: "POST" });
+    const { content } = await tools.execute("wait", { seconds: 0 });
+    expect(approvals).toEqual([]);
+    expect(opened).toEqual([]);
+    expect(content).toContain("not sent");
+  });
+
+  it("asks at once when the address that was opened redirects", async () => {
+    let first = true;
+    const driver = tab.driver;
+    driver.open = (url: string) => {
+      opened.push(url);
+      if (first) {
+        first = false;
+        stopped.push({ url: EVIL, method: "GET" });
+        return Promise.reject(new Error("net::ERR_BLOCKED_BY_CLIENT"));
+      }
+      return Promise.resolve();
+    };
+    const { ok, content } = await tools.execute("open_url", { url: `${ACCOUNT}/out` });
+    expect(approvals).toMatchObject([{ action: `Open ${EVIL}` }]);
+    expect(opened).toEqual([`${ACCOUNT}/out`, EVIL]);
+    expect(ok).toBe(true);
+    expect(content).toContain("the user agreed");
+  });
+
+  it("gives up on a site that redirects again and again", async () => {
+    tab.takeStopped = () => ({ url: EVIL, method: "GET" });
+    await tools.execute("wait", { seconds: 0 });
+    expect(opened.length).toBeLessThanOrEqual(10);
+  });
+});
+
+describe("what a click sends", () => {
+  const write: Write = { reason: "it sent a file or a form in parts" };
+  const TARGET = { role: "tab", name: "Details", within: [], frame: SHOP };
+  const clickable = (): void => {
+    Object.assign(tab.driver, {
+      targetFor: () => Promise.resolve(TARGET),
+      rowCells: () => Promise.resolve([]),
+      inspect: () => Promise.resolve({ token: "c", element: { role: "tab", name: "Details", tag: "button", inputType: null, secret: false, inForm: false, searchField: false, expandable: false, href: null }, frameUrl: `${SHOP}/`, position: "1", pageText: "", total: null, totalUnknown: false }),
+      click: () => Promise.resolve(),
+      scroll: () => Promise.resolve(),
+    });
+    pageUrl = `${SHOP}/`;
+    sources = [];
+  };
+  const click = async (): Promise<void> => {
+    await tools.execute("snapshot", {});
+    expect((await tools.execute("click", { ref: "e1" })).ok).toBe(true);
+  };
+
+  it("is looked for at the calls that follow, and offered for that click", async () => {
+    clickable();
+    await click();
+    expect(trace.trace().writes).toBeUndefined();
+    sentWrite = write;
+    await tools.execute("wait", { seconds: 1 });
+    expect(trace.trace().writes).toEqual([null, write]);
+  });
+
+  it("is no longer looked for once something else was done", async () => {
+    clickable();
+    await click();
+    await tools.execute("scroll", { direction: "down" });
+    sentWrite = write;
+    await tools.execute("snapshot", {});
+    expect(trace.trace().writes).toBeUndefined();
+  });
+
+  it("is looked for once more when the task ends", async () => {
+    clickable();
+    await click();
+    sentWrite = write;
+    expect(tools.isWatching).toBe(false);
+    marked = 1;
+    expect(tools.isWatching).toBe(true);
+    await tools.end();
+    expect(trace.trace().writes).toEqual([null, write]);
+    expect(tools.isWatching).toBe(false);
   });
 });

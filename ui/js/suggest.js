@@ -1,10 +1,10 @@
 // Suggestions under the address bar, toolbar side.
 //
 // The toolbar is a short view, so the list itself is drawn by the main process in an overlay view
-// (chipper://suggest/, see suggest_overlay.rs). This module only watches the field:
+// (chipper://suggest/, see src/main/suggestions.ts). This module only watches the field:
 //  - after a short pause in typing it sends {op:"history.suggest", text, x, y, width} (the
 //    field's rectangle: where the list goes) and gets back the rows and a possible inline
-//    completion; the main process computes both from the local history, nothing here names an address;
+//    completion; the main process computes both from history and bookmarks, nothing here names an address;
 //  - Up / Down walk the rows (the field shows the row's address, Escape or going past the
 //    ends brings back what was typed) and tell the main process which row to highlight; Tab completes
 //    with the row; Enter submits the field as always; Escape closes the list, a second one

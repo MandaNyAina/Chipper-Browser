@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { PatternIndex, isBlockedUrl, normalizePattern, normalizeRequestPath } from "./blocklist";
+import { PatternIndex, normalizePattern, normalizeRequestPath } from "./blocklist";
+
+const isBlockedUrl = (url: string, patterns: readonly string[]): boolean =>
+  URL.canParse(url) && PatternIndex.build(patterns).isBlocked(new URL(url));
 
 describe("normalizePattern", () => {
   it.each([

@@ -10,4 +10,6 @@ export const REASONS = {
   "unseen-request": "The page was not seen sending this request",
   "unseen-reference": "The page was not seen sending this secret there",
   memory: "The agent wants to remember this",
+  "external-read": "A program wants to read one of your accounts",
+  "external-save": "A program wants to save in your library",
 };

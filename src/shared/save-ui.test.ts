@@ -63,3 +63,12 @@ describe("a request on the save screen", () => {
 it("a request that asks on every run says so", () => {
   expect(save).toContain("This request will ask for your approval on every run.");
 });
+
+describe("a click that sent a write", () => {
+  it("can be saved as that request by the user's choice only, and says why when it cannot", () => {
+    expect(save).toContain("Send the request it sent instead of clicking");
+    expect(save).toContain("It asks for your approval on every run.");
+    expect(save).toContain("Saved as a click: ");
+    expect(save).toMatch(/const empty = \{[^}]*requests: \[\]/u);
+  });
+});

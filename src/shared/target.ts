@@ -38,6 +38,33 @@ const TIMER =
   /(?<![\p{L}\p{Nd}:.,]|\p{Sc}\s*)(?:\d{1,2}(?::\d{2}){1,2}(?![\p{L}\p{Nd}:]|[.,]\d)|\d+\s*(?:s|secs?|seconds?|secondes?|mins?|minutes?)(?![\p{L}\p{Nd}]))/giu;
 const WORDS = /[\p{L}\p{N}]/u;
 
+// What a heading says that is not which heading it is. Narrow on purpose: a number or a date is most
+// often which record is shown ("Order #1042", "Bookings 24 December"), and those stay compared.
+const COUNT = String.raw`\d{1,3}(?:[ ,.]\d{3})*\+?`;
+const COUNTED = String.raw`(?:items?|results?|messages?|orders?|entries|entry|records?|unread|new|éléments?|résultats?|commandes?)`;
+/** `Orders (12)`, `Inbox [3]`: after a plural or a box of messages, so that `Room (12)` is not one. */
+const BRACKETED = new RegExp(String.raw`(?<=(?:s|inbox|cart|basket|panier|unread|new))\s*[(\[]\s*${COUNT}\s*[)\]]$`, "iu");
+/** `12 orders`, `Orders · 12 results`. */
+const COUNT_OF = new RegExp(String.raw`(^|[-–—·|,:]\s*)${COUNT}\s+(${COUNTED})$`, "iu");
+const MONTH = String.raw`(?:jan|feb|fév|mar|apr|avr|may|mai|jun|juin|jul|juil|aug|aoû|sep|oct|nov|dec|déc)[\p{L}.]*`;
+const DAY = String.raw`(?:mon|tue|wed|thu|fri|sat|sun|lun|mer|jeu|ven|sam|dim)[\p{L}.]*`;
+/** A date or a time, after words that say it is when the page was made. */
+const AS_OF = new RegExp(
+  String.raw`((?:last )?updated|as of|refreshed|today|mis à jour|aujourd'hui)(?:[\s,:·–—-]*(?:on |at |le |à )?(?:\d{1,4}(?:st|nd|rd|th|er|h)?|${MONTH}|${DAY}|am|pm)(?![\p{L}\p{N}])[\s,:./-]*)+$`,
+  "iu",
+);
+
+/** A heading without what changes in it by itself. Only compared when none is exactly the recorded one. */
+function steady(heading: string): string {
+  const made = heading
+    .replace(AS_OF, "$1")
+    .replace(BRACKETED, "")
+    // The word stays, in the singular: `1 order` is what `12 orders` becomes.
+    .replace(COUNT_OF, (_found, before: string, noun: string) => `${before}# ${noun.replace(/s$/iu, "")}`)
+    .replace(/[\s,:·|–—-]+$/u, "");
+  return WORDS.test(made) ? made : heading;
+}
+
 /** A named zone and those around it. Shared between nodes, so a deep tree costs nothing more. */
 interface Zone {
   readonly node: AxNode;
@@ -308,8 +335,11 @@ function cellsAround(layout: Layout, node: AxNode): Cell[] | null {
 
 type Zoned = Pick<Target, "role" | "name" | "within" | "frame">;
 
-/** The elements that fit everything in a target but its row. */
-function alikeOf({ places }: Layout, nodes: readonly AxNode[], target: Zoned): AxNode[] {
+/**
+ * The elements that fit everything in a target but its row. `isLoose`: the counts and dates of a
+ * heading do not count; the name of a zone or of a dialog always does.
+ */
+function alikeOf({ places }: Layout, nodes: readonly AxNode[], target: Zoned, isLoose = false): AxNode[] {
   const name = shownText(target.name);
   const within = target.within.map(shownText);
   return nodes.filter((node) => {
@@ -318,7 +348,8 @@ function alikeOf({ places }: Layout, nodes: readonly AxNode[], target: Zoned): A
       return false;
     }
     const zones = around(place);
-    return zones?.length === within.length && zones.every((zone, index) => labelOf(zone) === within[index]);
+    const reads = (zone: AxNode, text: string): string => (isLoose && roleOf(zone) === "heading" ? steady(text) : text);
+    return zones?.length === within.length && zones.every((zone, index) => reads(zone, labelOf(zone)) === reads(zone, within[index] ?? ""));
   });
 }
 
@@ -386,7 +417,7 @@ export function isCard(text: string): boolean {
 }
 
 /** What names the row of an element in a target. `null`: nothing does, or it cannot be read. */
-function rowOf(layout: Layout, node: AxNode, alike: readonly AxNode[]): Pick<Target, "row" | "column"> | null {
+function rowOf(layout: Layout, node: AxNode, alike: readonly AxNode[], isRecorded: boolean): Pick<Target, "row" | "column"> | null {
   const names = rowNames(layout, node);
   const cells = cellsAround(layout, node);
   if (names === null || cells === null) {
@@ -398,8 +429,32 @@ function rowOf(layout: Layout, node: AxNode, alike: readonly AxNode[]): Pick<Tar
   if (header !== undefined && others.length === 0 && inRow(layout, alike, header.text, header.column).length === 1) {
     return { row: header.text, column: header.column };
   }
+  // For a replay, the identifier of the record stands for its row: a status beside it changes.
+  if (isRecorded) {
+    const [id, ...more] = cells.filter(isIdentifier);
+    // An address of mail may be that of a person the record is about, not of the record.
+    const isWeak = id?.text.includes("@") === true && cells.some((cell) => cell !== id && isIdHeader(cell.column) && cell.text !== "");
+    if (id !== undefined && more.length === 0 && !isWeak && inRow(layout, alike, id.text, id.column).length === 1) {
+      return { row: id.text, column: id.column };
+    }
+  }
   const row = names.find((name) => inRow(layout, alike, name, undefined).length === 1) ?? names[0];
   return row === undefined ? null : { row };
+}
+
+/** Columns that hold what names a record for good. */
+const ID_HEADER = /(?:^|[^\p{L}])(?:id|ref|reference|référence|order|commande|invoice|facture|ticket|sku|code|number|numéro|no\.|n°|e-?mail)(?![\p{L}])|#/iu;
+/** A date is none. */
+const DATE_HEADER = /(?<!\p{L})(?:date|time|day)(?!\p{L})/iu;
+/** `#1042`, `INV-2024-003`, `ORD1042` or an address of mail: never a bare number, which may be a count or a rank. */
+const ID_SHAPE = /^(?:#\d{3,}|[A-Z]{2,8}(?:[-_/]?\d{2,}){1,3}|[^\s@]+@[^\s@]+\.[^\s@]+)$/u;
+
+function isIdHeader(column: string): boolean {
+  return ID_HEADER.test(column) && !DATE_HEADER.test(column);
+}
+
+function isIdentifier({ column, text }: Cell): boolean {
+  return isIdHeader(column) && ID_SHAPE.test(text);
 }
 
 /**
@@ -408,7 +463,7 @@ function rowOf(layout: Layout, node: AxNode, alike: readonly AxNode[]): Pick<Tar
  * there is no name, nothing names its row, or a secret would be told. The description may still fit
  * several elements: check it with {@link matches}.
  */
-export function targetOf(nodes: readonly AxNode[], node: AxNode): Target | null {
+export function targetOf(nodes: readonly AxNode[], node: AxNode, { isRecorded = false }: { readonly isRecorded?: boolean } = {}): Target | null {
   const layout = layoutOf(nodes);
   const place = layout.places.get(node);
   const zones = place === undefined ? null : around(place);
@@ -420,7 +475,7 @@ export function targetOf(nodes: readonly AxNode[], node: AxNode): Target | null 
   if (target.role === "" || target.name === "" || !/^https?:/u.test(origin)) {
     return null;
   }
-  const found = place.row === null ? {} : rowOf(layout, node, alikeOf(layout, nodes, target));
+  const found = place.row === null ? {} : rowOf(layout, node, alikeOf(layout, nodes, target), isRecorded);
   if (found === null) {
     return null;
   }
@@ -515,7 +570,9 @@ export function placeFor(
 /** Every element that `target`, with its templates filled, may describe. Only one alone may be acted on. */
 export function matches(nodes: readonly AxNode[], target: Target): AxNode[] {
   const layout = layoutOf(nodes);
-  const alike = alikeOf(layout, nodes, target);
+  const exact = alikeOf(layout, nodes, target);
+  // Several that fit once loosened are all given: the caller acts on none.
+  const alike = exact.length > 0 ? exact : alikeOf(layout, nodes, target, true);
   if (target.row === undefined) {
     // It was in no row when it was recorded.
     return alike.filter((node) => layout.places.get(node)?.row === null);

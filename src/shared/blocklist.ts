@@ -246,17 +246,3 @@ export class PatternIndex {
     return false;
   }
 }
-
-/**
- * Whether `url` is blocked by any of `patterns`. Builds an index on every call: hot paths
- * should build a {@link PatternIndex} once and reuse it. Never throws.
- */
-export function isBlockedUrl(url: string, patterns: readonly string[]): boolean {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return false;
-  }
-  return PatternIndex.build(patterns).isBlocked(parsed);
-}

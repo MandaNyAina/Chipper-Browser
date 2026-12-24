@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,6 +29,7 @@ const coordinator = {
   save: vi.fn(() => Promise.resolve()),
   run: vi.fn(() => Promise.resolve({ status: "passed" as const, reads: { page: "private" }, at: "" })),
   analyze: vi.fn(() => Promise.resolve()),
+  disconnectExternal: vi.fn(),
 };
 
 beforeEach(async () => {
@@ -41,7 +42,7 @@ beforeEach(async () => {
   const approvals = new ApprovalStore(dir);
   await Promise.all([settings.load(), approvals.load()]);
   library = new LibraryStore(dir);
-  deps = { coordinator, settings, approvals, files: new AgentFiles(dir), changed: vi.fn(), setPanel: vi.fn(), openSettings: vi.fn(), openLibrary: vi.fn(), library, reveal: vi.fn() };
+  deps = { coordinator, settings, approvals, files: new AgentFiles(dir), changed: vi.fn(), setPanel: vi.fn(), openSettings: vi.fn(), openLibrary: vi.fn(), library, reveal: vi.fn(), mcp: { command: "claude mcp add …", problem: () => null, apply: vi.fn(() => Promise.resolve()) } };
 });
 afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
@@ -55,6 +56,16 @@ const anthropicKey = () =>
   run({ op: "settings.save", provider: "anthropic", model: "", region: "", baseUrl: "", apiKey: "sk-a", accessKeyId: "", secretAccessKey: "" });
 
 describe("settings", () => {
+  it("settings tell what the memory holds, and clear it", async () => {
+    await mkdir(join(dir, "memory"), { recursive: true });
+    await writeFile(join(dir, "memory", "AGENTS.md"), "one\ntwo\n");
+    const shown = await run({ op: "settings.get" });
+    expect(JSON.parse(shown)).toMatchObject({ memory: { notes: 2, isUnknown: true } });
+    expect(shown).not.toContain("two");
+    expect(JSON.parse(await run({ op: "settings.clear_memory" }))).toMatchObject({ memory: { notes: 0, isUnknown: false } });
+    expect(await deps.files.memory()).toBe("");
+  });
+
   it("settings.get never contains a secret", async () => {
     const saved = await save({ accessKeyId: "AKIA-very-secret", secretAccessKey: "s3cr3t-value" });
     for (const reply of [saved, await run({ op: "settings.get" })]) {
@@ -117,6 +128,14 @@ describe("settings", () => {
     expect(JSON.parse(await run({ op: "settings.accounts", hosts: ["https://Mail.Example.com/x", ""] }))).toMatchObject({
       accounts: ["mail.example.com"],
     });
+  });
+
+  it("turns the MCP server on and off, and shows how to connect to it", async () => {
+    expect(JSON.parse(await run({ op: "settings.get" }))).toMatchObject({ mcp: { enabled: false, command: "claude mcp add …", problem: null } });
+    const apply = vi.spyOn(deps.mcp, "apply");
+    expect(JSON.parse(await run({ op: "settings.mcp", enabled: true }))).toMatchObject({ mcp: { enabled: true } });
+    expect(deps.settings.view().mcp).toBe(true);
+    expect(apply).toHaveBeenCalledOnce();
   });
 
   it("a granted approval is listed and can be revoked", async () => {
@@ -247,5 +266,36 @@ describe("the library", () => {
     expect(deps.openLibrary).toHaveBeenCalled();
     await run({ op: "library.analyze", runId: "r", reads: { page: "forged" } });
     expect(coordinator.analyze).toHaveBeenCalledWith("r");
+  });
+});
+
+describe("library.export", () => {
+  const shop: Entry = {
+    version: 1,
+    name: "Add to the cart",
+    kind: "test",
+    description: "",
+    params: [],
+    needsUser: false,
+    steps: [{ do: "open", url: "http://localhost:4173/shop.html" }, { do: "expect", text: "Shop" }],
+  };
+
+  it("writes the test beside the library, private, and never over another", async () => {
+    const id = await library.add(shop);
+    const first = JSON.parse(await run({ op: "library.export", id })) as { path: string; variables: string[] };
+    const second = JSON.parse(await run({ op: "library.export", id })) as { path: string };
+    expect(first.path).toBe(join(dir, "library", "exports", "add-to-the-cart.spec.ts"));
+    expect(second.path).toBe(join(dir, "library", "exports", "add-to-the-cart-2.spec.ts"));
+    expect(await readFile(first.path, "utf8")).toContain('test("Add to the cart"');
+    expect((await stat(first.path)).mode & 0o777).toBe(0o600);
+    await run({ op: "library.reveal_export", name: "add-to-the-cart.spec.ts" });
+    expect(deps.reveal).toHaveBeenCalledWith(first.path);
+    await expect(run({ op: "library.reveal_export", name: "../../secret.spec.ts" })).rejects.toThrow("not an exported test");
+  });
+
+  it("writes nothing for an action, and says why", async () => {
+    const id = await library.add({ ...shop, kind: "action" });
+    await expect(run({ op: "library.export", id })).rejects.toThrow("Only a test");
+    await expect(readdir(join(dir, "library", "exports"))).rejects.toThrow("ENOENT");
   });
 });

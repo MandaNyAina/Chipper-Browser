@@ -5,8 +5,9 @@ tabs of its own. The earlier Rust/CEF build lives in the `archive/rust` branch o
 
 ## Commands
 - `npm run typecheck`, `npm run lint`, `npm test` (vitest), `npm run build` — all green before a commit.
-- `npm run e2e:driver`, `e2e:agent-tab`, `e2e:agent`, `e2e:requests` — real Electron, local pages, scripted model
-  (they open a window). Run them after a change to `src/main/`, `src/agent/` or `ui/`.
+- `npm run e2e:driver`, `e2e:agent-tab`, `e2e:agent`, `e2e:requests`, `e2e:mcp`, `e2e:suggest` — real Electron, local
+  pages, scripted model (they open a window). Run them after a change to `src/main/`, `src/agent/` or `ui/`.
+- `npm run e2e:playwright` — the exported tests of `e2e/playwright/`; run after a change to `src/shared/playwright.ts`.
 - `npm run package` then `npm run e2e:packaged` — the `.app` in `out/`, ad-hoc signed.
 
 ## Layout
@@ -14,7 +15,7 @@ tabs of its own. The earlier Rust/CEF build lives in the `archive/rust` branch o
 - `src/main/` Electron glue: window, tabs, `chipper://` scheme, request filter, bridge, stores;
   `src/main/agent/` coordinator, approval gate, CDP driver.
 - `src/agent/` the agent's utility process (model, tools). No access to tabs.
-- `skills/` what the agent is told. `ui/` toolbar and internal pages. `e2e/` real-Electron checks.
+- `skills/` what the agent is told (`browser`, `e2e-testing`, `xhr-request-scrap`); the list in `src/agent/run.ts` and its routing table follow it. `ui/` toolbar and internal pages. `e2e/` real-Electron checks.
 - Design notes: `docs/development.md`, `docs/superpowers/`.
 
 ## Rules
@@ -24,7 +25,9 @@ tabs of its own. The earlier Rust/CEF build lives in the `archive/rust` branch o
 - No secret, page content or conversation text in logs. A key is never sent back to a page.
 - Bridge messages are size-capped, parsed into a typed op, checked against the sending page.
 - `chipper://` pages: strict CSP, no `innerHTML`/`eval`; page-derived strings are text only.
-- Files: `writeAtomic` / `readCapped` from `src/main/fs-util.ts` (0600 files, 0700 dirs).
-- Tests never reach a real provider or the real profile.
+- Files: `writeAtomic` / `readCapped` from `src/main/fs-util.ts` (0600 files, 0700 dirs); a store
+  runs its writes through `serialQueue`.
+- Tests never reach a real provider or the real profile. A decision made in Electron glue is tested
+  with a mocked `electron` (`src/main/tab-manager.test.ts`).
 - UI text in English, README in French, comments in English explaining the why.
 - Conventional commits.

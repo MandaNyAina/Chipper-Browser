@@ -943,7 +943,7 @@ async function run() {
     },
     question: () => Promise.reject(new Error("no question")),
   });
-  const tabOf = ({ driver }) => ({ webContentsId: 1, driver, owns: () => false, closed: () => false, hold: () => undefined, release: () => undefined });
+  const tabOf = ({ driver }) => ({ webContentsId: 1, driver, arm: () => undefined, raise: () => undefined, takeStopped: () => null, owns: () => false, closed: () => false, hold: () => undefined, release: () => undefined });
   const approvals = { list: () => [] };
   /** The tools of the agent on a tab, with a user who agrees to all. */
   const toolsOn = (control, trace) => {

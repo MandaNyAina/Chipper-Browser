@@ -59,8 +59,25 @@ async function everyByte(): Promise<string> {
 describe("AgentSettingsStore", () => {
   it("is empty on a new profile", async () => {
     const store = await open();
-    expect(store.view()).toEqual({ settings: null, hasSecret: false, secretUnreadable: false, accounts: [], lockedReason: null });
+    expect(store.view()).toEqual({ settings: null, hasSecret: false, secretUnreadable: false, accounts: [], lockedReason: null, mcp: false });
     expect(store.credentials()).toBeNull();
+  });
+
+  it("keeps the MCP setting, off unless turned on, without the key", async () => {
+    const store = new AgentSettingsStore(dir, unavailable);
+    await store.load();
+    expect(store.view().mcp).toBe(false);
+    await store.setMcp(true);
+    expect((await open()).view().mcp).toBe(true);
+    await store.setMcp(false);
+    expect(await readFile(join(dir, "settings.json"), "utf8")).not.toContain("mcp");
+  });
+
+  it("locks on an MCP setting it cannot understand, and then keeps it off", async () => {
+    await seed("settings.json", '{"provider":null,"accounts":[],"mcp":"yes"}');
+    const store = await open();
+    expect(store.view()).toMatchObject({ mcp: false, lockedReason: expect.any(String) as string });
+    await expect(store.setMcp(true)).rejects.toThrow(ConfigError);
   });
 
   it("what one store saves, the next one reads, in private files", async () => {
@@ -98,7 +115,7 @@ describe("AgentSettingsStore", () => {
   it("the view has no secret field", async () => {
     const store = await open();
     await store.saveProvider(anthropic, { apiKey: KEY });
-    expect(Object.keys(store.view()).sort()).toEqual(["accounts", "hasSecret", "lockedReason", "secretUnreadable", "settings"]);
+    expect(Object.keys(store.view()).sort()).toEqual(["accounts", "hasSecret", "lockedReason", "mcp", "secretUnreadable", "settings"]);
     expect(store.view().hasSecret).toBe(true);
     expect(JSON.stringify(store.view())).not.toContain(KEY);
   });

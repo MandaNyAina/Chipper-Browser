@@ -11,6 +11,7 @@ import { resolveInput } from "../shared/address";
 import { iconCandidates } from "../shared/favicon";
 import { INITIAL_FULLSCREEN, reduceFullscreen, type FullscreenEvent } from "../shared/fullscreen";
 import { LruCache } from "../shared/lru";
+import { type NavigationAttempt, NavigationFence } from "../shared/navigation-fence";
 import { clipText } from "../shared/text";
 import { PopupPolicy } from "../shared/popup-policy";
 import { closeOnBlockedNavigation, tabToActivateAfterClose } from "../shared/popups";
@@ -65,6 +66,8 @@ export interface TabInfo {
 
 /** What the tab manager is built from. */
 export interface TabManagerDeps {
+  /** Another tab came to the front: what was shown about the one before no longer holds. */
+  readonly switched?: () => void;
   readonly host: TabHost;
   readonly preloadPath: string;
   readonly blocklist: BlocklistStore;
@@ -87,6 +90,8 @@ interface AgentGroup {
   used: boolean;
   /** The user has them: nothing is recorded, in a popup that comes meanwhile either. */
   held: boolean;
+  /** Keeps them from leaving a read account by themselves. */
+  readonly fence: NavigationFence;
   /** Tests only: pages of this computer may be seen. */
   readonly allowLoopback: boolean;
 }
@@ -99,6 +104,8 @@ interface AgentHold {
   presses: number;
   /** The last press in the tab was the agent's: a popup it opens is the agent's too. */
   pressedLast: boolean;
+  /** Stops watching the tab for what the user does in it. */
+  unwatch: () => void;
 }
 
 interface Tab {
@@ -136,6 +143,11 @@ export class TabManager {
   /** Tab id of every tab's web contents id (the request filter and the bridge ask by it). */
   private readonly byContents = new Map<number, number>();
   private readonly icons = new LruCache<string, string>(ICON_CACHE_SIZE);
+  /**
+   * By web contents id, the fence of each tab the agent holds, or held and the user did not act in
+   * since. Kept past `close`: a tab whose request is being stopped is still there.
+   */
+  private readonly fences = new Map<number, NavigationFence>();
   private fullscreen = INITIAL_FULLSCREEN;
   private order: number[] = [];
   /** The requests of the agent being stopped, those of closed tabs included. */
@@ -168,6 +180,11 @@ export class TabManager {
     return this.byContents.get(webContentsId) ?? null;
   }
 
+  /** Whether a document load of this web contents may leave. The user's own tabs have no fence. */
+  allowsNavigation(webContentsId: number, attempt: NavigationAttempt): boolean {
+    return this.fences.get(webContentsId)?.passes(attempt) ?? true;
+  }
+
   /** URL and title of the foreground tab. */
   activePage(): { readonly url: string; readonly title: string } | null {
     const tab = this.activeTab();
@@ -191,7 +208,7 @@ export class TabManager {
    */
   createAgentTab(allowLoopback = false): AgentTab {
     const first = this.addTab({}, true);
-    const group: AgentGroup = { tabs: [], used: false, held: false, allowLoopback };
+    const group: AgentGroup = { tabs: [], used: false, held: false, fence: new NavigationFence(), allowLoopback };
     this.holdForAgent(first, group);
     this.scheduleChanged();
     const current = (): Tab => group.tabs.findLast((tab) => this.tabs.has(tab.id)) ?? first;
@@ -210,6 +227,13 @@ export class TabManager {
       },
       owns: (contentsId) => group.tabs.some((tab) => tab.contentsId === contentsId),
       closed: () => !this.tabs.has(current().id),
+      arm: (tainted, allowed, approved) => {
+        group.fence.arm(tainted, allowed, approved);
+      },
+      raise: () => {
+        group.fence.raise();
+      },
+      takeStopped: () => group.fence.takeStopped(),
       isLoading: () => {
         const { webContents } = current().view;
         // Undefined once the contents are destroyed.
@@ -217,7 +241,7 @@ export class TabManager {
         return isAlive && webContents.isLoadingMainFrame();
       },
       // A click in a popup may send from the page behind it, and the other way round.
-      pendingBetween: (from, lastFrom, to) => group.tabs.some((tab) => this.tabs.has(tab.id) && tab.agent?.control.requests.pendingBetween(from, lastFrom, to) === true),
+      pendingBetween: (from, lastFrom, to, forText) => group.tabs.some((tab) => this.tabs.has(tab.id) && tab.agent?.control.requests.pendingBetween(from, lastFrom, to, Date.now(), forText) === true),
       hold: (on) => {
         group.held = on;
         for (const tab of group.tabs) {
@@ -248,6 +272,7 @@ export class TabManager {
     if (tab.agent !== null) {
       void this.stopRequest(tab.agent.control);
       tab.agent.control.release();
+      tab.agent.unwatch();
     }
     tab.agent = null;
     tab.view.webContents.setBackgroundThrottling(true);
@@ -300,7 +325,7 @@ export class TabManager {
     const control = controlTab(
       tab.view.webContents,
       {
-        isListed: (url) => this.isListed(url),
+        isListed: (url) => this.deps.blocklist.isBlockedAddress(url),
         // As the request filter will ask when the page fetches it.
         isAd: (url, pageUrl) => this.deps.ads.shouldBlock({ id: 0, url, method: "GET", resourceType: "xhr", referrer: pageUrl, timestamp: Date.now(), uploadData: [] }),
       },
@@ -315,40 +340,59 @@ export class TabManager {
     );
     control.hold(group.held);
     group.tabs.push(tab);
-    tab.agent = { control, group, presses: 0, pressedLast: false };
-    this.watchUser(tab, tab.agent);
+    this.fences.set(tab.contentsId, group.fence);
+    tab.agent = { control, group, presses: 0, pressedLast: false, unwatch: () => undefined };
+    tab.agent.unwatch = this.watchUser(tab, tab.agent);
   }
 
   /**
    * Tells when the user acts in a tab of the agent. No event reports every input: mouse events in a
-   * frame of another site only come as `before-mouse-event`.
+   * frame of another site only come as `before-mouse-event`. Returns what stops it.
    */
-  private watchUser(tab: Tab, agent: AgentHold): void {
+  private watchUser(tab: Tab, agent: AgentHold): () => void {
     const { webContents } = tab.view;
     const seen = (source: InputSource, input: SeenInput): void => {
       if (tab.agent === agent && isPress(input) && !agent.control.inputs.claims(source, input)) {
         agent.pressedLast = false;
         agent.group.used = true;
+        agent.group.fence.lift();
         this.deps.userActed?.(tab.contentsId);
       }
     };
-    webContents.on("input-event", (_event, input) => {
+    const onInput = (_event: unknown, input: SeenInput): void => {
       seen("input-event", input);
-    });
-    webContents.on("before-mouse-event", (_event, input) => {
+    };
+    const onMouse = (_event: unknown, input: SeenInput): void => {
       seen("before-mouse-event", input);
-    });
-    webContents.on("before-input-event", (_event, input) => {
+    };
+    const onKey = (_event: unknown, input: SeenInput): void => {
       seen("before-input-event", input);
-    });
+    };
+    webContents.on("input-event", onInput);
+    webContents.on("before-mouse-event", onMouse);
+    webContents.on("before-input-event", onKey);
+    return () => {
+      webContents.off("input-event", onInput);
+      webContents.off("before-mouse-event", onMouse);
+      webContents.off("before-input-event", onKey);
+    };
   }
 
   /** The user sends a tab somewhere from the toolbar: it is theirs to drive. */
   private takeOver(tab: Tab): void {
     tab.untouchedPopup = false;
+    this.releaseFence(tab);
     if (tab.agent !== null) {
+      tab.agent.group.fence.lift();
       tab.agent.group.used = true;
       this.deps.userActed?.(tab.contentsId);
+    }
+  }
+
+  /** A tab the agent has let go of is the user's for good once they act in it. */
+  private releaseFence(tab: Tab): void {
+    if (tab.agent === null) {
+      this.fences.delete(tab.contentsId);
     }
   }
 
@@ -368,6 +412,7 @@ export class TabManager {
       }
     }
     this.active = id;
+    this.deps.switched?.();
     if (tab.agent !== null) {
       this.deps.host.window.contentView.addChildView(tab.view); // Back above the others.
     }
@@ -507,7 +552,7 @@ export class TabManager {
   /** Closes every tab that shows a page the blocklist now lists (after the list changed). */
   closeBlockedTabs(): void {
     for (const tab of [...this.tabs.values()]) {
-      if (this.isListed(tab.view.webContents.getURL())) {
+      if (this.deps.blocklist.isBlockedAddress(tab.view.webContents.getURL())) {
         this.close(tab.id);
       }
     }
@@ -580,17 +625,9 @@ export class TabManager {
     }
   }
 
-  private isListed(url: string): boolean {
-    try {
-      return this.deps.blocklist.isBlocked(new URL(url));
-    } catch {
-      return false;
-    }
-  }
-
   /** Loads `url` unless the user's blocklist lists it. */
   private load(tab: Tab, url: string): void {
-    if (this.isListed(url)) {
+    if (this.deps.blocklist.isBlockedAddress(url)) {
       this.deps.notify(`Blocked: ${hostOf(url)}`);
       return;
     }
@@ -620,17 +657,24 @@ export class TabManager {
     contents.on("did-stop-loading", changed);
     contents.on("did-navigate", changed);
     contents.on("did-navigate-in-page", changed);
+    // A load that failed ends on an error page under the address asked for: not a page visited.
+    let failed: string | null = null;
     contents.on("page-title-updated", (_event, title) => {
-      this.deps.history.setTitle(contents.getURL(), title);
+      if (contents.getURL() !== failed) {
+        this.deps.history.setTitle(contents.getURL(), title);
+      }
       changed();
     });
     contents.on("did-finish-load", () => {
       tab.loaded = true;
-      this.deps.history.visit(contents.getURL(), contents.getTitle());
+      if (contents.getURL() !== failed) {
+        this.deps.history.visit(contents.getURL(), contents.getTitle());
+      }
       changed();
     });
     contents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
       if (isMainFrame && !isInPlace) {
+        failed = null;
         tab.faviconGeneration += 1;
         tab.favicon = "";
       }
@@ -638,7 +682,11 @@ export class TabManager {
     contents.on("page-favicon-updated", (_event, favicons) => {
       void this.updateFavicon(tab, favicons);
     });
-    contents.on("did-fail-load", (_event, code, description, _url, isMainFrame) => {
+    contents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
+      // -3: replaced by another load, which shows no error page.
+      if (isMainFrame && code !== -3) {
+        failed = url;
+      }
       if (isMainFrame && !SILENT_LOAD_ERRORS.has(code)) {
         this.deps.notify(`Could not load the page: ${description}`);
       }
@@ -649,6 +697,7 @@ export class TabManager {
     contents.on("input-event", (_event, input) => {
       // The agent's presses are counted when they are sent.
       if (USER_GESTURE_INPUTS.has(input.type) && tab.agent?.control.inputs.isSending(input) !== true) {
+        this.releaseFence(tab);
         tab.lastInputAt = Date.now();
         this.inputCount += 1;
       }
@@ -699,6 +748,9 @@ export class TabManager {
 
   /** A popup the agent's own click opened. It comes to the front only where the user is watching. */
   private openForAgent(opener: Tab, agent: AgentHold, url: string): void {
+    if (!agent.group.fence.passes({ url, method: "GET", isMainFrame: true, redirectedFrom: null })) {
+      return; // No tab for a page that may not load: the agent is asked about it from where it is.
+    }
     const tab = this.addTab({ openerId: opener.id }, true);
     this.holdForAgent(tab, agent.group);
     if (opener.id === this.active) {
@@ -731,7 +783,7 @@ export class TabManager {
    * (the generation moved), so a slow download never puts page A's icon on page B.
    */
   private async updateFavicon(tab: Tab, candidates: readonly string[]): Promise<void> {
-    const urls = iconCandidates(candidates, (candidate) => this.isListed(candidate));
+    const urls = iconCandidates(candidates, (candidate) => this.deps.blocklist.isBlockedAddress(candidate));
     tab.faviconGeneration += 1;
     const generation = tab.faviconGeneration;
     for (const url of urls) {

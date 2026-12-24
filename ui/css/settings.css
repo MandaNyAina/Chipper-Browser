@@ -112,3 +112,17 @@ textarea {
 .rules p {
   margin: 0;
 }
+
+/* The MCP setting: one box, and the command that connects, whole and easy to copy. */
+.check {
+  display: flex;
+  gap: var(--s-2);
+  align-items: center;
+  margin-bottom: var(--s-4);
+}
+
+#mcp-command {
+  display: block;
+  overflow-wrap: anywhere;
+  user-select: all;
+}

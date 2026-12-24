@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SaveChoices } from "../../shared/cleanup";
-import { LibraryError, type LibraryStep, parseEntry, type Target } from "../../shared/library";
+import { LibraryError, type LibraryStep, parseEntry, type RequestStep, type Target } from "../../shared/library";
 import type { Trace } from "../../shared/trace";
 import { draftOf, entryOf, mergeCleanup, shownStep, stepsForModel } from "./saving";
 
@@ -234,4 +234,56 @@ it("says which request will ask on every run", () => {
   const send = (url: string): LibraryStep => ({ do: "request", answer: "json", extract: [], request: { method: "GET", url, headers: {}, body: null, holes: [] } });
   const trace: Trace = { steps: [{ do: "open", url: `${SHOP}/` }, send(`${SHOP}/list`), send(`${SHOP}/notes/7/delete`)], rowCells: [[], [], []], blocked: null, needsUser: false };
   expect(draftOf(trace, choose(), []).steps.map(({ asks }) => asks)).toEqual([false, false, true]);
+});
+
+describe("a click that sent a write", () => {
+  const request: RequestStep = {
+    do: "request", answer: "json", extract: [],
+    request: { method: "POST", url: `${SHOP}/api/orders`, headers: { "content-type": "application/json", "x-csrf-token": "" }, body: { type: "json", value: { qty: "2" } }, holes: [{ at: "/headers/x-csrf-token", value: { ref: "meta", name: "csrf-token" } }] },
+  };
+  const target: Target = { role: "button", name: "Order", within: [], frame: SHOP };
+  const qty: LibraryStep = { do: "type", target: { role: "textbox", name: "Qty", within: [], frame: SHOP }, text: "2" };
+  const steps: LibraryStep[] = [{ do: "open", url: `${SHOP}/cart` }, qty, { do: "click", target }, { do: "expect", text: "Ordered" }];
+  const trace: Trace = { steps, rowCells: [[], [], [], []], blocked: null, needsUser: false, writes: [null, null, { request }, null] };
+  const action = { name: "Order", kind: "action", description: "" } as const;
+  const asRequest = (more: Partial<SaveChoices> = {}): SaveChoices => choose({ requests: [2], drop: [3], ...more });
+
+  it("stays a click unless the user chooses the request", () => {
+    expect(entryOf(trace, choose(), action).steps[2]).toEqual(steps[2]);
+    expect(draftOf(trace, choose(), []).steps[2]?.sent).toMatchObject({ chosen: false, method: "POST" });
+  });
+
+  it("is saved as the request when chosen, with the reference and no secret", () => {
+    const entry = entryOf(trace, asRequest(), action);
+    expect(entry).toMatchObject({ version: 2 });
+    expect(entry.steps).toEqual([steps[0], qty, request]);
+    const shown = draftOf(trace, asRequest(), []).steps[2];
+    expect(shown).toMatchObject({ label: "Send POST", asks: true, sent: { chosen: true } });
+    expect(shown?.values.find((value) => value.label === "x-csrf-token")?.source).toContain("csrf-token");
+  });
+
+  it("can have a value of the request as a parameter", () => {
+    const params = [{ step: 2, field: "/body/qty", part: "2", name: "qty" }];
+    expect(entryOf(trace, asRequest({ params }), action)).toMatchObject({ params: [{ name: "qty", default: "2" }] });
+  });
+
+  it("refuses a parameter in what was typed before: the request sends the recorded value", () => {
+    const params = [{ step: 1, field: "text", part: "2", name: "qty" }];
+    expect(() => entryOf(trace, asRequest({ params }), action)).toThrow("Step 2");
+    expect(() => entryOf(trace, choose({ params }), action)).not.toThrow();
+  });
+
+  it("refuses steps after it that need the page the click changed", () => {
+    expect(() => entryOf(trace, choose({ requests: [2] }), action)).toThrow("step 4");
+    const reopened: Trace = { ...trace, steps: [...steps.slice(0, 3), { do: "open", url: `${SHOP}/orders` }, { do: "expect", text: "Ordered" }], rowCells: [[], [], [], [], []] };
+    expect(() => entryOf(reopened, choose({ requests: [2] }), action)).not.toThrow();
+  });
+
+  it("cannot be chosen for a test, nor for a click that has no request to save", () => {
+    expect(() => entryOf(trace, asRequest(), { ...action, kind: "test" })).toThrow(LibraryError);
+    expect(() => entryOf(trace, choose({ requests: [1] }), action)).toThrow(LibraryError);
+    const refused: Trace = { ...trace, writes: [null, null, { reason: "it sent a file or a form in parts" }, null] };
+    expect(() => entryOf(refused, asRequest(), action)).toThrow(LibraryError);
+    expect(draftOf(refused, choose(), []).steps[2]?.sent).toEqual({ reason: "it sent a file or a form in parts" });
+  });
 });

@@ -46,8 +46,7 @@ export type Op =
   | { readonly op: "tab.new"; readonly url: string | null }
   | { readonly op: "tab.close" | "tab.activate" | "tab.back" | "tab.forward" | "tab.reload" | "tab.stop"; readonly id: number }
   | { readonly op: "tab.navigate"; readonly id: number; readonly input: string }
-  | { readonly op: "bookmark.toggle" | "bookmark.list" | "blocklist.open" | "blocklist.list" | "os.fullscreen.toggle" }
-  | { readonly op: "bookmark.remove"; readonly url: string }
+  | { readonly op: "bookmark.toggle" | "blocklist.open" | "blocklist.list" | "os.fullscreen.toggle" }
   | { readonly op: "bookmark.menu"; readonly x: number; readonly y: number }
   | { readonly op: "blocklist.add" | "blocklist.remove"; readonly pattern: string }
   | { readonly op: "blocklist.set_enabled"; readonly pattern: string; readonly enabled: boolean }
@@ -91,11 +90,15 @@ export type Op =
     }
   | { readonly op: "library.open" | "library.list" }
   | { readonly op: "library.get" | "library.delete"; readonly id: string }
+  /** Writes a saved test as a Playwright test. The page only names the entry. */
+  | { readonly op: "library.export"; readonly id: string }
+  /** Shows an exported test in the Finder. `name` is that of its file. */
+  | { readonly op: "library.reveal_export"; readonly name: string }
   /** Only the values the user gave: the others are the entry's defaults. */
   | { readonly op: "library.run"; readonly id: string; readonly values: Readonly<Record<string, string>> }
   /** What was read is the browser's own: the panel only names the run. */
   | { readonly op: "library.analyze"; readonly runId: string }
-  | { readonly op: "settings.open" | "settings.get" | "settings.test" }
+  | { readonly op: "settings.open" | "settings.get" | "settings.test" | "settings.clear_memory" }
   | {
       readonly op: "settings.save";
       readonly provider: string;
@@ -106,7 +109,11 @@ export type Op =
       readonly secrets: ProviderSecrets | null;
     }
   | { readonly op: "settings.accounts"; readonly hosts: readonly string[] }
-  | { readonly op: "settings.revoke"; readonly id: string };
+  | { readonly op: "settings.revoke"; readonly id: string }
+  /** Lets programs of this computer drive the browser over MCP, or no longer. */
+  | { readonly op: "settings.mcp"; readonly enabled: boolean }
+  /** Ends what connected programs hold: their tabs, and what they ask. */
+  | { readonly op: "agent.disconnect" };
 
 /** Why a message was rejected. `message` is what the page receives. */
 export class BridgeError extends Error {
@@ -126,8 +133,6 @@ const AUDIENCE: Readonly<Record<Op["op"], Sender>> = {
   "tab.reload": "toolbar",
   "tab.stop": "toolbar",
   "bookmark.toggle": "toolbar",
-  "bookmark.list": "toolbar",
-  "bookmark.remove": "toolbar",
   "bookmark.menu": "toolbar",
   "os.fullscreen.toggle": "toolbar",
   "blocklist.open": "toolbar",
@@ -152,6 +157,7 @@ const AUDIENCE: Readonly<Record<Op["op"], Sender>> = {
   "agent.answer": "agent-panel",
   "agent.reply": "agent-panel",
   "agent.stop": "agent-panel",
+  "agent.disconnect": "agent-panel",
   "agent.resume": "agent-panel",
   "agent.close": "agent-panel",
   "agent.conversations": "agent-panel",
@@ -168,12 +174,16 @@ const AUDIENCE: Readonly<Record<Op["op"], Sender>> = {
   "library.get": "library-page",
   "library.run": "library-page",
   "library.delete": "library-page",
+  "library.export": "library-page",
+  "library.reveal_export": "library-page",
   "settings.open": "agent-panel",
   "settings.get": "settings-page",
   "settings.save": "settings-page",
   "settings.test": "settings-page",
   "settings.accounts": "settings-page",
   "settings.revoke": "settings-page",
+  "settings.mcp": "settings-page",
+  "settings.clear_memory": "settings-page",
 };
 
 /** The one page that may send `op`. */
@@ -251,7 +261,6 @@ function build(op: string, fields: Fields): Op {
       return { op, id: tabId(fields), input };
     }
     case "bookmark.toggle":
-    case "bookmark.list":
     case "blocklist.open":
     case "blocklist.list":
     case "os.fullscreen.toggle":
@@ -261,6 +270,7 @@ function build(op: string, fields: Fields): Op {
     case "agent.toggle":
     case "agent.state":
     case "agent.stop":
+    case "agent.disconnect":
     case "agent.resume":
     case "agent.close":
     case "agent.conversations":
@@ -269,6 +279,7 @@ function build(op: string, fields: Fields): Op {
     case "settings.open":
     case "settings.get":
     case "settings.test":
+    case "settings.clear_memory":
     case "home.state":
     case "home.settings":
       return { op };
@@ -294,10 +305,12 @@ function build(op: string, fields: Fields): Op {
     case "agent.delete":
     case "library.get":
     case "library.delete":
+    case "library.export":
     case "settings.revoke":
       return { op, id: plainText(fields, "id", MAX_FIELD_BYTES) };
     case "agent.report":
     case "agent.reveal_report":
+    case "library.reveal_export":
       return { op, name: plainText(fields, "name", MAX_FIELD_BYTES) };
     case "library.draft":
     case "library.cleanup":
@@ -312,21 +325,15 @@ function build(op: string, fields: Fields): Op {
       return settingsSave(fields);
     case "settings.accounts":
       return { op, hosts: hostList(fields) };
-    case "bookmark.remove":
-      return { op, url: optionalNonNull(optionalText(fields, "url"), "url") };
+    case "settings.mcp":
+      return { op, enabled: boolean(fields, "enabled") };
     case "bookmark.menu":
       return { op, x: coordinate(fields, "x"), y: coordinate(fields, "y") };
     case "blocklist.add":
     case "blocklist.remove":
       return { op, pattern: plainText(fields, "pattern", MAX_PATTERN_BYTES) };
     case "blocklist.set_enabled": {
-      const enabled = fields.enabled;
-      if (enabled === undefined) {
-        throw new BridgeError("missing field `enabled`");
-      }
-      if (typeof enabled !== "boolean") {
-        throw new BridgeError("field `enabled` has the wrong type");
-      }
+      const enabled = boolean(fields, "enabled");
       return { op, pattern: plainText(fields, "pattern", MAX_PATTERN_BYTES), enabled };
     }
     case "home.go":
@@ -354,6 +361,17 @@ function build(op: string, fields: Fields): Op {
     default:
       throw new BridgeError("unknown op");
   }
+}
+
+function boolean(fields: Fields, key: string): boolean {
+  const value = fields[key];
+  if (value === undefined) {
+    throw new BridgeError(`missing field \`${key}\``);
+  }
+  if (typeof value !== "boolean") {
+    throw new BridgeError(`field \`${key}\` has the wrong type`);
+  }
+  return value;
 }
 
 /** `home.go {mode, text, target}`; every other field is ignored, so a URL sent by the page is never read. */
@@ -576,13 +594,6 @@ function optionalText(fields: Fields, key: string): string | null {
   }
   if (utf8Length(value) > MAX_INPUT_BYTES) {
     throw new BridgeError(`field \`${key}\` is too long`);
-  }
-  return value;
-}
-
-function optionalNonNull(value: string | null, key: string): string {
-  if (value === null) {
-    throw new BridgeError(`missing field \`${key}\``);
   }
   return value;
 }

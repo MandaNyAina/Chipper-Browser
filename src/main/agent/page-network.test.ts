@@ -68,6 +68,36 @@ describe("the list", () => {
 });
 
 describe("the detail", () => {
+  it("is gone once all is forgotten", async () => {
+    add("1", `${SITE}/api`);
+    expect(await network.detail("r1")).not.toBeNull();
+    network.forget();
+    expect(await network.detail("r1")).toBeNull();
+    expect(await network.list()).toEqual([]);
+  });
+
+  it("hides what is under the name of a secret, however short, in bodies and addresses", async () => {
+    add("1", `${SITE}/api?access_token=ab1&keywords=shoes`, '{"refresh_token":"r2","keywords":"boots","user":{"password":"pw"},"apiKeys":["k9","k8"],"count":3}', {
+      method: "POST",
+      postData: "user=ann&password=zz&keywords=hats",
+    });
+    expect(await network.detail("r1")).toMatchObject({
+      url: `${SITE}/api?access_token=[secret]&keywords=shoes`,
+      requestBody: "user=ann&password=[secret]&keywords=hats",
+      responseBody: '{"refresh_token":"[secret]","keywords":"boots","user":{"password":"[secret]"},"apiKeys":["[secret]","[secret]"],"count":3}',
+    });
+  });
+
+  it("hides them in an answer of ours, also in the parts asked for and in a part of a text", async () => {
+    const answer = { url: `${SITE}/api?session=q1`, status: 200, contentType: "application/json", text: '{"access_token":"t0k","name":"Ann"}', end: "closed" as const, isCut: false };
+    expect(await network.shown(answer, ["t0k", "Ann"])).toMatchObject({
+      url: `${SITE}/api?session=[secret]`,
+      text: '{"access_token":"[secret]","name":"Ann"}',
+      values: [{ text: "[secret]" }, { text: "Ann" }],
+    });
+    expect((await network.shown({ ...answer, text: '{"name":"Ann","password":"half', isCut: true }, [])).text).toBe('{"name":"Ann","password":"[secret]');
+  });
+
   it("masks cookies, storage, meta tags and headers wherever they are", async () => {
     stores = [{ ...EMPTY, meta: [["csrf-token", TOKEN], ["description", "A nice shop"]], local: [["token", "stored-19e7f4a0"], ["user", '{"mail":"me@shop.example"}']], session: [["tab", "tab-value-1"]] }];
     add("1", `${SITE}/api`, `A nice shop ${SESSION} ${encodeURIComponent(SESSION)} ${Buffer.from(SESSION).toString("base64")} stored-19e7f4a0 me@shop.example tab-value-1`, {
@@ -264,4 +294,76 @@ describe("what may be written in a file", () => {
     stores = [{ ...EMPTY, isComplete: false }];
     expect(await network.holdsSecret(["orders"])).toBe(true);
   });
+});
+
+describe("the write a click sent", () => {
+  const AT = 50_000_000;
+  const click = (id: string, request: object, more: { seconds?: number; type?: string; documentURL?: string } = {}): void => {
+    answers.set(id, "{}");
+    recorder.onEvent("Network.requestWillBeSent", { requestId: id, documentURL: more.documentURL ?? PAGE, type: more.type ?? "Fetch", wallTime: (AT + (more.seconds ?? 0) * 1000) / 1000, request: { url: `${SITE}/api/orders`, method: "POST", headers: {}, ...request } }, "");
+    recorder.onEvent("Network.responseReceived", { requestId: id, response: { status: 201, headers: { "content-type": "application/json" }, mimeType: "" } }, "");
+    recorder.onEvent("Network.loadingFinished", { requestId: id, encodedDataLength: 1 }, "");
+  };
+  const body = (value: object): object => ({ headers: { "Content-Type": "application/json" }, postData: JSON.stringify(value) });
+
+  it("is built with the secret as a reference to where the page keeps it, and no value of it", async () => {
+    stores = [{ ...EMPTY, meta: [["csrf-token", TOKEN]] }];
+    const mark = network.mark();
+    click("1", { headers: { "Content-Type": "application/json", "X-CSRF-Token": TOKEN }, postData: '{"qty":2}' });
+    const write = await network.writeSince(mark, AT, PAGE);
+    expect(write).toMatchObject({ request: { request: { holes: [{ at: "/headers/x-csrf-token", value: { ref: "meta", name: "csrf-token" } }] } } });
+    expect(JSON.stringify(write)).not.toContain(TOKEN);
+  });
+
+  it("counts only what was sent after the click, soon after it, by the page", async () => {
+    click("1", body({ n: 1 }), { seconds: -10 });
+    const mark = network.mark();
+    click("2", body({ n: 2 }), { seconds: 10 });
+    click("3", body({ n: 3 }), { documentURL: "https://ads.example/" });
+    expect(await network.writeSince(mark, AT, PAGE)).toBeNull();
+  });
+
+  it("takes a header the page was already sending, and refuses one that only the write had", async () => {
+    const headers = { authorization: "Bearer 9f8e7d6c5b4a" };
+    let mark = network.mark();
+    click("1", { headers, postData: "{}" });
+    expect(await network.writeSince(mark, AT, PAGE)).toMatchObject({ reason: expect.stringContaining("secret") as string });
+    network.forget();
+    click("2", { method: "GET", headers }, { seconds: -10 });
+    mark = network.mark();
+    click("3", { headers, postData: "{}" });
+    expect(await network.writeSince(mark, AT, PAGE)).toMatchObject({ request: { request: { holes: [{ at: "/headers/authorization", value: { ref: "header", name: "authorization" } }] } } });
+  });
+
+  it("refuses what was typed in a secret field, and a cookie the page cannot read", async () => {
+    typed = ["pw9"];
+    let mark = network.mark();
+    click("1", body({ note: "pw9" }));
+    expect(await network.writeSince(mark, AT, PAGE)).toHaveProperty("reason");
+    mark = network.mark();
+    click("2", body({ note: SESSION }));
+    expect(await network.writeSince(mark, AT, PAGE)).toHaveProperty("reason");
+  });
+
+  it("says so when a form loaded a page", async () => {
+    const mark = network.mark();
+    click("1", { postData: "a=1" }, { type: "Document" });
+    expect(await network.writeSince(mark, AT, PAGE)).toMatchObject({ reason: expect.stringContaining("form") as string });
+  });
+
+  it("refuses when what the page keeps cannot all be known", async () => {
+    stores = [{ ...EMPTY, isComplete: false }];
+    const mark = network.mark();
+    click("1", body({ n: 1 }));
+    expect(await network.writeSince(mark, AT, PAGE)).toHaveProperty("reason");
+  });
+});
+
+// A secret that no reference names must not pass for plain text.
+it("a short cookie that only the browser can read keeps the click", async () => {
+  cookies = [{ name: "sid", value: "k3y9", domain: "shop.example", httpOnly: true }];
+  const mark = network.mark();
+  recorder.onEvent("Network.requestWillBeSent", { requestId: "1", documentURL: PAGE, type: "Fetch", wallTime: 1000, request: { url: `${SITE}/api`, method: "POST", headers: { "content-type": "application/json" }, postData: '{"v":"k3y9"}' } }, "");
+  recorder.onEvent("Network.responseReceived", { requestId: "1", response: { status: 200, headers: {}, mimeType: "" } }, "");
+  expect(await network.writeSince(mark, 1_000_000, PAGE)).toHaveProperty("reason");
 });

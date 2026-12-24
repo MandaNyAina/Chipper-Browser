@@ -76,7 +76,7 @@ function tabOf(id: number): AgentTab {
   return {
     webContentsId: id,
     driver: driver as BrowserDriver,
-    owns: (other) => other === id,
+    arm: () => undefined, raise: () => undefined, takeStopped: () => null, owns: (other) => other === id,
     closed: () => isTabClosed,
     hold: () => undefined,
     release: () => {

@@ -178,7 +178,10 @@ async function run() {
   const tabs = new TabManager({
     host: { window, tabArea: () => ({ x: 0, y: 0, width: 900, height: 700 }), isOsFullscreen: () => false, applyFullscreen: (effect) => effects.push(effect) },
     preloadPath: join(dist, "preload/preload.js"),
-    blocklist: { isBlocked: (url) => url.hostname === "blocked.test" },
+    blocklist: {
+      isBlocked: (url) => url.hostname === "blocked.test",
+      isBlockedAddress: (url) => URL.canParse(url) && new URL(url).hostname === "blocked.test",
+    },
     bookmarks: { onChange: () => undefined, contains: () => false },
     history: { visit: () => false, setTitle: () => undefined },
     ads: { shouldBlockPopup: () => false, shouldBlock: () => false },

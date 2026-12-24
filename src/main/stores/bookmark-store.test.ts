@@ -37,7 +37,7 @@ describe("pageKey", () => {
   });
 });
 
-describe("toggle and remove", () => {
+describe("toggle", () => {
   it("adds a page, then removes it on the second toggle", async () => {
     const store = await open();
     expect(await store.toggle("Example", "https://example.com/a")).toBe(true);
@@ -60,12 +60,6 @@ describe("toggle and remove", () => {
     await expect(store.toggle("x", "javascript:alert(1)")).rejects.toBeInstanceOf(BookmarkError);
   });
 
-  it("remove reports whether the page was bookmarked", async () => {
-    const store = await open();
-    await store.toggle("A", "https://a.com/");
-    expect(await store.remove("https://a.com")).toBe(true);
-    expect(await store.remove("https://a.com")).toBe(false);
-  });
 });
 
 describe("persistence", () => {
@@ -146,7 +140,7 @@ describe("a file that cannot be read", () => {
     const store = await open();
     expect(store.lockedReason).not.toBeNull();
     expect(store.lockedCause).toBeInstanceOf(Error);
-    await expect(store.remove("https://a.com/")).rejects.toBeInstanceOf(BookmarkError);
+    await expect(store.toggle("A", "https://a.com/")).rejects.toBeInstanceOf(BookmarkError);
   });
 
   it("a valid file leaves the store unlocked", async () => {
@@ -180,7 +174,7 @@ describe("contains", () => {
     await store.toggle("A", "https://a.com/x");
     expect(store.contains("https://a.com/x/#frag")).toBe(true);
     expect(store.contains("https://a.com/y")).toBe(false);
-    await store.remove("https://a.com/x");
+    await store.toggle("A", "https://a.com/x");
     expect(store.contains("https://a.com/x")).toBe(false);
     await store.toggle("A", "https://a.com/x");
     expect((await open()).contains("https://a.com/x")).toBe(true);

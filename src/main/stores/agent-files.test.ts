@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Conversation } from "../../shared/agent-types";
 import { AgentFiles, AgentFilesError } from "./agent-files";
+import { UNKNOWN_SOURCE } from "../../shared/agent-policy";
 
+const NOWHERE = { visitedOrigins: [], taintedOrigins: [] };
 let root: string;
 let dir: string;
 let files: AgentFiles;
@@ -129,14 +131,54 @@ describe("AgentFiles memory", () => {
 
   it("is empty at first and keeps every note", async () => {
     expect(await files.memory()).toBe("");
-    await Promise.all([files.appendMemory("Prefers euros"), files.appendMemory("  Lives in Lyon\n")]);
+    await Promise.all([files.appendMemory("Prefers euros", NOWHERE), files.appendMemory("  Lives in Lyon\n", NOWHERE)]);
     expect(await new AgentFiles(dir).memory()).toBe("Prefers euros\nLives in Lyon\n");
   });
 
+  it("keeps where the notes come from", async () => {
+    await files.appendMemory("a", { visitedOrigins: ["https://a.test"], taintedOrigins: [] });
+    await files.appendMemory("b", { visitedOrigins: ["https://a.test"], taintedOrigins: ["https://bank.test"] });
+    expect(await new AgentFiles(dir).memoryOrigins()).toEqual({ visitedOrigins: ["https://a.test"], taintedOrigins: ["https://bank.test"] });
+  });
+
+  it("reads notes written before their origins were kept, and forgets the origins with the notes", async () => {
+    await mkdir(join(dir, "memory"), { recursive: true });
+    await writeFile(memoryFile(), "old note\n");
+    expect(await files.memory()).toBe("old note\n");
+    // Where they come from is not known: they may hold what was read on an account.
+    expect(await files.memoryOrigins()).toEqual({ visitedOrigins: [], taintedOrigins: [UNKNOWN_SOURCE] });
+    await files.appendMemory("new", { visitedOrigins: [], taintedOrigins: ["https://bank.test"] });
+    // A note added to them does not tell where the old ones come from.
+    expect((await files.memoryOrigins()).taintedOrigins).toEqual([UNKNOWN_SOURCE, "https://bank.test"]);
+    await rm(memoryFile());
+    expect(await files.memoryOrigins()).toEqual(NOWHERE);
+  });
+
+  it("forgets everything when asked, even what it cannot read", async () => {
+    await files.appendMemory("a", { visitedOrigins: [], taintedOrigins: ["https://bank.test"] });
+    await writeFile(join(dir, "memory", "origins.json"), "not json");
+    await files.clearMemory();
+    expect(await files.memory()).toBe("");
+    expect(await files.memoryOrigins()).toEqual(NOWHERE);
+    await files.clearMemory();
+    await files.appendMemory("b", NOWHERE);
+    expect(await files.memory()).toBe("b\n");
+  });
+
+  it("leaves origins it cannot read as they are, and takes no note", async () => {
+    await files.appendMemory("a", NOWHERE);
+    const origins = join(dir, "memory", "origins.json");
+    await writeFile(origins, "not json");
+    await expect(files.memoryOrigins()).rejects.toThrow(AgentFilesError);
+    await expect(files.appendMemory("b", NOWHERE)).rejects.toThrow(AgentFilesError);
+    expect(await readFile(origins, "utf8")).toBe("not json");
+    expect(await files.memory()).toBe("a\n");
+  });
+
   it("memory over 64 KiB is refused", async () => {
-    await files.appendMemory("a".repeat(60 * 1024));
+    await files.appendMemory("a".repeat(60 * 1024), NOWHERE);
     const before = await files.memory();
-    await expect(files.appendMemory("é".repeat(3 * 1024))).rejects.toThrow(AgentFilesError);
+    await expect(files.appendMemory("é".repeat(3 * 1024), NOWHERE)).rejects.toThrow(AgentFilesError);
     expect(await files.memory()).toBe(before);
   });
 
@@ -145,7 +187,7 @@ describe("AgentFiles memory", () => {
     const text = "a".repeat(64 * 1024 + 1);
     await writeFile(memoryFile(), text);
     await expect(files.memory()).rejects.toThrow(AgentFilesError);
-    await expect(files.appendMemory("note")).rejects.toThrow(AgentFilesError);
+    await expect(files.appendMemory("note", NOWHERE)).rejects.toThrow(AgentFilesError);
     expect(await readFile(memoryFile(), "utf8")).toBe(text);
   });
 });
@@ -200,7 +242,7 @@ describe("AgentFiles privacy", () => {
   it("files are 0600", async () => {
     const conversation = full();
     await files.save(conversation);
-    await files.appendMemory("note");
+    await files.appendMemory("note", NOWHERE);
     const report = await files.saveReport("Title", "text");
     for (const file of [path(conversation.id), join(dir, "memory", "AGENTS.md"), report.path]) {
       expect(await mode(file)).toBe(0o600);

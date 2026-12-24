@@ -1,5 +1,18 @@
-import { describe, expect, it } from "vitest";
-import { CSP, fromWebPage, resolveAsset, responseHeaders } from "./protocol";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { CSP, fromWebPage, resolveAsset, responseHeaders, serveChipperScheme } from "./protocol";
+
+const served = vi.hoisted(() => ({ handle: (request: Request): Promise<Response> => Promise.reject(new Error(request.url)) }));
+
+vi.mock("electron", () => ({
+  protocol: {
+    handle: (_scheme: string, handle: (request: Request) => Promise<Response>) => {
+      served.handle = handle;
+    },
+  },
+}));
 
 const known: ReadonlySet<string> = new Set(["index.html", "home.html", "history.html", "css/app.css", "js/app.js"]);
 const resolve = (url: string): string | null => resolveAsset(new URL(url), known);
@@ -94,5 +107,28 @@ describe("the agent's pages", () => {
     expect(resolveAsset(new URL("chipper://agent/"), pages)).toBe("agent.html");
     expect(resolveAsset(new URL("chipper://settings/"), pages)).toBe("settings.html");
     expect(resolveAsset(new URL("chipper://library/"), pages)).toBe("library.html");
+  });
+});
+
+describe("serving", () => {
+  it("answers for the files there at startup, and refuses a website", async () => {
+    const root = await mkdtemp(join(tmpdir(), "chipper-ui-"));
+    try {
+      await mkdir(join(root, "js"));
+      await writeFile(join(root, "home.html"), "<p>home</p>");
+      await writeFile(join(root, "js", "home.js"), "1");
+      await serveChipperScheme(root);
+      const get = (url: string, headers: Record<string, string> = {}): Promise<Response> => served.handle(new Request(url, { headers }));
+      const page = await get("chipper://home/");
+      expect([page.status, await page.text(), page.headers.get("content-security-policy")]).toEqual([200, "<p>home</p>", CSP]);
+      expect((await get("chipper://home/js/home.js")).headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+      expect((await get("chipper://home/", { origin: "https://a.test" })).status).toBe(403);
+      await writeFile(join(root, "later.js"), "2");
+      expect((await get("chipper://home/later.js")).status).toBe(404);
+      await rm(join(root, "home.html"));
+      expect((await get("chipper://home/")).status).toBe(500);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

@@ -26,12 +26,15 @@ export interface Look {
   readonly driver: BrowserDriver | null;
   /** Sends the request that was looked at. */
   readonly token?: string;
+  /** The user said yes to this very action, just now. */
+  readonly wasApproved?: true;
 }
 
 /** What the panel shows to ask the user. */
 export interface ApprovalRequest {
   readonly id: string;
-  readonly reason: AskReason;
+  /** `external-`: of a program connected over MCP, about what it gets or saves. */
+  readonly reason: AskReason | "external-read" | "external-save";
   readonly action: string;
   readonly site: string;
   readonly label: string;

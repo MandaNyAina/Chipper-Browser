@@ -71,6 +71,10 @@ const NOT_SHOWN = "the page does not show this text";
 const EXPECT_MS = 15_000;
 /** What a read of the whole page is called in the trace. */
 const WHOLE_PAGE = "page";
+/** How long a click may take to send what it sends. */
+const SENDS_MS = 1000;
+/** The calls after which what the page sends is no longer the last click's. */
+const ACTS: ReadonlySet<ToolName> = new Set(["open_url", "click", "type", "select", "press_key", "scroll", "go_back", "request", "run_action"]);
 const MAX_URL_CHARS = 2000;
 const MAX_LISTED_URL_CHARS = 500;
 /** In place of a value that may not be shown. */
@@ -87,6 +91,8 @@ export class ToolRunner {
   private refsOf: BrowserDriver | null = null;
   /** What the model had kept from the answers to its requests. It only knows their names, and what the mask leaves. */
   private readonly answers = new KeptAnswers();
+  /** The last click or key press of the trace, whose requests are still looked for. */
+  private clicked: { readonly step: number; readonly driver: BrowserDriver; readonly mark: number; readonly at: number; readonly url: string } | null = null;
 
   constructor(
     private readonly deps: ToolDeps,
@@ -94,6 +100,38 @@ export class ToolRunner {
   ) {
     const { approvals, allowLoopback, settings, uncertain } = deps;
     this.gate = new Gate({ approvals, allowLoopback, accounts: () => accountsOf(settings), tab: () => deps.tab() }, run, uncertain);
+  }
+
+  /** Whether {@link end} has something to look for: the page sent something since the last click. */
+  get isWatching(): boolean {
+    return this.clicked !== null && this.clicked.driver.network.mark() !== this.clicked.mark;
+  }
+
+  /** The task is over: a last look at what its last click sent, once it had time to. */
+  async end(): Promise<void> {
+    if (this.clicked !== null) {
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, (this.clicked?.at ?? 0) + SENDS_MS - Date.now())));
+      await this.observe();
+      this.clicked = null;
+    }
+  }
+
+  /** Tells the trace the write the last click sent, if any. It may not have left yet at the first look. */
+  private async observe(): Promise<void> {
+    const { clicked } = this;
+    if (clicked !== null) {
+      const { step, driver, mark, at, url } = clicked;
+      // When it cannot be told, the click is all there is to save.
+      this.deps.trace.sent(step, await driver.network.writeSince(mark, at, url).catch(() => null));
+    }
+  }
+
+  /** Does `action`, a click or a key press recorded as the next step, and watches what it sends. */
+  private watched(driver: BrowserDriver, record: () => void, mark: number, at: number, url: string): void {
+    const before = this.deps.trace.length;
+    record();
+    const { length } = this.deps.trace;
+    this.clicked = length > before ? { step: length - 1, driver, mark, at, url } : null;
   }
 
   /** Does one call. Throws only {@link StoppedError} and {@link TabClosedError}. */
@@ -109,9 +147,16 @@ export class ToolRunner {
     const seen: { look: Look | null } = { look: null };
     this.showTrace();
     try {
-      const { content, image = null, note, status = "done", isTabClosed = false } = await this.perform(call, (look) => {
+      // Before: a page may have tried to leave since the last call. After: what this one did may have.
+      const before = await this.stoppedNote();
+      await this.observe();
+      if (ACTS.has(call.name)) {
+        this.clicked = null; // What is sent from here on is not the click's.
+      }
+      const { content: done, image = null, note, status = "done", isTabClosed = false } = await this.perform(call, (look) => {
         seen.look = look;
       });
+      const content = [before, done, await this.stoppedNote()].filter((part) => part !== null).join("\n\n");
       this.gate.noteVisit();
       this.showTrace();
       return { ok: status === "done", content, image, step: stepFor(call, seen.look, this.siteOf(call), status, note), isTabClosed };
@@ -128,6 +173,18 @@ export class ToolRunner {
       const isRefused = error instanceof RefusedError;
       const note = error instanceof UncertainError ? "it may have been done: the result is unknown" : content;
       return { ok: false, content, image: null, step: stepFor(call, seen.look, this.siteOf(call), isRefused ? "refused" : "failed", note), isTabClosed };
+    }
+  }
+
+  /** A tab kept from leaving a read account: the user is asked, and the model told how that ended. */
+  private async stoppedNote(): Promise<string | null> {
+    try {
+      return await this.gate.followStopped();
+    } catch (error) {
+      if (error instanceof StoppedError || error instanceof TabClosedError) {
+        throw error;
+      }
+      return `Note: ${messageOf(error)}.`;
     }
   }
 
@@ -173,7 +230,7 @@ export class ToolRunner {
       }
       case "remember":
         await this.gate.pass(call, saw, () => Promise.resolve({ facts: this.gate.facts("remember", {}), inspected: null, driver: null }));
-        await this.deps.files.appendMemory(call.note);
+        await this.deps.files.appendMemory(call.note, this.run.conversation);
         return { content: "The note was saved." };
       case "list_actions":
         return { content: await this.deps.library.list() };
@@ -194,8 +251,10 @@ export class ToolRunner {
       case "run_action":
         return this.deps.library.run(call.id, call.values);
       case "open_url":
-        await this.open(call.url, await this.gate.pass(call, saw, () => Promise.resolve(this.gate.lookAtAddress(call.url))));
-        return { content: "The page is open. Take a snapshot or read its text." };
+      {
+        const note = await this.open(call.url, await this.gate.pass(call, saw, () => Promise.resolve(this.gate.lookAtAddress(call.url))));
+        return { content: `${note === null ? "" : `${note}\n`}The page is open. Take a snapshot or read its text.` };
+      }
       case "press_key":
         return this.pressKey(call, saw);
       case "click":
@@ -361,6 +420,8 @@ export class ToolRunner {
       return this.gate.lookAt(call.name, driver, inspected, { modelFlaggedSensitive: call.sensitive });
     });
     const token = look.inspected?.token ?? "";
+    const driver = look.driver ?? this.gate.driver();
+    const [mark, at] = [driver.network.mark(), Date.now()];
     const page = await this.act(look, (driver) => {
       switch (call.name) {
         case "click":
@@ -372,16 +433,23 @@ export class ToolRunner {
       }
     });
     const flag = call.sensitive ? ({ sensitive: true } as const) : {};
-    this.record(described, page, (target) => {
-      switch (call.name) {
-        case "click":
-          return { do: "click", target, ...flag };
-        case "type":
-          return { do: "type", target, text: call.text, ...flag };
-        case "select":
-          return { do: "select", target, value: call.value, ...flag };
-      }
-    });
+    const record = (): void => {
+      this.record(described, page, (target) => {
+        switch (call.name) {
+          case "click":
+            return { do: "click", target, ...flag };
+          case "type":
+            return { do: "type", target, text: call.text, ...flag };
+          case "select":
+            return { do: "select", target, value: call.value, ...flag };
+        }
+      });
+    };
+    if (call.name === "click") {
+      this.watched(driver, record, mark, at, page.url);
+    } else {
+      record();
+    }
     return { content: "Done. Take a snapshot to see the result." };
   }
 
@@ -398,12 +466,16 @@ export class ToolRunner {
       described = inspected !== null && fits(found, inspected) ? found : null;
       return this.gate.lookAt("press_key", driver, inspected, { key });
     });
+    const driver = look.driver ?? this.gate.driver();
+    const [mark, at] = [driver.network.mark(), Date.now()];
     const page = await this.act(look, (driver) => driver.pressKey(key, look.inspected?.token ?? null));
-    if (look.inspected === null) {
-      this.deps.trace.add({ do: "press", target: null, key }, page); // Nothing had the focus: for the page.
-    } else {
-      this.record(described, page, (target) => ({ do: "press", target, key }));
-    }
+    this.watched(driver, () => {
+      if (look.inspected === null) {
+        this.deps.trace.add({ do: "press", target: null, key }, page); // Nothing had the focus: for the page.
+      } else {
+        this.record(described, page, (target) => ({ do: "press", target, key }));
+      }
+    }, mark, at, page.url);
     return { content: "Done. Take a snapshot to see the result." };
   }
 
@@ -559,14 +631,27 @@ export class ToolRunner {
     }
   }
 
-  private async open(url: string, look: Look): Promise<void> {
+  /** Gives what to tell when the address sent the tab elsewhere, and the user let it. */
+  private async open(url: string, look: Look): Promise<string | null> {
     const { driver } = this.deps.tab() ?? this.deps.openTab();
+    let note: string | null = null;
+    const load = async (): Promise<void> => {
+      try {
+        await driver.open(url);
+      } catch (error) {
+        note = await this.gate.followStopped();
+        if (note === null) {
+          throw error;
+        }
+      }
+    };
     try {
-      await this.gate.opening(look, () => this.moving(() => driver.open(url)));
+      await this.gate.opening(look, () => this.moving(load));
     } catch (error) {
       throw loadFailure(error);
     }
     this.deps.trace.add({ do: "open", url }, pageOf(driver));
+    return note;
   }
 
   private showTrace(): void {

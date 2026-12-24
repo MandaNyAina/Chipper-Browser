@@ -12,7 +12,7 @@ import { isAccountHost } from "./agent-config";
 import type { ActionFacts, AskReason, Decision, ElementFacts } from "./agent-types";
 import { isPublicIconHost } from "./favicon";
 import { decideRequest } from "./request-policy";
-import { plainWords } from "./text";
+import { decoded, plainWords } from "./text";
 
 // Matched against words without accents, plurals included. The French forms cover "Payer", "Payez"
 // and "Paye". Not "pays": in French it is the country field of every address form.
@@ -130,6 +130,11 @@ export interface Destination {
   readonly follows: boolean;
 }
 
+/** Every address an action may reach: the page too, unless all it does is open its links. */
+export function reachedBy({ page, links, follows }: Destination): readonly URL[] {
+  return follows || page === null ? links : [page, ...links];
+}
+
 /** `null` when the action leads, or happens, somewhere forbidden. */
 export function destinationOf(facts: ActionFacts): Destination | null {
   const page = facts.pageUrl === null ? null : parseUrl(facts.pageUrl);
@@ -167,6 +172,12 @@ function followsLink({ kind, key, element }: ActionFacts): boolean {
   return activates && element?.tag.toLowerCase() === "a" && element.role !== "button" && element.role !== "tab" && !isTextField(element);
 }
 
+/**
+ * In the sites a conversation read, for what it was given without knowing where it was read, such as
+ * notes kept before their origins were. No address has this origin: whatever leaves is asked.
+ */
+export const UNKNOWN_SOURCE = "unknown:notes";
+
 function originsOf(urls: readonly string[]): ReadonlySet<string> {
   return new Set(urls.flatMap((url) => parseUrl(url)?.origin ?? []));
 }
@@ -187,15 +198,6 @@ function isDefaultSearch(url: URL): boolean {
 /** Whether an address can carry data chosen by the model, outside its path. */
 function carriesData(url: URL): boolean {
   return url.search !== "" || url.hash !== "" || url.username !== "" || url.password !== "";
-}
-
-function decoded(text: string): string {
-  try {
-    return decodeURIComponent(text);
-  } catch {
-    // One broken escape must not hide the others.
-    return text.replace(/%([0-7][0-9a-f])/giu, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)));
-  }
 }
 
 function isSortParameter([key, value]: readonly [string, string]): boolean {
@@ -361,9 +363,9 @@ export function decide(facts: ActionFacts): Decision {
   if (element !== null && (element.secret || typeOf(element) === "password")) {
     return { verdict: "deny", reason: "secret-field" };
   }
-  const { page, links, follows } = destination;
+  const { links } = destination;
   // What is typed or clicked reaches the page itself, so an href cannot vouch for the page.
-  const goesTo = follows || page === null ? links : [page, ...links];
+  const goesTo = reachedBy(destination);
   if (facts.taintedOrigins.length > 0) {
     const tainted = originsOf(facts.taintedOrigins);
     if (!goesTo.every((url) => tainted.has(url.origin))) {

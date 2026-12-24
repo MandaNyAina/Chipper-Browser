@@ -308,3 +308,11 @@ p {
   color: var(--p-ink);
   font-weight: var(--w-semibold);
 }
+
+.export {
+  margin-top: var(--s-5);
+}
+
+.export p {
+  margin-top: var(--s-2);
+}

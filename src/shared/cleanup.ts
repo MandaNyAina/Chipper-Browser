@@ -44,6 +44,8 @@ export interface SaveChoices {
   readonly rows: readonly { readonly step: number; readonly column: string }[];
   /** The parameters saved without the recorded value. */
   readonly cleared: readonly string[];
+  /** The clicks saved as the write they sent, in place of the click. */
+  readonly requests?: readonly number[];
 }
 
 export type Params = Entry["params"];
@@ -326,7 +328,7 @@ export function parseCleanup(raw: unknown): Cleanup {
 
 /** A checked copy of what the save screen sent. A missing field is an empty one. */
 export function parseChoices(raw: unknown): SaveChoices {
-  const { drop = [], params = [], rows = [], cleared = [] } = fieldsOf(raw, ["drop", "params", "rows", "cleared"]);
+  const { drop = [], params = [], rows = [], cleared = [], requests } = fieldsOf(raw, ["drop", "params", "rows", "cleared", "requests"]);
   return {
     drop: dropOf(drop),
     params: paramsOf(params),
@@ -335,5 +337,6 @@ export function parseChoices(raw: unknown): SaveChoices {
       return { step: indexOf(step), column: textOf(column, MAX_DESCRIPTION_CHARS) };
     }),
     cleared: listOf(cleared, MAX_PARAMS, lineOf),
+    ...(requests === undefined ? {} : { requests: dropOf(requests) }),
   };
 }

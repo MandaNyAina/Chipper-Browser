@@ -133,6 +133,41 @@ function lastResult({ kind, lastRun, runError }) {
   return block;
 }
 
+/** Writes the test as a Playwright file, and says where it is and what to set to run it. */
+function exportBlock(entry) {
+  const block = node("div", "export");
+  const said = node("p", "muted");
+  said.setAttribute("role", "status");
+  let file = "";
+  const show = button("btn-quiet reveal-btn", "Show in Finder", async () => {
+    try {
+      await send({ op: "library.reveal_export", name: file });
+    } catch (error) {
+      showBanner(error.message);
+    }
+  });
+  show.hidden = true;
+  const start = button("btn-quiet export-btn", "Export to Playwright", async () => {
+    start.disabled = true;
+    try {
+      const { name, path, variables } = await send({ op: "library.export", id: entry.id });
+      file = name;
+      show.hidden = false;
+      const set = variables.length === 0 ? "" : ` Set these variables to run it: ${variables.join(", ")}.`;
+      said.className = "muted";
+      said.textContent = `Saved as ${path}.${set}`;
+    } catch (error) {
+      said.className = "problem";
+      said.textContent = error.message;
+      show.hidden = true;
+    } finally {
+      start.disabled = false;
+    }
+  });
+  block.append(start, " ", show, said);
+  return block;
+}
+
 /** Fills the details of an entry. Read when they open: the list does not hold them. */
 async function fill(entry, details) {
   let full;
@@ -150,6 +185,7 @@ async function fill(entry, details) {
   const steps = node("ol", "steps");
   steps.append(...full.steps.map(stepItem));
   parts.push(node("h3", "", "Steps"), steps);
+  if (entry.kind === "test") parts.push(exportBlock(entry));
   details.replaceChildren(...parts);
   showRunning();
 }

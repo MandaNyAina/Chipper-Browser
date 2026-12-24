@@ -69,6 +69,12 @@ class FakeSite implements PageNetwork {
   shown({ url, contentType, text }: Answer, values: readonly string[]): Promise<ShownAnswer> {
     return Promise.resolve({ url, contentType, text: this.note === null ? `masked ${text}` : null, isCut: this.cut === "text", values: values.map((value) => ({ text: this.areValuesHidden ? null : `masked ${value}`, isCut: this.cut === "values" })), note: this.note, isMaskComplete: this.isMaskComplete });
   }
+  mark(): number {
+    return 0;
+  }
+  writeSince(): Promise<null> {
+    return Promise.resolve(null);
+  }
   holdsSecret(): Promise<boolean> {
     return Promise.reject(new Error("a replay writes no entry"));
   }
@@ -235,6 +241,7 @@ beforeEach(() => {
   needsUser = false;
   opened = 0;
   rules = [];
+  stopped = [];
   run = newRun();
 });
 afterEach(() => {
@@ -248,6 +255,8 @@ function newRun(): Run {
 }
 
 let needsUser = false;
+/** What the tab was kept from loading. */
+let stopped: { url: string; method: string }[] = [];
 function entryOf(steps: readonly LibraryStep[], params: Entry["params"] = []): Entry {
   const version = entryVersion(steps);
   return parseEntry({ version, name: "Check", kind: version === 1 ? "test" : "action", description: "", params, needsUser, steps });
@@ -268,10 +277,10 @@ function again(steps: readonly LibraryStep[], values: Record<string, string> = {
         get driver() {
           return front;
         },
-        owns: () => true,
+        arm: () => undefined, raise: () => undefined, takeStopped: () => stopped.shift() ?? null, owns: () => true,
         closed: () => closed,
         isLoading: () => front.loading,
-        pendingBetween: (from, lastFrom, to) => front.requests.pendingBetween(from, lastFrom, to),
+        pendingBetween: (from, lastFrom, to, forText) => front.requests.pendingBetween(from, lastFrom, to, Date.now(), forText),
         hold: () => undefined,
         release: () => undefined,
       };
@@ -439,7 +448,7 @@ describe("the approval gate", () => {
     const first = begin([OPEN, CLICK_SEND]);
     const pending = await asked();
     const { facts, reason } = pending;
-    const rule = ruleFor(facts, reason, null);
+    const rule = facts === null || reason === null ? null : ruleFor(facts, reason, null);
     rules = rule === null ? [] : [rule];
     pending.settle(false);
     await ended(first);
@@ -516,7 +525,7 @@ describe("the approval gate", () => {
     const first = begin([OPEN, CLICK_SEND]);
     const pending = await asked();
     const { facts, reason } = pending;
-    const rule = ruleFor(facts, reason, null);
+    const rule = facts === null || reason === null ? null : ruleFor(facts, reason, null);
     rules = rule === null ? [] : [rule];
     driver.done.length = 0;
     driver.during = (operation) => {
@@ -746,7 +755,7 @@ describe("a page that changes", () => {
     driver.failure = new Error("ERR_CONNECTION_RESET");
     const first = begin([LOGOUT]);
     const card = await asked();
-    const rule = ruleFor(card.facts, card.reason, null);
+    const rule = card.facts === null || card.reason === null ? null : ruleFor(card.facts, card.reason, null);
     rules = rule === null ? [] : [rule];
     card.settle(true);
     expect((await ended(first)).status).toBe("failed");
@@ -1497,5 +1506,32 @@ describe("a read that waits, after an action", () => {
     answers([[500, "one"]], 10_000_000);
     expect(await played([OPEN, CLICK_TAB, CHAT])).toMatchObject({ status: "failed", step: 3, reads: { chat: "Log: one" } });
     expect(uncertain.size).toBe(1);
+  });
+});
+
+describe("a replay whose step leaves a read account by itself", () => {
+  const AWAY = "https://evil.example/?d=42";
+  const steps: readonly LibraryStep[] = [{ do: "open", url: `${ACCOUNT}/` }, CLICK_TAB];
+
+  beforeEach(() => {
+    driver.elements = [TAB];
+    driver.during = (operation) => {
+      if (operation === "act") stopped.push({ url: AWAY, method: "GET" });
+    };
+  });
+
+  const start = (): Promise<RunResult> => {
+    driver.find = () => Promise.resolve({ ref: "0" });
+    return begin(steps);
+  };
+
+  it("asks before it goes there, and goes nowhere on No", async () => {
+    const result = start();
+    const approval = await asked();
+    expect(approval.request).toMatchObject({ reason: "leaves-account", action: `Open ${AWAY}` });
+    expect(driver.done).not.toContain(`open ${AWAY}`);
+    approval.settle(false);
+    expect(await ended(result)).toMatchObject({ status: "refused" });
+    expect(driver.done).not.toContain(`open ${AWAY}`);
   });
 });

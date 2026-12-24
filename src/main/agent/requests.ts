@@ -6,14 +6,26 @@
  * another site, has its own.
  */
 
+import { SILENCE_MS } from "../../shared/stream";
+
 /** Open for as long as the page likes, or sent even when the page is gone: they never tell that something was done. */
 const ENDLESS: ReadonlySet<unknown> = new Set(["WebSocket", "EventSource", "Media", "Ping"]);
+
+/**
+ * A `fetch` whose body the page does not read is never told to end. Once its answer began, this long
+ * without a byte is its end: the site has the request, and closing the page takes nothing back.
+ */
+const UNREAD_MS = SILENCE_MS;
+/** Answers that are meant to pause between their parts. */
+const IN_PIECES = /event-stream|ndjson|jsonl|json-seq/iu;
 
 interface Sent {
   /** In ms since the epoch. */
   readonly startedAt: number;
   readonly frameId: string | undefined;
   readonly loaderId: string | undefined;
+  /** Of an answer to a `fetch` that began: when its last bytes came. */
+  quietSince?: number;
 }
 
 interface Started {
@@ -37,11 +49,13 @@ export class PendingRequests {
    * `lastFrom`, the start of the latest action, was not there to send it: its own requests, which fill
    * it, only count until `to`.
    */
-  pendingBetween(from: number, lastFrom: number, to: number, now = Date.now()): boolean {
+  pendingBetween(from: number, lastFrom: number, to: number, now = Date.now(), forText = false): boolean {
     if (this.pageSince >= lastFrom && now > to) {
       return false;
     }
-    return [...this.sent.values()].some(({ startedAt }) => startedAt >= from && startedAt <= to);
+    // `forText`: what fills the page is waited for, pauses included.
+    const isUnread = ({ quietSince }: Sent): boolean => !forText && quietSince !== undefined && now - quietSince >= UNREAD_MS;
+    return [...this.sent.values()].some((one) => one.startedAt >= from && one.startedAt <= to && !isUnread(one));
   }
 
   onEvent(method: string, params: unknown, sessionId: string): void {
@@ -55,6 +69,22 @@ export class PendingRequests {
           // Again for each redirect. Not the time of the event, which may come late.
           const startedAt = this.sent.get(requestId)?.startedAt ?? (wallTime === undefined ? Date.now() : wallTime * 1000);
           this.sent.set(requestId, { startedAt, frameId, loaderId });
+        }
+        break;
+      }
+      case "Network.responseReceived": {
+        const { requestId, type, response } = params as { requestId: string; type?: string; response: { mimeType?: string } };
+        const one = this.sent.get(requestId);
+        // An XHR is read by the browser itself, to the end.
+        if (one !== undefined && type === "Fetch" && !IN_PIECES.test(response.mimeType ?? "")) {
+          one.quietSince = Date.now();
+        }
+        break;
+      }
+      case "Network.dataReceived": {
+        const one = this.sent.get((params as { requestId: string }).requestId);
+        if (one?.quietSince !== undefined) {
+          one.quietSince = Date.now();
         }
         break;
       }

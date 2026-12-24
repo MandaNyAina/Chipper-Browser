@@ -11,7 +11,7 @@
  */
 
 import { normalizePattern, PatternIndex } from "../../shared/blocklist";
-import { readCapped, writeAtomic } from "../fs-util";
+import { readCapped, writeAtomic, serialQueue } from "../fs-util";
 
 /** Largest blocklist file read, in bytes. */
 export const MAX_BLOCKLIST_BYTES = 4 * 1024 * 1024;
@@ -101,7 +101,7 @@ export class BlocklistStore {
   private lockCause: unknown;
   private retryTimer: NodeJS.Timeout | null = null;
   private retryDelay: number;
-  private pending: Promise<unknown> = Promise.resolve();
+  private readonly queue = serialQueue();
   private readonly listeners = new Set<() => void>();
 
   /**
@@ -180,6 +180,11 @@ export class BlocklistStore {
     return this.index.isBlocked(url);
   }
 
+  /** As {@link isBlocked}, for an address as text. One that does not parse is on no list. */
+  isBlockedAddress(url: string): boolean {
+    return URL.canParse(url) && this.isBlocked(new URL(url));
+  }
+
   /** Calls `listener` after every change; returns the function that stops it. */
   onChange(listener: () => void): () => void {
     this.listeners.add(listener);
@@ -253,9 +258,7 @@ export class BlocklistStore {
       this.lines = next;
       this.refresh();
     };
-    const result = this.pending.then(run, run);
-    this.pending = result.catch(() => undefined);
-    return result;
+    return this.queue(run);
   }
 
   private refresh(): void {
