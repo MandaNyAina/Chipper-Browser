@@ -6,10 +6,11 @@
  */
 
 import { isAccountHost } from "../../shared/agent-config";
-import { decide } from "../../shared/agent-policy";
+import { decide, destinationOf, reachedBy } from "../../shared/agent-policy";
 import type { ActionFacts, ActionKind, AskReason, Conversation } from "../../shared/agent-types";
 import { readTotal } from "../../shared/amount";
 import { coversRequest, ruleAllows } from "../../shared/approval-rule";
+import type { StoppedNavigation } from "../../shared/navigation-fence";
 import { clipText } from "../../shared/text";
 import { AgentFilesError } from "../stores/agent-files";
 import type { AgentSettingsStore } from "../stores/agent-settings-store";
@@ -25,13 +26,22 @@ export interface AgentTab {
   /** Whether this is one of its tabs, the ones behind a popup included. */
   owns(webContentsId: number): boolean;
   closed(): boolean;
+  /**
+   * From now on, once one of `tainted` was read, the tabs only load pages of these and of `allowed`
+   * (`shared/navigation-fence`). `approved`: those of `allowed` the user has just said yes to.
+   */
+  arm(tainted: readonly string[], allowed: readonly string[], approved?: readonly string[]): void;
+  /** The agent goes on in its tabs: the fence stands again, if the user's input had lifted it. */
+  raise(): void;
+  /** Where the fence last kept a tab from going, once. */
+  takeStopped(): StoppedNavigation | null;
   /** Whether a page is on its way in the tab in front. Absent: it cannot be told. */
   isLoading?(): boolean;
   /**
    * Whether a request that one of its tabs started from `from` to `to` has not ended; `lastFrom` is
    * the start of the latest action. Absent: it cannot be told.
    */
-  pendingBetween?(from: number, lastFrom: number, to: number): boolean;
+  pendingBetween?(from: number, lastFrom: number, to: number, forText?: boolean): boolean;
   /** While the user has them, nothing that its tabs send or get is recorded. */
   hold(on: boolean): void;
   /**
@@ -69,6 +79,8 @@ export interface Takeover {
 
 /** The run, as its tools see it. Every wait throws {@link StoppedError} once the run is over. */
 export interface RunControl {
+  /** Each account read, every time, when what is read goes to someone who must be asked about it. */
+  readonly readAccounts?: Set<string>;
   readonly conversation: Conversation;
   /** Aborted once the run is over. */
   readonly signal: AbortSignal;
@@ -96,6 +108,8 @@ export interface GateDeps {
 
 export const NO_PAGE = "there is no web page the agent may read here: use open_url";
 const MAX_ERROR_CHARS = 500;
+/** A site that sends the tab away again each time it is let through is given up on. */
+const MAX_FOLLOWED = 5;
 
 const REFUSALS = {
   "forbidden-target": "this address is not allowed: only public http and https sites are",
@@ -150,7 +164,7 @@ export class Gate {
         throw new Refusal("the page changed: nothing was sent");
       }
       if (isStillApproved(approved, now, decision.reason)) {
-        return approved;
+        return { ...approved, wasApproved: true };
       }
     }
   }
@@ -161,6 +175,7 @@ export class Gate {
       throw new Error(NO_PAGE);
     }
     const { request, pageUrl, targetUrl } = look.facts;
+    this.arm(look);
     try {
       await action(driver);
     } catch (error) {
@@ -181,6 +196,7 @@ export class Gate {
    * site even though no page came: only a {@link Refusal} says that it did not.
    */
   async opening(look: Look, open: () => Promise<void>): Promise<void> {
+    this.arm(look);
     try {
       await open();
     } catch (error) {
@@ -189,6 +205,64 @@ export class Gate {
       }
       throw error;
     }
+  }
+
+  /**
+   * An action may lead elsewhere than it says, by a redirect or by the page it opens: the fence holds
+   * that back before anything leaves, and here the user is asked as for any address. Only an address
+   * can be opened after the fact, never what a form would have sent. Gives what to tell, or `null`
+   * when nothing was held back; throws when the tab does not go there.
+   */
+  async followStopped(): Promise<string | null> {
+    let told: string | null = null;
+    let failure: unknown = null;
+    for (let followed = 0; ; followed++) {
+      const tab = this.deps.tab();
+      if (tab === null || tab.closed()) {
+        return told;
+      }
+      if (!this.run.isPaused()) {
+        tab.raise();
+      }
+      const stopped = tab.takeStopped();
+      if (stopped === null) {
+        if (failure !== null) {
+          throw loadFailure(failure);
+        }
+        return told;
+      }
+      const { url, method } = stopped;
+      const away = `the page tried to send the tab to ${originOf(url) ?? "another site"}, another site than the account that was read, and was stopped`;
+      if (followed === MAX_FOLLOWED) {
+        throw new Refusal(`${away}: it does so again and again`);
+      }
+      if (method !== "GET") {
+        throw new Refusal(`${away}: what a form was to send there is not sent`);
+      }
+      let look: Look;
+      try {
+        look = await this.pass({ name: "open_url", url }, () => undefined, () => Promise.resolve(this.lookAtAddress(url)));
+      } catch (error) {
+        throw error instanceof RefusedError ? new RefusedError(`${away}. ${error.message}`, error.denied) : error;
+      }
+      failure = null;
+      try {
+        await this.opening(look, () => tab.driver.open(url));
+      } catch (error) {
+        failure = error; // It may have been sent on again.
+      }
+      told = `Note: ${away}; the user agreed, and it was opened.`;
+    }
+  }
+
+  private arm({ facts, wasApproved }: Pick<Look, "facts" | "wasApproved">): void {
+    // Neither loads a page.
+    if (facts.kind === "request" || facts.kind === "remember") {
+      return;
+    }
+    const destination = destinationOf(facts);
+    const allowed = destination === null ? [] : reachedBy(destination).map(({ origin }) => origin);
+    this.deps.tab()?.arm(this.run.conversation.taintedOrigins, allowed, wasApproved === true ? allowed : []);
   }
 
   /** What was done may not have ended: in this run, the user is asked before it is done again. */
@@ -238,8 +312,11 @@ export class Gate {
     const accounts = this.deps.accounts();
     for (const source of sources) {
       const origin = originOf(source);
-      if (origin !== null && isAccountHost(new URL(origin).hostname, accounts) && !taintedOrigins.includes(origin)) {
-        taintedOrigins.push(origin);
+      if (origin !== null && isAccountHost(new URL(origin).hostname, accounts)) {
+        this.run.readAccounts?.add(origin);
+        if (!taintedOrigins.includes(origin)) {
+          taintedOrigins.push(origin);
+        }
       }
     }
   }

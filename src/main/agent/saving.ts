@@ -51,6 +51,11 @@ interface DraftStep extends ShownStep {
   readonly dropped: boolean;
   /** Opening this address, or sending this request, asks the user on every run. */
   readonly asks: boolean;
+  /**
+   * Of a click that sent a write: the request that can be saved in its place, and whether the user
+   * chose it, or why it cannot be. `null`: it sent none.
+   */
+  readonly sent: { readonly chosen: boolean; readonly method: string; readonly address: DraftValue["parts"] } | { readonly reason: string } | null;
 }
 
 export interface Draft {
@@ -60,6 +65,7 @@ export interface Draft {
 }
 
 const NOT_A_ROW = "This column cannot tell the row.";
+const NO_WRITE = "This step has no request that can be saved in its place.";
 const SECRET = "This may hold a card number or a key, which is never saved.";
 const NOT_A_TEST = "A test cannot send requests.";
 const NOT_FOR_MODEL = "A row or a check is for the user to change.";
@@ -84,7 +90,7 @@ function cellsFor({ steps, rowCells }: Trace, index: number): RowCell[] {
 }
 
 /** The recorded steps, with the rows told as the user chose. */
-function stepsWith(trace: Trace, rows: Rows): LibraryStep[] {
+function stepsWith(trace: Trace, rows: Rows, requests: readonly number[]): LibraryStep[] {
   if (trace.blocked !== null) {
     throw new LibraryError(trace.blocked);
   }
@@ -98,11 +104,49 @@ function stepsWith(trace: Trace, rows: Rows): LibraryStep[] {
     }
     steps[index] = { ...step, target: { ...target, row: escapeTemplate(cell.text), column } } as LibraryStep;
   }
-  return steps;
+  return asRequests(trace, steps, requests);
+}
+
+/**
+ * The steps with the clicks the user chose replaced by the write each sent. A request does not change
+ * the page: no step may go on where the click led.
+ */
+function asRequests({ writes = [] }: Trace, steps: LibraryStep[], requests: readonly number[]): LibraryStep[] {
+  return steps.map((step, index) => {
+    const write = writes[index];
+    return write !== null && write !== undefined && "request" in write && requests.includes(index) ? write.request : step;
+  });
+}
+
+function checkRequests(trace: Trace, { requests = [], drop, params }: SaveChoices): void {
+  for (const index of requests) {
+    const write = trace.writes?.[index];
+    if (write === null || write === undefined || !("request" in write)) {
+      throw new LibraryError(NO_WRITE);
+    }
+    if (drop.includes(index)) {
+      continue;
+    }
+    const opened = trace.steps.findLastIndex((step, at) => at < index && step.do === "open");
+    const typed = params.find(({ step }) => step > opened && step < index && (trace.steps[step]?.do === "type" || trace.steps[step]?.do === "select"));
+    if (typed !== undefined) {
+      throw new LibraryError(
+        `Step ${String(typed.step + 1)} has a parameter, but the request of step ${String(index + 1)} sends the recorded value. Make the value of the request the parameter instead, or keep the click.`,
+      );
+    }
+    const next = trace.steps.findIndex((step, at) => at > index && step.do === "open");
+    const stale = trace.steps.findIndex((_step, at) => at > index && (next === -1 || at < next) && !drop.includes(at) && !requests.includes(at));
+    if (stale !== -1) {
+      throw new LibraryError(
+        `A request does not change the page: remove step ${String(stale + 1)} and the others that go on from step ${String(index + 1)}, or keep the click.`,
+      );
+    }
+  }
 }
 
 function build(trace: Trace, choices: SaveChoices): { recorded: LibraryStep[]; steps: LibraryStep[]; params: Params } {
-  const recorded = stepsWith(trace, choices.rows);
+  const recorded = stepsWith(trace, choices.rows, choices.requests ?? []);
+  checkRequests(trace, choices);
   const { steps, params } = applyCleanup(recorded, choices);
   const names = new Set(params.map(({ name }) => name));
   if (choices.cleared.some((name) => !names.has(name))) {
@@ -227,6 +271,14 @@ export function shownStep(step: LibraryStep): ShownStep {
   return { ...describe(step), values: valuesOf(step).map(({ field, label, source, parts }) => ({ field, ...(label === undefined ? {} : { label }), ...(source === undefined ? {} : { source }), parts })) };
 }
 
+function sentBy(write: NonNullable<Trace["writes"]>[number], chosen: boolean): DraftStep["sent"] {
+  if (write === null || "reason" in write) {
+    return write;
+  }
+  const address = addressParts(write.request.request).map(({ text, isParam }) => ({ text: visible(text), isParam }));
+  return { chosen, method: write.request.request.method, address };
+}
+
 /** What the save screen shows. Throws as {@link entryOf} does, so that a bad choice is told at once. */
 export function draftOf(trace: Trace, choices: SaveChoices, accounts: readonly string[]): Draft {
   const { recorded, steps, params } = build(trace, choices);
@@ -238,8 +290,9 @@ export function draftOf(trace: Trace, choices: SaveChoices, accounts: readonly s
     steps: recorded.map((original, index) => {
       const at = kept.indexOf(index);
       const step = steps[at] ?? original;
-      const columns = cellsFor(trace, index);
       const before = trace.steps[index];
+      const isRequest = choices.requests?.includes(index) === true;
+      const columns = isRequest ? [] : cellsFor(trace, index);
       return {
         ...describe(step),
         values: valuesOf(step),
@@ -250,6 +303,7 @@ export function draftOf(trace: Trace, choices: SaveChoices, accounts: readonly s
         },
         dropped: at === -1,
         asks: asking.has(index),
+        sent: sentBy(trace.writes?.[index] ?? null, isRequest),
       };
     }),
   };

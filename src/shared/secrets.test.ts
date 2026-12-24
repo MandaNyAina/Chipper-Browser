@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RequestRef } from "./request";
-import { holdsAny, isSecretName, Masker, storedSecrets } from "./secrets";
+import { hideNamed, hideNamedPairs, holdsAny, isSecretName, Masker, storedSecrets } from "./secrets";
 import { holdsSecret } from "./trace";
 
 const UUID = "3f2b8c1e-9d4a-4e6b-8f7a-1c2d3e4f5a6b";
@@ -351,5 +351,68 @@ describe("a text whose end is missing", () => {
     const both = knowing("abcdefgh-one");
     both.learn("one-and-two", null);
     expect(both.maskPart("abcdefgh-one-an", [])).toBe("[secret]");
+  });
+});
+
+describe("what is hidden by its name", () => {
+  it("hides a string under the name of a secret, escapes and all, and tells which", () => {
+    const hidden: string[] = [];
+    const text = '{ "password" : "a\\"b", "token": "", "csrf_token": "[secret: meta csrf]", "session": 12 }';
+    expect(hideNamed(text, text, (value) => hidden.push(value))).toBe('{ "password" : "[secret]", "token": "", "csrf_token": "[secret: meta csrf]", "session": 12 }');
+    expect(hidden).toEqual(['a"b']);
+  });
+
+  it("leaves other text, and a form whose names are not secrets, as they are", () => {
+    for (const text of ['{"keywords":"token","author":"x"}', "q=password&page=2", "a text about a password: none"]) {
+      expect(hideNamed(text, text, () => undefined)).toBe(text);
+    }
+  });
+
+  it("hides the values of an address, encoded names included", () => {
+    expect(hideNamedPairs("https://a.test/p?%74oken=x1&keywords=y#access_token=z2")).toBe("https://a.test/p?%74oken=[secret]&keywords=y#access_token=[secret]");
+  });
+});
+
+describe("hideNamed inside a string and in parts", () => {
+  const hide = (body: string): { shown: string; hidden: string[] } => {
+    const hidden: string[] = [];
+    return { shown: hideNamed(body, body, (value) => hidden.push(value)), hidden };
+  };
+
+  it("hides a secret of a JSON held in a string", () => {
+    const body = JSON.stringify({ variables: JSON.stringify({ password: "pw1", page: 2 }), q: "a" });
+    const { shown, hidden } = hide(body);
+    expect(shown).not.toContain("pw1");
+    expect(shown).toContain("page");
+    expect(hidden).toContain("pw1");
+  });
+
+  it("however deep, and in a list, a form field and a cut text", () => {
+    const deep = JSON.stringify({ a: JSON.stringify({ b: JSON.stringify([{ apiKey: "k9" }]) }) });
+    expect(hide(deep).shown).not.toContain("k9");
+    expect(hide(`data=${encodeURIComponent('{"token":"t7"}')}&x=1`).shown).not.toContain("t7");
+    expect(hide('{"payload":"{\\"session\\":\\"s4').shown).not.toContain("s4");
+  });
+
+  it("leaves a string that holds no secret as it was written", () => {
+    const body = '{"query":"{ \\"a\\": 1 }","note":"token of thanks"}';
+    expect(hide(body).shown).toBe(body);
+  });
+
+  const part = (name: string, value: string, extra = ""): string => `--XyZ\r\nContent-Disposition: form-data; name="${name}"${extra}\r\n\r\n${value}\r\n`;
+
+  it("hides the parts of a multipart body named as secrets, and JSON in any part", () => {
+    const body = `${part("password", "pw2")}${part("note", "hello")}${part("meta", '{"token":"t8"}', "\r\nContent-Type: application/json")}${part("csrf_token", "c5")}--XyZ--\r\n`;
+    const { shown, hidden } = hide(body);
+    for (const value of ["pw2", "t8", "c5"]) {
+      expect(shown).not.toContain(value);
+      expect(hidden).toContain(value);
+    }
+    expect(shown).toContain("hello");
+  });
+
+  it("hides a part that is cut before its end, and one with line feeds alone", () => {
+    expect(hide(part("secret", "s33").slice(0, -2)).shown).not.toContain("s33");
+    expect(hide(part("secret", "s33").replaceAll("\r\n", "\n")).shown).not.toContain("s33");
   });
 });

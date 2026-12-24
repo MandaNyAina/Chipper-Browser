@@ -1,4 +1,4 @@
-import { beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PendingRequests } from "./requests";
 
 let requests: PendingRequests;
@@ -76,4 +76,54 @@ it("those of a page that came since only count until the end of that time", () =
   expect(requests.pendingBetween(now + 1, now + 1, now + 2, now + 60_000)).toBe(false);
   sent("sent", "Fetch", { wallTime: (now + 60_000) / 1000 });
   expect(requests.pendingBetween(now + 50_000, now + 50_000, now + 63_000, now + 90_000)).toBe(true);
+});
+
+// A `fetch` whose body the page never reads is never told to end.
+describe("an answer that began and then went silent", () => {
+  const answered = (requestId: string, mimeType = "application/json", type = "Fetch"): void => {
+    requests.onEvent("Network.responseReceived", { requestId, type, response: { mimeType } }, "");
+  };
+  const at = (seconds: number, forText = false): boolean => requests.pendingBetween(0, 0, Number.MAX_SAFE_INTEGER, seconds * 1000, forText);
+  beforeEach(() => {
+    vi.useFakeTimers({ now: 100_000 });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("is under way for 3 seconds after the last it sent, then no more", () => {
+    sent("1");
+    expect(at(200)).toBe(true); // No answer yet: it stays.
+    answered("1");
+    expect(at(102)).toBe(true);
+    vi.setSystemTime(102_000);
+    requests.onEvent("Network.dataReceived", { requestId: "1" }, "");
+    expect(at(104)).toBe(true);
+    expect(at(105)).toBe(false);
+  });
+
+  it("still counts while the text of the page is waited for", () => {
+    sent("1");
+    answered("1");
+    expect(at(200, true)).toBe(true);
+  });
+
+  it.each(["text/event-stream", "application/x-ndjson"])("still counts when it says that it comes in pieces: %s", (mimeType) => {
+    sent("1");
+    answered("1", mimeType);
+    expect(at(200)).toBe(true);
+  });
+
+  it.each(["Document", "Script", "XHR"])("still counts when the browser reads it itself: %s", (type) => {
+    sent("1", type);
+    answered("1", "text/html", type);
+    expect(at(200)).toBe(true);
+  });
+
+  it("starts over when it is redirected", () => {
+    sent("1");
+    answered("1");
+    sent("1");
+    expect(at(200)).toBe(true);
+  });
 });

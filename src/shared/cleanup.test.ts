@@ -200,3 +200,8 @@ describe("stepsThatAsk", () => {
     expect(stepsThatAsk([open(`${SHOP}/{v}`)], [{ name: "v", default: ".." }], [])).toEqual([0]);
   });
 });
+
+it("parseChoices takes the clicks to save as their request", () => {
+  expect(parseChoices({ requests: [2] })).toMatchObject({ requests: [2] });
+  expect(() => parseChoices({ requests: [-1] })).toThrow(LibraryError);
+});

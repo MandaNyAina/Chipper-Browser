@@ -19,6 +19,8 @@ export interface FrameFacts {
   readonly isToolbar: boolean;
   /** The frame belongs to the agent panel's view, which is not a tab. */
   readonly isPanel: boolean;
+  /** The frame belongs to the view of the list under the address bar, which is not a tab either. */
+  readonly isSuggest?: boolean;
   /** The frame's URL at the moment of the message. */
   readonly frameUrl: string;
   /** The frame is the top frame of its view: an iframe never speaks for the page. */
@@ -48,6 +50,9 @@ export function classifySender(facts: FrameFacts): Sender | null {
   }
   if (facts.isPanel) {
     return url.hostname === "agent" && url.pathname === "/" ? "agent-panel" : null;
+  }
+  if (facts.isSuggest === true) {
+    return url.hostname === "suggest" && url.pathname === "/" ? "suggest-page" : null;
   }
   return url.pathname === "/" ? (PAGE_SENDERS[url.hostname] ?? null) : null;
 }

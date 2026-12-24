@@ -406,3 +406,42 @@ it("a read that waits is kept as such", () => {
   recorder.add({ do: "read", target, as: "chat", settled: true }, at("/"));
   expect(recorder.trace()).toMatchObject({ steps: [open("/"), { do: "read", as: "chat", settled: true }], blocked: null });
 });
+
+describe("what a click was seen sending", () => {
+  const request = (text: string): LibraryStep => ({
+    do: "request", answer: "json", extract: [],
+    request: { method: "POST", url: `${SHOP}/api`, headers: {}, body: { type: "json", value: { note: text } }, holes: [] },
+  });
+
+  it("is kept beside its step, and held to what any step of a file is", () => {
+    const recorder = opened();
+    recorder.add(click, at("/"));
+    const step = request("hello");
+    recorder.sent(recorder.length - 1, step.do === "request" ? { request: step } : null);
+    expect(recorder.trace().writes?.at(-1)).toEqual({ request: step });
+    const leaked = request(GITHUB);
+    recorder.sent(recorder.length - 1, leaked.do === "request" ? { request: leaked } : null);
+    expect(recorder.trace().writes?.at(-1)).toHaveProperty("reason");
+    expect(JSON.stringify(recorder.trace())).not.toContain(GITHUB);
+    expect(recorder.trace().blocked).toBeNull();
+    recorder.sent(recorder.length - 1, null);
+    expect(recorder.trace().writes).toBeUndefined();
+  });
+});
+
+describe("a click that opens a tab", () => {
+  it("is marked, for what replays it elsewhere to follow", () => {
+    const recorder = opened();
+    recorder.add(click, at("/"));
+    recorder.see(at("/popup", {}));
+    expect(recorder.trace().steps.at(-1)).toMatchObject({ do: "click", popup: true });
+    expect(recorder.trace().blocked).toBeNull();
+  });
+
+  it("is not one that stayed on its tab", () => {
+    const recorder = opened();
+    recorder.add(click, at("/"));
+    recorder.see(at("/next"));
+    expect(recorder.trace().steps.at(-1)).not.toHaveProperty("popup");
+  });
+});

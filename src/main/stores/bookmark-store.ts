@@ -11,7 +11,7 @@
  * to a backup first, so the next write cannot destroy what was dropped.
  */
 
-import { backUp, copyBackUp, readCapped, writeAtomic } from "../fs-util";
+import { backUp, copyBackUp, readCapped, writeAtomic, serialQueue } from "../fs-util";
 
 /** Largest bookmarks file read, in bytes. */
 export const MAX_BOOKMARKS_BYTES = 4 * 1024 * 1024;
@@ -111,7 +111,7 @@ export class BookmarkStore {
   private keys: ReadonlySet<string> = new Set();
   private locked: string | null = null;
   private lockCause: unknown;
-  private pending: Promise<unknown> = Promise.resolve();
+  private readonly queue = serialQueue();
   private readonly listeners = new Set<() => void>();
 
   constructor(private readonly file: string) {}
@@ -189,15 +189,6 @@ export class BookmarkStore {
     });
   }
 
-  /** Removes the page. Resolves to `true` if it was bookmarked. */
-  remove(url: string): Promise<boolean> {
-    return this.edit((items) => {
-      const key = pageKey(url);
-      const kept = items.filter((bookmark) => pageKey(bookmark.url) !== key);
-      return { items: kept, result: kept.length !== items.length };
-    });
-  }
-
   /** Runs one edit at a time; a failed write rolls the list back and rejects. */
   private edit<T>(change: (items: readonly Bookmark[]) => { items: readonly Bookmark[]; result: T }): Promise<T> {
     const run = async (): Promise<T> => {
@@ -205,9 +196,6 @@ export class BookmarkStore {
         throw new BookmarkError(this.locked);
       }
       const { items, result } = change(this.items);
-      if (items === this.items || items.length === this.items.length && items.every((b, i) => b === this.items[i])) {
-        return result;
-      }
       try {
         await writeAtomic(this.file, `${JSON.stringify(items, null, 2)}\n`);
       } catch (cause) {
@@ -217,9 +205,7 @@ export class BookmarkStore {
       this.notify();
       return result;
     };
-    const result = this.pending.then(run, run);
-    this.pending = result.catch(() => undefined);
-    return result;
+    return this.queue(run);
   }
 
   private setItems(items: readonly Bookmark[]): void {

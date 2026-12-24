@@ -338,6 +338,7 @@ function approvalCard(approval, isReplay) {
 }
 
 function questionCard(question) {
+  const isExternal = question.isExternal === true;
   const card = node("form", "card");
   const label = node("label", "visually-hidden", "Your answer");
   label.htmlFor = "answer";
@@ -350,12 +351,12 @@ function questionCard(question) {
   reply.type = "submit";
   actions.append(reply);
   card.append(
-    node("p", "title", "The agent asks"),
+    node("p", "title", isExternal ? "A program connected over MCP asks" : "The agent asks"),
     node("p", "quoted", question.text),
     node("p", "warning", "Don't type passwords here."),
     label,
     field,
-    node("p", "hint", "Your answer is sent to the model. To sign in, do it in the agent's tab, then reply."),
+    node("p", "hint", isExternal ? "Your answer is sent to that program. To sign in, do it in its tab, then reply." : "Your answer is sent to the model. To sign in, do it in the agent's tab, then reply."),
     actions,
   );
   card.addEventListener("submit", (event) => {
@@ -364,6 +365,14 @@ function questionCard(question) {
   });
   field.addEventListener("keydown", submitOnEnter(card));
   return card;
+}
+
+/** While a program is connected over MCP: that it is, what it did last, and how to end it. */
+function renderExternal({ external }) {
+  $("external").hidden = !external;
+  if (!external) return;
+  $("external-text").textContent = "A program connected over MCP has a tab of its own.";
+  $("external-last").textContent = external.last ?? "";
 }
 
 function renderCards(state) {
@@ -418,6 +427,7 @@ function render() {
   renderSaveRow(conversation === null ? null : state.ended);
   if (atEnd) scroll.scrollTop = scroll.scrollHeight;
   saveView.setReady(ready);
+  renderExternal(state);
   renderCards(state);
   $("paused").hidden = !state.paused;
   $("paused-text").textContent = state.replay ? "Paused: you used the tab of this run." : "Paused: you used the agent's tab.";
@@ -437,7 +447,7 @@ function onEvent(event) {
   const wasRunning = payload?.state.running === true;
   payload = event;
   // A replay says how it ended itself.
-  if (wasRunning && !event.state.running && !event.state.replay) {
+  if (wasRunning && !event.state.running && !event.state.replay && !event.state.external) {
     // The reason is announced by the error itself.
     $("status").textContent = event.state.error === null ? "The agent is done." : "The agent stopped before the end.";
   }
@@ -465,6 +475,7 @@ $("form").addEventListener("submit", async (event) => {
 });
 $("prompt").addEventListener("keydown", submitOnEnter($("form")));
 $("stop").addEventListener("click", () => act({ op: "agent.stop" }));
+$("disconnect").addEventListener("click", () => act({ op: "agent.disconnect" }));
 $("resume").addEventListener("click", () => act({ op: "agent.resume" }));
 $("close-btn").addEventListener("click", () => act({ op: "agent.close" }));
 $("settings-btn").addEventListener("click", () => act({ op: "settings.open" }));

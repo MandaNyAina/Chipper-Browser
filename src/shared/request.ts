@@ -10,7 +10,7 @@
 
 import { createHash } from "node:crypto";
 import { isParamName } from "./library";
-import { decoded } from "./trace";
+import { decoded } from "./text";
 
 export type Json = string | number | boolean | null | readonly Json[] | { readonly [key: string]: Json };
 type JsonObject = Readonly<Record<string, Json>>;

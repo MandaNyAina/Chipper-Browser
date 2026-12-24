@@ -16,6 +16,9 @@
     "e2e:agent-tab": "npm run build && electron e2e/agent-tab",
     "e2e:agent": "npm run build && node e2e/agent.mjs",
     "e2e:requests": "npm run build && electron e2e/requests",
+    "e2e:suggest": "npm run build && node e2e/suggest.mjs",
+    "e2e:mcp": "npm run build && node e2e/mcp.mjs",
+    "e2e:playwright": "playwright test -c e2e/playwright/playwright.config.mjs",
     "e2e:packaged": "node e2e/packaged.mjs",
     "start": "npm run build && electron .",
     "package": "npm run build && node scripts/package.mjs"
@@ -24,6 +27,8 @@
     "@electron/fuses": "^2.1.3",
     "@electron/packager": "^20.3.1",
     "@eslint/js": "^10.0.1",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@playwright/test": "^1.66.1",
     "@types/node": "^26.6.12",
     "electron": "45.8.2",
     "eslint": "^10.17.0",

@@ -150,6 +150,7 @@ class Replay {
       if (!(await this.settle(this.clock, this.endedAt + FOLLOW_MS))) {
         throw this.sent === null ? new Error(LOADING) : new UncertainError(LOADING);
       }
+      await this.gate.followStopped();
       this.run.throwIfOver();
       return this.result({ status: "passed" });
     } catch (error) {
@@ -175,6 +176,7 @@ class Replay {
     if ((this.last !== "type" || aimsAt === null) && !(await this.settle(this.clock, null, step.do === "read" && step.settled === true))) {
       throw new Error(LOADING);
     }
+    await this.gate.followStopped();
     for (const read of waiting) {
       this.before.set(read, await this.glance(read.target));
     }
@@ -231,7 +233,17 @@ class Replay {
     const { length: takeovers } = this.run.takeovers;
     const { driver } = this.deps.tab() ?? this.deps.openTab();
     try {
-      await this.gate.opening(passed, () => this.move(() => driver.open(url)));
+      await this.gate.opening(passed, () =>
+        this.move(async () => {
+          try {
+            await driver.open(url);
+          } catch (error) {
+            if ((await this.gate.followStopped()) === null) {
+              throw error;
+            }
+          }
+        }),
+      );
     } catch (error) {
       throw loadFailure(error);
     }
@@ -548,7 +560,7 @@ class Replay {
    * just came asked for counts until its end: that is what fills it.
    */
   private isAnswering(): boolean {
-    return this.deps.tab()?.pendingBetween?.(this.actedAt, Infinity, this.endedAt + FOLLOW_MS) === true;
+    return this.deps.tab()?.pendingBetween?.(this.actedAt, Infinity, this.endedAt + FOLLOW_MS, true) === true;
   }
 
   /** Refs and tokens only mean something in their own tab, and the user watches the one in front. */

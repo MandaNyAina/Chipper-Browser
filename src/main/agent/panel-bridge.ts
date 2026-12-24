@@ -3,9 +3,12 @@
  * window or the Finder comes in {@link PanelDeps}. A reply never holds a key.
  */
 
+import { basename } from "node:path";
 import { BridgeError, type Op } from "../../shared/bridge";
 import { ConfigError, DEFAULT_MODELS, parseProviderSettings, type ProviderId, type ProviderSecrets } from "../../shared/agent-config";
 import { LibraryError } from "../../shared/library";
+import { UNKNOWN_SOURCE } from "../../shared/agent-policy";
+import { toPlaywright } from "../../shared/playwright";
 import { type AgentFiles, AgentFilesError } from "../stores/agent-files";
 import type { AgentSettingsStore } from "../stores/agent-settings-store";
 import { ApprovalError, type ApprovalStore } from "../stores/approval-store";
@@ -19,17 +22,24 @@ export type AgentOp = Extract<Op, { op: Exclude<Extract<Op["op"], `agent.${strin
 export interface PanelDeps {
   readonly coordinator: Pick<
     AgentCoordinator,
-    "ready" | "state" | "ask" | "answer" | "reply" | "stop" | "resume" | "open" | "test" | "deleteConversation" | "draft" | "cleanUp" | "save" | "run" | "analyze"
+    "disconnectExternal" | "ready" | "state" | "ask" | "answer" | "reply" | "stop" | "resume" | "open" | "test" | "deleteConversation" | "draft" | "cleanUp" | "save" | "run" | "analyze"
   >;
   readonly settings: AgentSettingsStore;
   readonly approvals: ApprovalStore;
   readonly files: AgentFiles;
-  readonly library: Pick<LibraryStore, "list" | "get" | "lastRun" | "delete">;
+  readonly library: Pick<LibraryStore, "list" | "get" | "lastRun" | "delete" | "saveExport" | "exportPath">;
   readonly setPanel: (open: boolean) => void;
   /** The settings changed: the panel has to hear whether a task can start. */
   readonly changed: () => void;
   readonly openSettings: () => void;
   readonly openLibrary: () => void;
+  /** The MCP server: how to connect to it, and why it cannot run, if so. */
+  readonly mcp: {
+    readonly command: string;
+    problem(): string | null;
+    /** Starts or stops it, as the setting now says. */
+    apply(): Promise<void>;
+  };
   /** Shows a file in the Finder. */
   readonly reveal: (path: string) => void;
 }
@@ -58,10 +68,23 @@ export function panelState(deps: Pick<PanelDeps, "coordinator" | "settings">): u
   };
 }
 
+/** How much the agent remembers, never what. `null`: it cannot be read. */
+async function memoryState(files: AgentFiles): Promise<{ notes: number; isUnknown: boolean } | null> {
+  try {
+    const notes = (await files.memory()).split("\n").filter((line) => line.trim() !== "").length;
+    return { notes, isUnknown: (await files.memoryOrigins()).taintedOrigins.includes(UNKNOWN_SOURCE) };
+  } catch {
+    return null;
+  }
+}
+
 /** What the settings page shows. */
-function settingsState({ settings, approvals }: PanelDeps): string {
+async function settingsState({ settings, approvals, files, mcp }: PanelDeps): Promise<string> {
+  const { mcp: isOn, ...view } = settings.view();
   return JSON.stringify({
-    ...settings.view(),
+    memory: await memoryState(files),
+    ...view,
+    mcp: { enabled: isOn, command: mcp.command, problem: mcp.problem() },
     defaults: DEFAULT_MODELS,
     rulesLockedReason: approvals.lockedReason,
     // Names and addresses of a rule were chosen by a page.
@@ -132,6 +155,16 @@ async function report(files: AgentFiles, name: string): Promise<{ path: string; 
   return { path, text };
 }
 
+async function exportTest({ library }: PanelDeps, id: string): Promise<{ name: string; path: string; variables: readonly string[] }> {
+  const entry = await library.get(id);
+  if (entry === null) {
+    throw new LibraryError("This entry no longer exists.");
+  }
+  const { fileName, code, variables } = toPlaywright(entry);
+  const path = await library.saveExport(fileName, code);
+  return { name: basename(path), path, variables };
+}
+
 /** Runs one op and returns the reply, `""` or JSON. */
 export async function runAgentOp(op: AgentOp, deps: PanelDeps): Promise<string> {
   const { coordinator } = deps;
@@ -153,6 +186,9 @@ export async function runAgentOp(op: AgentOp, deps: PanelDeps): Promise<string> 
       return "";
     case "agent.resume":
       coordinator.resume();
+      return "";
+    case "agent.disconnect":
+      coordinator.disconnectExternal();
       return "";
     case "agent.close":
       deps.setPanel(false);
@@ -193,6 +229,16 @@ export async function runAgentOp(op: AgentOp, deps: PanelDeps): Promise<string> 
       const { status } = await coordinator.run(op.id, op.values);
       return JSON.stringify({ status });
     }
+    case "library.export":
+      return JSON.stringify(await exportTest(deps, op.id));
+    case "library.reveal_export": {
+      const path = deps.library.exportPath(op.name);
+      if (path === null) {
+        throw new BridgeError("This is not an exported test.");
+      }
+      deps.reveal(path);
+      return "";
+    }
     case "library.delete":
       await deps.library.delete(op.id);
       return JSON.stringify(await libraryList(deps.library));
@@ -211,6 +257,13 @@ export async function runAgentOp(op: AgentOp, deps: PanelDeps): Promise<string> 
       return settingsState(deps);
     case "settings.revoke":
       await deps.approvals.remove(op.id);
+      return settingsState(deps);
+    case "settings.mcp":
+      await deps.settings.setMcp(op.enabled);
+      await deps.mcp.apply();
+      return settingsState(deps);
+    case "settings.clear_memory":
+      await deps.files.clearMemory();
       return settingsState(deps);
   }
 }

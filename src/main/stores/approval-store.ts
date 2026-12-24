@@ -10,7 +10,7 @@ import { join } from "node:path";
 import type { ActionKind, Amount, ApprovalRule, AskReason, RequestRule } from "../../shared/agent-types";
 import { isMaxAmount, isSameAction, MAX_RULE_CHARS, MAX_VARIABLE } from "../../shared/approval-rule";
 import { isMethod, MAX_HOLES } from "../../shared/request";
-import { readCapped, writeAtomic } from "../fs-util";
+import { readCapped, writeAtomic, serialQueue } from "../fs-util";
 
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_RULES = 500;
@@ -121,7 +121,7 @@ function parseRules(text: string): readonly ApprovalRule[] {
 export class ApprovalStore {
   private rules: readonly ApprovalRule[] = [];
   private locked: string | null = "The saved approvals are not loaded yet.";
-  private pending: Promise<unknown> = Promise.resolve();
+  private readonly queue = serialQueue();
   private readonly file: string;
 
   constructor(dir: string) {
@@ -192,8 +192,6 @@ export class ApprovalStore {
       }
       await this.save(change());
     };
-    const result = this.pending.then(run, run);
-    this.pending = result.catch(() => undefined);
-    return result;
+    return this.queue(run);
   }
 }

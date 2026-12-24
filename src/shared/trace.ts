@@ -7,8 +7,10 @@
  */
 
 import { entryVersion, escapeTemplate, type LibraryStep, parseEntry, readNames, type RequestStep, unusedName } from "./library";
+import type { Write } from "./observed-write";
 import { fieldsOf, type Json, type RequestRef, type RequestSpec } from "./request";
 import { isSecretName } from "./secrets";
+import { decoded } from "./text";
 import { holdsCard, isCard, type RowCell } from "./target";
 
 export interface Trace {
@@ -22,6 +24,11 @@ export interface Trace {
   readonly blocked: string | null;
   /** The agent asked the user something, such as to sign in. */
   readonly needsUser: boolean;
+  /**
+   * For each step, the write that it was seen sending, as a step the user may save in its place, or
+   * why it cannot be one.
+   */
+  readonly writes?: readonly (Write | null)[];
 }
 
 /** A page and the tab it is in. Tabs are only compared. */
@@ -75,15 +82,6 @@ export const KEY_START =
 
 function addressOf(url: string): string {
   return url.split("#", 1)[0] ?? "";
-}
-
-export function decoded(text: string): string {
-  try {
-    return decodeURIComponent(text);
-  } catch {
-    // One broken escape must not hide the others.
-    return text.replace(/%([0-7][0-9a-f])/giu, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)));
-  }
 }
 
 /** Every string in a step, its element's included, each as it is. */
@@ -217,6 +215,7 @@ function written(step: LibraryStep, before: readonly LibraryStep[]): LibraryStep
 export class TraceRecorder {
   private readonly steps: LibraryStep[] = [];
   private readonly cells: (readonly RowCell[])[] = [];
+  private readonly writes = new Map<number, Write>();
   private reason: string | null = null;
   private needsUser = false;
   /** An action was sent and has not ended. */
@@ -247,7 +246,23 @@ export class TraceRecorder {
 
   trace(): Trace {
     const blocked = this.reason ?? (this.acting ? this.told(UNDER_WAY) : null);
-    return structuredClone({ steps: this.steps, rowCells: this.cells, blocked, needsUser: this.needsUser });
+    const writes = this.steps.map((_step, index) => this.writes.get(index) ?? null);
+    return structuredClone({ steps: this.steps, rowCells: this.cells, blocked, needsUser: this.needsUser, ...(this.writes.size === 0 ? {} : { writes }) });
+  }
+
+  /** The number of steps so far. */
+  get length(): number {
+    return this.steps.length;
+  }
+
+  /** What the step at `index` was seen sending. It is held to what any step of a file is. */
+  sent(index: number, write: Write | null): void {
+    if (write === null) {
+      this.writes.delete(index);
+      return;
+    }
+    const checked = "request" in write ? written(write.request, []) : null;
+    this.writes.set(index, checked !== null && "reason" in checked ? checked : write);
   }
 
   /** An action is about to be sent. One of `add`, `failed`, `uncertain` and `lost` tells its end. */
@@ -399,6 +414,10 @@ export class TraceRecorder {
     const last = this.steps.at(-1)?.do;
     // A click opens the same popup again. Who closed one, the page or the user, is not known.
     this.hasStrayed ||= last !== undefined && (this.memory.tabs.has(tab) || (last !== "click" && last !== "press"));
+    const opener = this.steps.at(-1);
+    if (!this.hasStrayed && !this.memory.tabs.has(tab) && (opener?.do === "click" || opener?.do === "press")) {
+      this.steps[this.steps.length - 1] = { ...opener, popup: true };
+    }
     this.front = tab;
     this.memory.tabs.add(tab);
     this.seen.clear();

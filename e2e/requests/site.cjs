@@ -29,6 +29,45 @@ const APP = html(
   `<meta name="csrf-token" content="${TOKEN}">`,
 );
 
+/** A page that asks for the list only once its button is clicked. */
+const BUTTON_PAGE = html(
+  `<h1>Orders</h1><button type="button">Refresh the list</button><p id="shown"></p><script>
+    document.querySelector("button").addEventListener("click", async () => {
+      const answer = await fetch("/api/orders?from=2026-01-01", {
+        headers: { "x-csrf-token": document.querySelector("meta[name=csrf-token]").content },
+      });
+      const { orders } = await answer.json();
+      document.getElementById("shown").textContent = orders.length + " listed";
+    });
+  </script>`,
+  `<meta name="csrf-token" content="${TOKEN}">`,
+);
+
+/** A page that orders by its button, and writes what the site answered. */
+const ORDER_PAGE = html(
+  `<h1>Basket</h1><button type="button">Order the item</button><p id="shown"></p><script>
+    document.querySelector("button").addEventListener("click", async () => {
+      const answer = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-csrf-token": document.querySelector("meta[name=csrf-token]").content },
+        body: JSON.stringify({ item: 7 }),
+      });
+      document.getElementById("shown").textContent = "Order " + (await answer.json()).id;
+    });
+  </script>`,
+  `<meta name="csrf-token" content="${TOKEN}">`,
+);
+
+/** A page whose button sends a request and never reads what comes back, which never ends. */
+const UNREAD_PAGE = html(
+  `<h1>Notes</h1><button type="button">Show more</button><p id="shown"></p><script>
+    document.querySelector("button").addEventListener("click", () => {
+      void fetch("/api/hold").then((answer) => { window.kept = answer; });
+      document.getElementById("shown").textContent = "Asked";
+    });
+  </script>`,
+);
+
 /** A page that follows a stream itself. */
 const STREAM_PAGE = html(`<h1>Stream</h1><script>fetch("/api/stream").then((answer) => answer.text());</script>`);
 
@@ -117,6 +156,19 @@ async function startSite() {
             ...(pathname === "/hostile.html" ? [`device_token=${DEVICE}; Path=/`] : []),
           ],
         });
+        return;
+      case "/button.html":
+        send(200, "text/html", BUTTON_PAGE, { "set-cookie": `session=${SESSION}; HttpOnly; Path=/` });
+        return;
+      case "/basket.html":
+        send(200, "text/html", ORDER_PAGE, { "set-cookie": `session=${SESSION}; HttpOnly; Path=/` });
+        return;
+      case "/unread.html":
+        send(200, "text/html", UNREAD_PAGE);
+        return;
+      case "/api/hold":
+        response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+        response.write("{");
         return;
       case "/stream.html":
         send(200, "text/html", STREAM_PAGE);

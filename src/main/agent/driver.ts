@@ -282,6 +282,7 @@ export function mayHaveHappened(error: unknown): boolean {
 
 export class CdpDriver implements BrowserDriver {
   readonly network: PageNetwork;
+  private readonly recorded: RecordedNetwork;
   private readonly recorder: RequestRecorder;
   /** What the secret fields held each time they were looked at, for as long as the tab: a request may hold it later. */
   private readonly typed = new Set<string>();
@@ -331,7 +332,8 @@ export class CdpDriver implements BrowserDriver {
       pageUrl: () => navigation.url(),
       secrets: () => this.pageSecrets(),
     };
-    this.network = new RecordedNetwork(this.recorder, deps, sender);
+    this.recorded = new RecordedNetwork(this.recorder, deps, sender);
+    this.network = this.recorded;
   }
 
   /**
@@ -350,6 +352,15 @@ export class CdpDriver implements BrowserDriver {
       // When it fails, the next look at the fields does it.
       this.looking(() => this.settled(async () => this.scan((await this.tracker.frames()).list))).catch(() => undefined);
     }
+  }
+
+  /** The tab is given up: what was recorded and learned of its pages, typed texts included, is dropped. */
+  discard(): void {
+    this.forget();
+    this.typed.clear();
+    this.secrets.clear();
+    this.recorder.takeSecrets();
+    this.recorded.forget();
   }
 
   currentUrl(): string {
@@ -720,16 +731,16 @@ export class CdpDriver implements BrowserDriver {
   }
 
   private async targetAt(at: Located): Promise<Target | null> {
-    return (await this.placedAt(at)).target;
+    return (await this.placedAt(at, true)).target;
   }
 
   /** The description of an element, when it fits it alone, and the text of the dialog it is in. */
-  private async placedAt(at: Located): Promise<{ readonly target: Target | null; readonly dialog?: string | null }> {
+  private async placedAt(at: Located, isRecorded = false): Promise<{ readonly target: Target | null; readonly dialog?: string | null }> {
     const { nodes, complete } = await this.describable();
     // After the tree: this also tells that the element is still in the same document.
     const dom = await this.domFacts(at);
     const node = nodeOf(nodes, at);
-    const target = !complete || dom === null || dom.secret || node === undefined ? null : targetOf(nodes, node);
+    const target = !complete || dom === null || dom.secret || node === undefined ? null : targetOf(nodes, node, { isRecorded });
     const text = node === undefined ? undefined : dialogText(nodes, node);
     const dialog = text === undefined ? {} : { dialog: text };
     if (target === null) {
@@ -1191,6 +1202,8 @@ export class CdpDriver implements BrowserDriver {
     const fields = new Map<string, Field>();
     let hidesText = false;
     const holds = this.isHeld ? null : this.holds;
+    // All are counted before any is read: reading each takes round trips to the page.
+    const found: { readonly sessionId: string; readonly frameId: string; readonly backendNodeId: number }[] = [];
     for (const root of frames.filter((frame) => frame.isSessionRoot)) {
       const { sessionId } = root;
       const document = await this.tracker.send<{ root: DomNode }>("DOM.getDocument", { depth: -1, pierce: true }, sessionId);
@@ -1207,17 +1220,20 @@ export class CdpDriver implements BrowserDriver {
         if (!holdsText(node)) {
           continue;
         }
-        if (fields.size >= MAX_FIELDS) {
+        if (found.length >= MAX_FIELDS) {
           throw new Refusal("the page has too many fields to be read safely");
         }
-        const frame = frames.find((one) => one.sessionId === sessionId && one.frameId === frameId);
-        if (frame === undefined) {
-          throw new Error("the page is changing: try again");
-        }
-        const field = await this.fieldAt(frame, node.backendNodeId);
-        if (field !== null) {
-          fields.set(keyOf(sessionId, node.backendNodeId), field);
-        }
+        found.push({ sessionId, frameId, backendNodeId: node.backendNodeId });
+      }
+    }
+    for (const { sessionId, frameId, backendNodeId } of found) {
+      const frame = frames.find((one) => one.sessionId === sessionId && one.frameId === frameId);
+      if (frame === undefined) {
+        throw new Error("the page is changing: try again");
+      }
+      const field = await this.fieldAt(frame, backendNodeId);
+      if (field !== null) {
+        fields.set(keyOf(sessionId, backendNodeId), field);
       }
     }
     if (!this.isHeld && holds === this.holds) {

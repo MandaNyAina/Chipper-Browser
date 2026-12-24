@@ -250,3 +250,16 @@ describe("limits and saving", () => {
     expect(await readFile(file)).toEqual(bytes);
   });
 });
+
+describe("all", () => {
+  it("lists nothing after the history is cleared, and nothing before it is read", async () => {
+    const store = new HistoryStore(join(await mkdtemp(join(tmpdir(), "chipper-all-")), "history.json"), () => false, () => undefined);
+    expect(store.all()).toEqual([]);
+    await store.load();
+    store.visit("https://a.test/", "A");
+    expect(store.all().map(({ url }) => url)).toEqual(["https://a.test/"]);
+    store.clear();
+    expect(store.all()).toEqual([]);
+    await store.flush();
+  });
+});

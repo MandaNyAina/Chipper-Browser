@@ -4,6 +4,7 @@
  * else. What its fields do not tell is in a hash: a rule never holds what is typed or sent. Pure.
  */
 
+import { UNKNOWN_SOURCE } from "./agent-policy";
 import { decide, type Destination, destinationOf, mayPay } from "./agent-policy";
 import type { ActionFacts, Amount, ApprovalRule, AskReason, ElementPlace, RequestRule } from "./agent-types";
 import { addressWithout, digest, fieldsOf, fingerprint, type Json, labelOf, type RequestRef, type RequestSpec, variableFields } from "./request";
@@ -192,6 +193,10 @@ function requestTarget(facts: ActionFacts, reason: AskReason, variable: readonly
 
 /** What a rule for this action is about, or `null` when none can say it. */
 function ruleTarget(facts: ActionFacts, reason: AskReason, variable: readonly string[]): RuleTarget | null {
+  // What could not be named cannot be approved once for all.
+  if (reason === "leaves-account" && facts.taintedOrigins.includes(UNKNOWN_SOURCE)) {
+    return null;
+  }
   const decision = decide(facts);
   // Decided again here, so a rule can never lift a refusal or another reason.
   if (decision.verdict !== "ask" || decision.reason !== reason) {

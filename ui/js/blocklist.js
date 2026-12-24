@@ -2,8 +2,8 @@
 //
 // Every op goes through window.cefQuery (injected only in this page's main frame; the
 // browser process accepts it only from the tab the toolbar opened for it). Each successful
-// reply is the whole list: {entries:[{pattern, enabled, httpOnly}], blocked, disabled,
-// locked, warning}. A failure carries a message for the person, shown under the field.
+// reply is the whole list: {entries:[{pattern, enabled}], blocked, disabled, locked,
+// adLists}. A failure carries a message for the person, shown under the field.
 // All text from the list is set with textContent.
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -18,13 +18,9 @@ const els = {
   add: $("#add"),
   error: $("#pattern-error"),
   errorText: $("#pattern-error-text"),
-  note: $("#pattern-note"),
-  noteText: $("#pattern-note-text"),
   list: $("#list"),
   empty: $("#empty"),
   adLists: $("#ad-lists"),
-  adStarter: $("#ad-starter"),
-  adDropped: $("#ad-dropped"),
 };
 
 let state = {
@@ -32,8 +28,7 @@ let state = {
   blocked: 0,
   disabled: 0,
   locked: null,
-  warning: null,
-  adLists: { starter: false, lists: [] },
+  adLists: { lists: [] },
 };
 let busy = false;
 
@@ -82,11 +77,6 @@ function clearError() {
   els.input.removeAttribute("aria-invalid");
 }
 
-function showNote(text) {
-  els.noteText.textContent = text || "";
-  els.note.hidden = !text;
-}
-
 // ------------------------------------------------------------------ render
 
 function renderRow(e) {
@@ -98,14 +88,6 @@ function renderRow(e) {
   pattern.className = "pattern";
   pattern.textContent = e.pattern;
   li.append(pattern);
-
-  if (e.httpOnly) {
-    const tag = document.createElement("span");
-    tag.className = "tag";
-    tag.textContent = "HTTP only";
-    tag.title = "WebSocket connections to this pattern are not blocked; only HTTP(S) requests are.";
-    li.append(tag);
-  }
 
   const status = document.createElement("span");
   status.className = "state";
@@ -152,12 +134,7 @@ const LIST_STATES = {
   active: "Active",
   failed: "Failed",
   pending: "Waiting",
-  off: "Not downloaded",
 };
-
-function megabytes(n) {
-  return n >= 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB";
-}
 
 /** The ad filter lists and which are active (all text set with textContent). */
 function renderAdLists() {
@@ -174,7 +151,6 @@ function renderAdLists() {
       const detail = document.createElement("span");
       detail.className = "ad-list-detail";
       const parts = [];
-      if (l.bytes) parts.push(megabytes(l.bytes));
       if (l.updated) parts.push("updated " + new Date(l.updated * 1000).toLocaleDateString());
       if (l.error) parts.push("last download failed");
       detail.textContent = parts.join(" \u00b7 ");
@@ -186,13 +162,6 @@ function renderAdLists() {
       return li;
     }),
   );
-  els.adStarter.hidden = !info.starter;
-  const dropped = Number(info.droppedRules) || 0;
-  els.adDropped.hidden = dropped === 0;
-  els.adDropped.textContent =
-    dropped === 1
-      ? "1 rule of these lists cannot be used by this browser's engine (it needs a feature the engine lacks) and was left out."
-      : dropped + " rules of these lists cannot be used by this browser's engine (they need a feature the engine lacks) and were left out.";
 }
 
 function render() {
@@ -210,11 +179,9 @@ function render() {
   els.add.disabled = !!why || busy;
 }
 
-/** Why editing is off ("" when it is on): this page was replaced, or the list is locked. */
+/** Why editing is off ("" when it is on): the list is locked. */
 function disabledReason() {
-  if (replaced) return REPLACED + " Use that tab to edit the list.";
-  if (state.locked) return String(state.locked) + " Adding and removing sites is turned off until it is fixed.";
-  return "";
+  return state.locked ? String(state.locked) + " Adding and removing sites is turned off until it is fixed." : "";
 }
 
 // ------------------------------------------------------------------ focus after an edit
@@ -236,22 +203,6 @@ function restoreFocus(t) {
   else if (!els.input.disabled) els.input.focus();
 }
 
-// ------------------------------------------------------------------ replaced
-
-/** Exactly the browser's message for a page another Blocklist tab took over. */
-const REPLACED = "This page was replaced by another Blocklist tab.";
-let replaced = false;
-
-function markReplaced() {
-  replaced = true;
-  clearError();
-  showNote(null);
-  render();
-}
-
-// Sent by the browser when another tab becomes the Blocklist tab.
-window.addEventListener("chipper:replaced", markReplaced);
-
 function apply(next) {
   if (next && typeof next === "object") {
     state = next;
@@ -265,15 +216,11 @@ async function run(msg, focusAfter) {
   busy = true;
   els.add.disabled = true;
   clearError();
-  showNote(null);
   try {
-    const next = await send(msg);
-    apply(next);
-    if (next && next.warning) showNote(String(next.warning));
+    apply(await send(msg));
     return true;
   } catch (e) {
-    if (e.message === REPLACED) markReplaced();
-    else showError(e.message);
+    showError(e.message);
     return false;
   } finally {
     busy = false;
@@ -322,6 +269,4 @@ window.addEventListener("focus", () => {
 });
 
 render();
-send({ op: "blocklist.list" }).then(apply, (e) =>
-  e.message === REPLACED ? markReplaced() : showError(e.message),
-);
+send({ op: "blocklist.list" }).then(apply, (e) => showError(e.message));

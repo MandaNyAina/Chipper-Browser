@@ -9,9 +9,10 @@
 import { randomUUID } from "node:crypto";
 import { lstat, readdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { UNKNOWN_SOURCE } from "../../shared/agent-policy";
 import { TOOL_NAMES } from "../../shared/agent-protocol";
 import type { Conversation, Step } from "../../shared/agent-types";
-import { readCapped, writeAtomic } from "../fs-util";
+import { readCapped, writeAtomic, serialQueue, isNotFound } from "../fs-util";
 
 const MAX_CONVERSATION_BYTES = 2 * 1024 * 1024;
 const MAX_MEMORY_BYTES = 64 * 1024;
@@ -33,15 +34,18 @@ export class AgentFilesError extends Error {
   }
 }
 
+/** The sites the conversations had been on when their notes were remembered. */
+export type NoteOrigins = Readonly<Pick<Conversation, "visitedOrigins" | "taintedOrigins">>;
+
+const NO_ORIGINS: NoteOrigins = { visitedOrigins: [], taintedOrigins: [] };
+/** Notes written before their origins were kept: they may hold what was read on an account. */
+const UNKNOWN_ORIGINS: NoteOrigins = { visitedOrigins: [], taintedOrigins: [UNKNOWN_SOURCE] };
+
 export interface ConversationSummary {
   readonly id: string;
   readonly title: string;
   readonly createdAt: string;
   readonly readable: boolean;
-}
-
-function isNotFound(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
 function checkId(id: string): string {
@@ -133,6 +137,11 @@ function parseConversation(json: string, id: string): Conversation {
   };
 }
 
+function parseOrigins(json: string): NoteOrigins {
+  const data = fields(JSON.parse(json));
+  return { visitedOrigins: list(data.visitedOrigins, text), taintedOrigins: list(data.taintedOrigins, text) };
+}
+
 /** One line of at most 60 characters, without the characters that reorder what is shown. */
 function titleOf(prompt: string): string {
   const oneLine = prompt.replace(/[\p{Cc}\p{Bidi_Control}\s]+/gu, " ").trim();
@@ -173,7 +182,7 @@ async function taken(path: string): Promise<boolean> {
 
 /** The files of the agent. Writes run one at a time. */
 export class AgentFiles {
-  private pending: Promise<unknown> = Promise.resolve();
+  private readonly queue = serialQueue();
 
   constructor(private readonly dir: string) {}
 
@@ -275,7 +284,15 @@ export class AgentFiles {
     }
   }
 
-  appendMemory(note: string): Promise<void> {
+  /**
+   * Where the notes come from: a conversation that is given them has been told what was read there.
+   * Notes written before this was kept have an unknown one. Throws if it cannot be known.
+   */
+  async memoryOrigins(): Promise<NoteOrigins> {
+    return (await this.memory()) === "" ? NO_ORIGINS : this.storedOrigins();
+  }
+
+  appendMemory(note: string, from: NoteOrigins): Promise<void> {
     return this.queue(async () => {
       const before = await this.memory();
       const separator = before === "" || before.endsWith("\n") ? "" : "\n";
@@ -283,8 +300,39 @@ export class AgentFiles {
       if (Buffer.byteLength(next) > MAX_MEMORY_BYTES) {
         throw new AgentFilesError("The agent's memory is full.");
       }
+      const known = await this.memoryOrigins();
+      const union = (key: keyof NoteOrigins): string[] => [...new Set([...known[key], ...from[key]])];
+      const origins = JSON.stringify({ visitedOrigins: union("visitedOrigins"), taintedOrigins: union("taintedOrigins") });
+      if (Buffer.byteLength(origins) > MAX_MEMORY_BYTES) {
+        throw new AgentFilesError("The agent's memory is full.");
+      }
+      // First: a note must never be there without where it comes from.
+      await writeAtomic(this.originsFile(), origins);
       await writeAtomic(this.memoryFile(), next);
     });
+  }
+
+  /** Removes every note, even ones that cannot be read: the user asked. */
+  clearMemory(): Promise<void> {
+    return this.queue(async () => {
+      // The notes first: they must never be there without where they come from.
+      for (const file of [this.memoryFile(), this.originsFile()]) {
+        await unlink(file).catch((error: unknown) => {
+          if (!isNotFound(error)) {
+            throw new AgentFilesError("The agent's memory could not be cleared.", { cause: error });
+          }
+        });
+      }
+    });
+  }
+
+  private async storedOrigins(): Promise<NoteOrigins> {
+    try {
+      const json = await readCapped(this.originsFile(), MAX_MEMORY_BYTES);
+      return json === null ? UNKNOWN_ORIGINS : parseOrigins(json);
+    } catch (cause) {
+      throw new AgentFilesError("The agent's memory could not be read.", { cause });
+    }
   }
 
   /** Writes a new report, never over an existing one. */
@@ -324,15 +372,13 @@ export class AgentFiles {
     return join(this.dir, "memory", "AGENTS.md");
   }
 
+  private originsFile(): string {
+    return join(this.dir, "memory", "origins.json");
+  }
+
   /** `null` when missing; throws when the file cannot be read or is not understood. */
   private async read(id: string): Promise<Conversation | null> {
     const json = await readCapped(this.conversationFile(id), MAX_CONVERSATION_BYTES);
     return json === null ? null : parseConversation(json, id);
-  }
-
-  private queue<T>(job: () => Promise<T>): Promise<T> {
-    const result = this.pending.then(job, job);
-    this.pending = result.catch(() => undefined);
-    return result;
   }
 }

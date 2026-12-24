@@ -4,14 +4,14 @@
  * anywhere, and no request (favicon or other) is made for it.
  *
  * Ported from `chipper-core::history` (recording rules, caps, search folding). Pruning keeps
- * the most recently visited pages; the Rust version ranks by "frecency", which this port
- * leaves for the suggestion list.
+ * the most recently visited pages; ranking for the address bar is in `shared/suggest`.
  *
  * Only plain web pages are recorded: http(s), no credentials in the URL, at most
  * {@link MAX_URL_BYTES} bytes, and nothing the blocklist lists. A file that cannot be read is
  * never overwritten: the store stays *unavailable* (no recording, no suggestions).
  */
 
+import { fold } from "../../shared/suggest";
 import { backUp, readCapped, writeAtomic } from "../fs-util";
 
 /** Most pages kept. */
@@ -72,10 +72,7 @@ export function cleanTitle(title: string): string {
   return Array.from(oneLine).slice(0, MAX_TITLE_CHARS).join("");
 }
 
-/** Lowercase, accents removed: what search compares. */
-export function fold(text: string): string {
-  return text.normalize("NFD").replace(/\p{M}+/gu, "").toLowerCase();
-}
+export { fold };
 
 function parseEntries(text: string, isBlocked: (url: string) => boolean): HistoryEntry[] | null {
   let data: unknown;
@@ -159,6 +156,11 @@ export class HistoryStore {
   /** How many pages are kept. */
   get total(): number {
     return this.entries.size;
+  }
+
+  /** Every page kept, for the address bar to rank. */
+  all(): HistoryEntry[] {
+    return this.available ? [...this.entries.values()] : [];
   }
 
   /** Records a visit. Returns `false` when the page may not be recorded. */

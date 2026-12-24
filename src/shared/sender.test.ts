@@ -77,3 +77,15 @@ describe("the agent panel and the settings page", () => {
     expect(tab("chipper://settings/")).toBe("settings-page");
   });
 });
+
+describe("the suggestion list's view", () => {
+  const list = (frameUrl: string, isMainFrame = true) => classifySender({ isToolbar: false, isPanel: false, isSuggest: true, frameUrl, isMainFrame });
+
+  it("is the only place the list page speaks from", () => {
+    expect(list("chipper://suggest/")).toBe("suggest-page");
+    expect(list("chipper://suggest/", false)).toBeNull();
+    expect(list("chipper://home/")).toBeNull();
+    expect(list("https://suggest/")).toBeNull();
+    expect(tab("chipper://suggest/")).toBeNull();
+  });
+});

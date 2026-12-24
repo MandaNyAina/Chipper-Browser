@@ -5,10 +5,12 @@
  */
 
 import { MAX_PAGE_TEXT_CHARS } from "../../shared/ax-snapshot";
+import { type Write, writeOf } from "../../shared/observed-write";
 import type { RequestRef, RequestSpec } from "../../shared/request";
-import { holdsAny, isSecretName, Masker, storedSecrets } from "../../shared/secrets";
+import { hideNamed, hideNamedPairs, holdsAny, isSecretName, Masker, storedSecrets } from "../../shared/secrets";
 import { showsCard } from "../../shared/target";
 import { clipText } from "../../shared/text";
+import { requestTexts } from "../../shared/trace";
 import type { Exchange, RequestRecorder } from "./request-recorder";
 import type { Answer, Answers, Prepared, RequestSender, SendOptions } from "./request-sender";
 
@@ -68,6 +70,13 @@ export interface PageNetwork {
   shown(answer: Answer, values: readonly string[]): Promise<ShownAnswer>;
   /** Whether one of these texts, about to be written in a file, holds a secret of the page or of the browser. `true` on doubt. */
   holdsSecret(texts: readonly string[]): Promise<boolean>;
+  /** Where the requests of the page are now. */
+  mark(): number;
+  /**
+   * The write that the page at `pageUrl` sent after an action done at `at`, from `mark`, as a step to
+   * save in its place. It is not sent. `null`: it sent none.
+   */
+  writeSince(mark: number, at: number, pageUrl: string): Promise<Write | null>;
   /** Before DevTools leaves the tab. `null`: nothing is on its way. No request is sent after. */
   stop(): Promise<void> | null;
 }
@@ -107,6 +116,8 @@ export interface NetworkDeps {
 }
 
 const SECRET = "[secret]";
+/** What a click sends, it sends within this time. */
+const SENT_WITHIN_MS = 3000;
 /** Longest wait for bodies still on their way from the browser. */
 const BODIES_MS = 2000;
 /** Values learned from what the pages store, at each read. */
@@ -136,6 +147,8 @@ export class RecordedNetwork implements PageNetwork {
   /** The values that are secrets by their name, too short ones for the mask among them. */
   private named: ReadonlySet<string> = new Set();
   private from: readonly string[] = [];
+  /** Values hidden in a body because of their name: a part asked for by itself has none. */
+  private readonly hidden = new Set<string>();
 
   constructor(
     private readonly recorder: RequestRecorder,
@@ -209,7 +222,7 @@ export class RecordedNetwork implements PageNetwork {
       url: this.address(url),
       contentType: this.text(contentType, MAX_NAME_CHARS),
       ...(isText ? this.body(text, "answer", notes, isPart) : { text: null, isCut: false }),
-      values: values.map((value) => this.body(value, "answer", notes)),
+      values: values.map((value) => (this.hidden.has(value) ? { text: SECRET, isCut: false } : this.body(value, "answer", notes))),
       note: notes.length === 0 ? null : [...new Set(notes)].join("; "),
       isMaskComplete: this.knowsStores,
     };
@@ -223,8 +236,45 @@ export class RecordedNetwork implements PageNetwork {
     return !this.knowsStores || texts.some((text) => this.named.has(text) || this.holdsTyped(text) || this.masker.holds(text) || showsCard(text));
   }
 
+  mark(): number {
+    return this.recorder.mark();
+  }
+
+  async writeSince(mark: number, at: number, pageUrl: string): Promise<Write | null> {
+    await this.bodies();
+    await this.learnNow();
+    const { origin } = new URL(pageUrl);
+    const until = at + SENT_WITHIN_MS;
+    const sent = this.recorder.sentSince(mark, origin, until);
+    const write = writeOf(sent, {
+      at,
+      loadedForm: this.recorder.loadedForm(mark, until),
+      secrets: {
+        refOf: (value) => {
+          const known = this.masker.refOf(value);
+          // `null` is a secret with no reference: it must not be taken for none.
+          const ref = this.holdsTyped(value) || (known === undefined && this.named.has(value)) ? null : known;
+          // A header that only the write had would not be there when it is replayed.
+          return ref?.ref === "header" && !this.recorder.sentHeaderBefore(mark, origin, ref.name, value) ? null : ref;
+        },
+        holds: (text) => this.named.has(text) || this.holdsTyped(text) || this.masker.holds(text) || showsCard(text),
+      },
+    });
+    if (write !== null && "request" in write && (!this.knowsStores || (await this.holdsSecret(requestTexts(write.request))))) {
+      return { reason: "it may send a secret that cannot be taken again from the page" };
+    }
+    return write;
+  }
+
   stop(): Promise<void> | null {
     return this.sender.stop();
+  }
+
+  /** Waits for the bodies on their way, for a while. */
+  private async bodies(): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([this.recorder.settled(), new Promise((resolve) => (timer = setTimeout(resolve, BODIES_MS)))]);
+    clearTimeout(timer);
   }
 
   /** The body of a request or of an answer. What is missing, and why, is added to `notes`. */
@@ -233,7 +283,8 @@ export class RecordedNetwork implements PageNetwork {
       notes.push(`the ${what} body holds a card number, or what was typed in a secret field: it is not shown`);
       return { text: null, isCut: false };
     }
-    const masked = isPart ? this.masker.maskPart(text, this.typed) : this.masker.mask(text);
+    const known = isPart ? this.masker.maskPart(text, this.typed) : this.masker.mask(text);
+    const masked = hideNamed(known, text, (value) => this.hidden.add(value));
     const cut = clipText(masked, MAX_PAGE_TEXT_CHARS);
     if (cut !== masked) {
       notes.push(`the ${what} body is cut`);
@@ -241,12 +292,20 @@ export class RecordedNetwork implements PageNetwork {
     return { text: cut, isCut: cut !== masked };
   }
 
+  /** Drops all that was recorded and learned. */
+  forget(): void {
+    this.masker = new Masker();
+    this.learned = new Set();
+    this.learnedChars = 0;
+    this.hidden.clear();
+    this.typed = [];
+    this.named = new Set();
+    this.recorder.clear();
+  }
+
   private forgetIfFull(): void {
     if (this.learned.size > MAX_LEARNED || this.learnedChars > MAX_LEARNED_CHARS) {
-      this.masker = new Masker();
-      this.learned = new Set();
-      this.learnedChars = 0;
-      this.recorder.clear();
+      this.forget();
     }
   }
 
@@ -267,9 +326,7 @@ export class RecordedNetwork implements PageNetwork {
   private async read(isWanted: (exchange: Exchange) => boolean): Promise<readonly Exchange[]> {
     this.from = [];
     this.forgetIfFull();
-    let timer: NodeJS.Timeout | undefined;
-    await Promise.race([this.recorder.settled(), new Promise((resolve) => (timer = setTimeout(resolve, BODIES_MS)))]);
-    clearTimeout(timer);
+    await this.bodies();
     // Taken before the secrets are read: what comes meanwhile could hold one that is not known yet.
     const isAllowed = (url: string): boolean => this.deps.isAllowed(url);
     const seen = this.recorder.exchanges().filter((one) => isAllowed(one.url) && isAllowed(one.documentUrl) && isWanted(one));
@@ -319,7 +376,7 @@ export class RecordedNetwork implements PageNetwork {
 
   /** A value that a request of ours takes to a site. What the model was already shown of an answer is no secret. */
   private learnSent(value: string, ref: RequestRef): void {
-    const isShown = ref.ref === "answer" && !this.holdsTyped(value) && !this.masker.holds(value);
+    const isShown = ref.ref === "answer" && !this.hidden.has(value) && !this.holdsTyped(value) && !this.masker.holds(value);
     if (value === "" || isShown) {
       return;
     }
@@ -370,7 +427,7 @@ export class RecordedNetwork implements PageNetwork {
   /** Its site is always told: a short text typed in a secret field may be a part of the name. */
   private address(url: string): string {
     const { origin } = new URL(url);
-    return this.holdsTyped(url.slice(origin.length, MAX_READ_CHARS)) ? `${this.masker.mask(origin)}/${SECRET}` : this.maskedText(url, MAX_VALUE_CHARS);
+    return this.holdsTyped(url.slice(origin.length, MAX_READ_CHARS)) ? `${this.masker.mask(origin)}/${SECRET}` : hideNamedPairs(this.maskedText(url, MAX_VALUE_CHARS));
   }
 
   private text(text: string, max = MAX_VALUE_CHARS): string {

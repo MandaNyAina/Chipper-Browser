@@ -2,7 +2,16 @@ import { describe, expect, it, vi } from "vitest";
 import { CoordinatorError } from "./agent/coordinator";
 import { type BridgeDeps, BridgeHandler } from "./bridge-handler";
 
-vi.mock("electron", () => ({}));
+const menus = vi.hoisted((): { label: string }[][] => []);
+
+vi.mock("electron", () => ({
+  Menu: {
+    buildFromTemplate: (template: { label: string }[]) => {
+      menus.push(template);
+      return { popup: () => undefined };
+    },
+  },
+}));
 
 const TAB = 7;
 
@@ -131,5 +140,112 @@ describe("the home page's agent ops", () => {
       }
     }
     expect(calls).toEqual([]);
+  });
+});
+
+describe("what a page may not do", () => {
+  function handler(overrides: object): { handler: BridgeHandler; logged: string[] } {
+    const logged: string[] = [];
+    const deps = { log: (message: string) => logged.push(message), ...overrides } as unknown as BridgeDeps;
+    return { handler: new BridgeHandler(deps), logged };
+  }
+
+  it("names a tab that is not there", async () => {
+    const { handler: bridge } = handler({ tabs: { has: () => false } });
+    expect(await bridge.handle("toolbar", null, JSON.stringify({ op: "tab.close", id: 3 }))).toEqual({ ok: false, message: "no such tab" });
+  });
+
+  it("is not told what went wrong inside, and neither is the log", async () => {
+    const { handler: bridge, logged } = handler({
+      tabs: {
+        openInternal: () => {
+          throw new TypeError("/Users/someone/secret");
+        },
+      },
+    });
+    expect(await bridge.handle("toolbar", null, JSON.stringify({ op: "history.open" }))).toEqual({ ok: false, message: "internal error" });
+    expect(logged).toEqual(["bridge: internal error (TypeError)"]);
+  });
+
+  it("cannot make something without a tab go somewhere", async () => {
+    const { handler: bridge } = handler({});
+    expect(await bridge.handle("home-page", null, JSON.stringify({ op: "home.go", mode: "search", text: "x" }))).toEqual({ ok: false, message: "not allowed" });
+  });
+});
+
+describe("the blocklist page", () => {
+  it("gets the whole state after an edit, once the tabs it covers are closed", async () => {
+    const calls: string[] = [];
+    const deps = {
+      tabs: { closeBlockedTabs: () => calls.push("close") },
+      blocklist: {
+        add: (pattern: string) => Promise.resolve(void calls.push(`add ${pattern}`)),
+        list: () => [{ pattern: "a.test", enabled: true }, { pattern: "b.test", enabled: false }],
+        lockedReason: null,
+      },
+      ads: { info: () => ({ lists: [] }) },
+    } as unknown as BridgeDeps;
+    const reply = await new BridgeHandler(deps).handle("blocklist-page", 1, JSON.stringify({ op: "blocklist.add", pattern: "a.test" }));
+    expect(calls).toEqual(["add a.test", "close"]);
+    expect(reply.ok && JSON.parse(reply.value)).toEqual({
+      entries: [{ pattern: "a.test", enabled: true }, { pattern: "b.test", enabled: false }],
+      blocked: 1,
+      disabled: 1,
+      locked: null,
+      adLists: { lists: [] },
+    });
+  });
+});
+
+describe("the bookmarks menu", () => {
+  it("shortens a long title without cutting a character in two", async () => {
+    const deps = { tabs: {}, appWindow: {}, bookmarks: { list: () => [{ title: "\u{1F600}".repeat(80), url: "https://a.test/" }] } } as unknown as BridgeDeps;
+    await new BridgeHandler(deps).handle("toolbar", null, JSON.stringify({ op: "bookmark.menu", x: 1, y: 1 }));
+    expect(menus.at(-1)?.[0]?.label).toBe(`${"\u{1F600}".repeat(69)}…`);
+  });
+});
+
+describe("the list under the address bar", () => {
+  function listSetup() {
+    const calls: unknown[][] = [];
+    const record =
+      (name: string) =>
+      (...args: unknown[]): void => {
+        calls.push([name, ...args]);
+      };
+    const deps = {
+      tabs: { has: () => true },
+      history: { clear: record("clear"), delete: record("delete"), recent: () => [], total: 0 },
+      suggestions: {
+        suggest: (op: { text: string }) => `rows for ${op.text}`,
+        select: record("select"),
+        hide: record("hide"),
+        close: record("close"),
+        pick: record("pick"),
+      },
+      log: record("log"),
+    } as unknown as BridgeDeps;
+    const handler = new BridgeHandler(deps);
+    const send = (sender: Parameters<BridgeHandler["handle"]>[0], message: object) => handler.handle(sender, null, JSON.stringify(message));
+    return { calls, send };
+  }
+
+  it("follows the toolbar, and takes a press from the list only", async () => {
+    const { calls, send } = listSetup();
+    expect(await send("toolbar", { op: "history.suggest", text: "ex", x: 1, y: 2, width: 3 })).toEqual({ ok: true, value: "rows for ex" });
+    await send("toolbar", { op: "history.select", index: 1 });
+    await send("toolbar", { op: "history.hide" });
+    await send("suggest-page", { op: "history.pick", index: 0 });
+    expect(calls).toEqual([["select", 1], ["hide"], ["pick", 0]]);
+    expect(await send("toolbar", { op: "history.pick", index: 0 })).toMatchObject({ ok: false });
+    expect(await send("suggest-page", { op: "history.suggest", text: "ex", x: 1, y: 2, width: 3 })).toMatchObject({ ok: false });
+    expect(await send("home-page", { op: "history.suggest", text: "ex", x: 1, y: 2, width: 3 })).toMatchObject({ ok: false });
+  });
+
+  it("drops the rows when history is forgotten", async () => {
+    const { calls, send } = listSetup();
+    await send("history-page", { op: "history.clear" });
+    await send("history-page", { op: "history.delete", url: "https://a.test/" });
+    expect(calls).toEqual([["clear"], ["close"], ["delete", "https://a.test/"], ["close"]]);
   });
 });

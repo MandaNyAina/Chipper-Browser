@@ -15,8 +15,9 @@ interface Waiting<T> {
 
 export interface PendingApproval extends Waiting<boolean> {
   readonly request: ApprovalRequest;
-  readonly facts: ActionFacts;
-  readonly reason: AskReason;
+  /** `null`: not an action of a page, so it cannot be answered with "Always". */
+  readonly facts: ActionFacts | null;
+  readonly reason: AskReason | null;
   /** An "Always" is being saved. */
   saving: boolean;
 }
@@ -25,6 +26,16 @@ export interface PendingQuestion extends Waiting<string> {
   readonly id: string;
   readonly text: string;
 }
+
+/** Of a run that a program connected over MCP drives. */
+export interface ExternalRun {
+  /** Its tab, apart from that of an entry it replays. */
+  tab(): AgentTab | null;
+  stop(): void;
+}
+
+/** A question of the browser that is not about an action of a page. */
+export type Consent = Pick<ApprovalRequest, "reason" | "action" | "site" | "context">;
 
 export class Run implements RunControl {
   readonly id = globalThis.crypto.randomUUID();
@@ -41,6 +52,12 @@ export class Run implements RunControl {
   approval: PendingApproval | null = null;
   asked: PendingQuestion | null = null;
   readonly doubted: ActionFacts[] = [];
+  external: ExternalRun | null = null;
+  /** Told on every question, before the rest. */
+  readonly preface: string[] = [];
+  /** The program no longer waits for the call under way: whatever it would ask is refused. */
+  cancelled = false;
+  readonly readAccounts = new Set<string>();
   private stored: Conversation | null = null;
   private readonly end = new AbortController();
   private paused = false;
@@ -143,7 +160,29 @@ export class Run implements RunControl {
 
   async approve(call: Action, look: Look, reason: AskReason, mayBeDone: boolean): Promise<boolean> {
     const request = requestFor(globalThis.crypto.randomUUID(), call, look, reason, { rulesWork: this.rulesWork(), mayBeDone, within: this.within });
-    const { facts } = look;
+    return this.ask({ ...request, context: [...this.preface, ...request.context] }, look.facts, reason);
+  }
+
+  /** A Yes or a No, never an "Always". */
+  confirm(consent: Consent): Promise<boolean> {
+    const request: ApprovalRequest = {
+      ...consent,
+      context: [...this.preface, ...consent.context],
+      id: globalThis.crypto.randomUUID(),
+      label: "",
+      canRemember: false,
+      needsMaximum: false,
+      covers: [],
+      total: null,
+      request: null,
+    };
+    return this.ask(request, null, null);
+  }
+
+  private async ask(request: ApprovalRequest, facts: ActionFacts | null, reason: AskReason | null): Promise<boolean> {
+    if (this.cancelled) {
+      return false;
+    }
     try {
       return await this.wait<boolean>((settle) => {
         this.approval = { request, facts, reason, saving: false, settle };
@@ -156,6 +195,9 @@ export class Run implements RunControl {
   }
 
   async question(text: string): Promise<string> {
+    if (this.cancelled) {
+      return "";
+    }
     try {
       return await this.wait<string>((settle) => {
         this.asked = { id: globalThis.crypto.randomUUID(), text, settle };

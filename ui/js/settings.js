@@ -84,6 +84,32 @@ function renderRules() {
   );
 }
 
+function renderMemory() {
+  const { memory } = state;
+  const notes = memory?.notes ?? 0;
+  $("memory-count").textContent =
+    memory === null ? "The memory cannot be read." : notes === 0 ? "Nothing is remembered." : notes === 1 ? "1 line is remembered." : `${notes} lines are remembered.`;
+  $("memory-unknown").hidden = memory?.isUnknown !== true;
+  confirmClear(false);
+  $("clear-memory").disabled = memory !== null && notes === 0;
+}
+
+/** Deleting is asked twice. */
+function confirmClear(isAsking) {
+  $("clear-memory").hidden = isAsking;
+  $("clear-memory-yes").hidden = !isAsking;
+  $("clear-memory-no").hidden = !isAsking;
+}
+
+function renderMcp() {
+  const { enabled, command, problem } = state.mcp;
+  $("mcp-on").checked = enabled;
+  $("mcp-on").disabled = state.lockedReason !== null;
+  $("mcp-how").hidden = !enabled || problem !== null;
+  $("mcp-command").textContent = command;
+  if (problem !== null) status("mcp-status", problem, true);
+}
+
 function apply(next) {
   state = next;
   const locked = state.lockedReason !== null;
@@ -101,6 +127,8 @@ function apply(next) {
   for (const id of [...FIELDS, ...SECRETS, "save", "accounts", "save-accounts"]) $(id).disabled = locked;
   showProvider();
   renderRules();
+  renderMemory();
+  renderMcp();
 }
 
 async function load() {
@@ -168,11 +196,46 @@ $("accounts-form").addEventListener("submit", async (event) => {
   }
 });
 
+$("mcp-on").addEventListener("change", async () => {
+  const enabled = $("mcp-on").checked;
+  status("mcp-status", "");
+  try {
+    apply(await send({ op: "settings.mcp", enabled }));
+    if (state.mcp.problem === null) status("mcp-status", enabled ? "Programs can connect." : "Off: nothing can connect.");
+  } catch (error) {
+    $("mcp-on").checked = !enabled;
+    status("mcp-status", error.message, true);
+  }
+});
+
+$("clear-memory").addEventListener("click", () => {
+  confirmClear(true);
+  status("memory-status", "Delete every note? This cannot be undone.");
+  $("clear-memory-no").focus();
+});
+
+$("clear-memory-no").addEventListener("click", () => {
+  confirmClear(false);
+  status("memory-status", "");
+  $("clear-memory").focus();
+});
+
+$("clear-memory-yes").addEventListener("click", async () => {
+  try {
+    apply(await send({ op: "settings.clear_memory" }));
+    status("memory-status", "Memory cleared.");
+  } catch (error) {
+    status("memory-status", error.message, true);
+  }
+});
+
 $("rules-h").tabIndex = -1;
 
 // "Always" answers given meanwhile show up when the user comes back to this tab.
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) load();
 });
+// Also when the tab is opened again: a window behind others stays "hidden", so only the focus tells.
+window.addEventListener("focus", () => load());
 
 load();

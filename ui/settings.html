@@ -80,6 +80,30 @@
     </form>
   </section>
 
+  <section aria-labelledby="memory-h">
+    <h2 id="memory-h">Memory</h2>
+    <p>Notes you let the agent keep. They are sent to the model provider with each new task.</p>
+    <p id="memory-count" class="muted"></p>
+    <p id="memory-unknown" class="muted" hidden>Some notes were saved before Chipper recorded where they came from. The agent therefore asks before anything goes to a site, until the memory is cleared.</p>
+    <div class="actions">
+      <button id="clear-memory" class="btn-quiet" type="button">Clear memory…</button>
+      <button id="clear-memory-yes" class="btn" type="button" hidden>Delete all notes</button>
+      <button id="clear-memory-no" class="btn-quiet" type="button" hidden>Cancel</button>
+      <p id="memory-status" class="status" role="status" aria-live="polite"></p>
+    </div>
+  </section>
+
+  <section aria-labelledby="mcp-h">
+    <h2 id="mcp-h">External programs (MCP)</h2>
+    <p id="mcp-help">Lets a program of this Mac, such as Claude Code, drive a tab of its own, record tests and export them. Any program running under your macOS account can then connect. It asks you in this window before it sends, buys or deletes, and before it reads one of your accounts.</p>
+    <label class="check"><input id="mcp-on" type="checkbox" aria-describedby="mcp-help"> Allow programs to connect</label>
+    <div id="mcp-how" hidden>
+      <p>Connect Claude Code with this command:</p>
+      <p><code id="mcp-command"></code></p>
+    </div>
+    <p id="mcp-status" class="status" role="status" aria-live="polite"></p>
+  </section>
+
   <section aria-labelledby="rules-h">
     <h2 id="rules-h">Allowed without asking</h2>
     <p>Actions you answered with “Always”. Each covers that same action and no other, payments and deletions included. For a button, whatever it sends; for a request, only the fields listed may change.</p>

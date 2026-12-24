@@ -17,6 +17,7 @@ import { cookieValues, isSecretName } from "../../shared/secrets";
 export const OWN_FRAGMENT = "#chipper-";
 
 const MAX_REQUESTS = 200;
+const MAX_FORMS = 20;
 /** A larger body is not kept, nor asked for. */
 export const MAX_BODY_BYTES = 512 * 1024;
 /** Bodies on their way from the browser: more, and the next ones are not asked for. */
@@ -90,6 +91,8 @@ interface Entry extends Exchange {
   readonly isHop: boolean;
   /** The browser joined cookies to it. */
   hasCookies: boolean;
+  /** In ms since the epoch. */
+  readonly startedAt: number;
 }
 
 /** What is kept of the headers as they were sent. */
@@ -109,6 +112,8 @@ interface Begun {
   readonly requestId: string;
   readonly documentURL: string;
   readonly type?: string;
+  /** In seconds since the epoch. */
+  readonly wallTime?: number;
   readonly redirectResponse?: Answer;
   readonly request: {
     readonly url: string;
@@ -168,6 +173,8 @@ export class RequestRecorder {
   private readonly secrets = new Map<string, RequestRef | null>();
   private isHeld = false;
   private nextId = 1;
+  /** The forms that were sent to load a page: they are not requests of the page's scripts. */
+  private forms: { readonly id: number; readonly startedAt: number }[] = [];
 
   constructor(
     private readonly ask: Ask,
@@ -258,6 +265,35 @@ export class RequestRecorder {
     });
   }
 
+  /** Where the requests are now, to ask later what came after. */
+  mark(): number {
+    return this.nextId;
+  }
+
+  /** What the page at `origin` itself sent from `mark` on, and began by `until`. */
+  sentSince(mark: number, origin: string, until: number): readonly Exchange[] {
+    return this.entries.filter(
+      (entry) => Number(entry.id.slice(1)) >= mark && !entry.isHop && entry.startedAt <= until && originOf(entry.documentUrl) === origin,
+    );
+  }
+
+  /** Whether a form that loads a page was sent from `mark` on. */
+  loadedForm(mark: number, until: number): boolean {
+    return this.forms.some(({ id, startedAt }) => id >= mark && startedAt <= until);
+  }
+
+  /** Whether the page at `origin` was sending this header there before `mark`, by a request that only reads. */
+  sentHeaderBefore(mark: number, origin: string, name: string, value: string): boolean {
+    return this.entries.some(
+      (entry) =>
+        Number(entry.id.slice(1)) < mark &&
+        !entry.isHop &&
+        (entry.method === "GET" || entry.method === "HEAD") &&
+        originOf(entry.documentUrl) === origin &&
+        valueOf(entry.requestHeaders, name) === value,
+    );
+  }
+
   /** The secrets in the headers seen since the last call. */
   takeSecrets(): readonly HeaderSecret[] {
     const taken = [...this.secrets].map(([value, ref]) => ({ value, ref }));
@@ -267,6 +303,7 @@ export class RequestRecorder {
 
   clear(): void {
     this.entries = [];
+    this.forms = [];
     this.open.clear();
     this.unsized.clear();
   }
@@ -316,7 +353,7 @@ export class RequestRecorder {
     return origin === null ? [] : this.entries.filter((entry) => !entry.isHop && originOf(entry.documentUrl) === origin);
   }
 
-  private begin({ requestId, documentURL, type, request, redirectResponse }: Begun): void {
+  private begin({ requestId, documentURL, type, request, redirectResponse, wallTime }: Begun): void {
     const before = this.open.get(requestId);
     this.open.delete(requestId);
     this.unsized.get(requestId)?.notes.push(UNSIZED);
@@ -333,6 +370,11 @@ export class RequestRecorder {
       return;
     }
     this.learn(request.headers, true);
+    const startedAt = wallTime === undefined ? Date.now() : wallTime * 1000;
+    if (type === "Document" && request.method !== "GET" && redirectResponse === undefined) {
+      this.forms = [...this.forms.slice(1 - MAX_FORMS), { id: this.nextId++, startedAt }];
+      return;
+    }
     // A document without an address of its own could not be told from the account it may show.
     if ((type !== "XHR" && type !== "Fetch") || originOf(request.url) === null || originOf(documentURL) === null) {
       return;
@@ -354,6 +396,7 @@ export class RequestRecorder {
       received: 0,
       isHop: redirectResponse !== undefined,
       hasCookies: early?.hasCookies === true,
+      startedAt,
     };
     this.entries.push(entry);
     this.open.set(requestId, entry);

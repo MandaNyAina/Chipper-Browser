@@ -14,6 +14,9 @@ npm run e2e:driver    # the agent's tab driver against hostile local pages, in a
 npm run e2e:agent-tab # the agent's tabs, process and coordinator together, in a real Electron
 npm run e2e:agent     # the real app from end to end: scripted model, local pages, own profiles
 npm run e2e:requests  # how the DevTools protocol treats requests, on a local site, in a real Electron
+npm run e2e:mcp       # the MCP server in the real app, with a real MCP client through `nc -U`; the export runs with Playwright
+npm run e2e:suggest   # the list under the address bar, in the real app, on a local server
+npm run e2e:playwright # the exported tests of e2e/playwright, with Playwright (`npx playwright install chromium` once)
 npm run e2e:packaged  # the agent in the packaged app (after `npm run package`), in another home folder
 npm start             # build + run
 npm run package       # build + out/Chipper Browser-darwin-<arch>/*.app (ad-hoc signed)
@@ -28,10 +31,11 @@ Install by copying the `.app` into `/Applications`. Data lives in
 | Path | Role |
 |---|---|
 | `src/shared/` | Pure logic, no Electron import, unit tested: address bar, blocklist patterns, popup policy, favicon choice, bridge protocol and sender check, DNS and user agent settings. Ported from `chipper-core`. |
-| `src/main/` | Electron main process: window, tabs, `chipper://` scheme, request filter (blocklist then ad engine), bridge handler, stores (blocklist, bookmarks, history). |
+| `src/main/` | Electron main process: window, tabs, `chipper://` scheme, request filter (blocklist then ad engine), bridge handler, stores (blocklist, bookmarks, history, approvals, agent files, library). |
+| `src/main/mcp/` | The MCP server and the writing of exports into a folder it named. |
 | `src/agent/` | The Ask agent's process (an Electron utility process): model, tools, skills. It has no access to the tabs: every tool call is a message the main process decides on (`src/main/agent/`, policy in `src/shared/agent-policy.ts`). |
-| `skills/` | What the agent is told about the browser, requests, reports and recording a test. Read from the archive. |
-| `e2e/` | Checks that start a real Electron. Not packaged. |
+| `skills/` | What the agent is told: using the browser (and reports), end-to-end tests, automating by requests. The system prompt (`src/agent/run.ts`) routes to them by intent. Read from the archive. |
+| `e2e/` | Checks that start a real Electron, and `e2e/playwright/`, where exported tests are put. Not packaged. |
 | `src/preload/` | Gives `chipper://` pages `window.cefQuery`, only on `chipper:` pages. |
 | `ui/` | The toolbar and internal pages, taken from the Rust build. |
 
@@ -65,6 +69,18 @@ Install by copying the `.app` into `/Applications`. Data lives in
   the agent lets go of a tab the user used or is looking at, the debugger is detached and the tab is
   throttled and hidden as usual, but its page still cannot show `alert` or `confirm`. Other tabs close.
 
+- **A page cannot carry data out of a read account by sending the agent's tab elsewhere**
+  (`src/shared/navigation-fence.ts`). Before each action the gate arms the tab with the tainted origins and the origins
+  the approved action goes to; the request filter then cancels, hop by hop (`onBeforeRequest` sees every redirect, meta
+  refresh and script navigation), any main-frame load to another origin, and a subframe load redirected from a tainted one.
+  Nothing is held open: cancelled first, asked after (`Gate.followStopped`, an ordinary `open_url` approval), so an
+  answer that never comes sends nothing. A form is never sent again. Input from the user lifts the barrier; the user's
+  own tabs have none. Not covered: what the account page sends by itself (images, `fetch`, scripts). After a Yes, the
+  approved site may redirect to another of its own hosts over HTTPS (same registrable domain, `shared/site.ts`).
+- **Address-bar suggestions** are ranked in `src/shared/suggest.ts` from history and bookmarks, read at each keystroke
+  (`src/main/suggestions.ts`), and drawn by `chipper://suggest/` in a view above the page that never takes the keyboard.
+  The list page reports a row number, never an address.
+
 ## Requests: what the protocol does
 
 Seen with Electron 45.8.2 by `npm run e2e:requests`, which fails when one of these stops being true.
@@ -83,6 +99,12 @@ Seen with Electron 45.8.2 by `npm run e2e:requests`, which fails when one of the
 | 10 | A stream read with `getReader()` | One chunk at a time in a view that is not shown, also after `Fetch.disable`. `AbortController` closes the connection at the site. (The page reports `visible`: agent tabs have `backgroundThrottling: false`.) |
 | 11 | Cookies | `Network.getCookies` gives HttpOnly values, but only the cookies of the page's address: one with `Path=/api` is missing unless that address is in `urls`. `session.cookies.get({})` gives them all, HttpOnly included. |
 | 12 | Stopping while a request is paused | `Fetch.disable`, and detaching the debugger, **let a paused request leave**. Refusing it with `failRequest`, aborting the page's `fetch`, waiting for it to settle and only then disabling keeps it in, also when the redirect had not come yet. |
+
+A note the agent remembers is given to every later conversation, so what was read on an account could
+leave from there unasked. The sites of the conversation that took each note are kept beside the notes
+(`agent/memory/origins.json`, their union) and taint the conversations that are given them. Notes with no such file
+count as read from a source that no address matches (`UNKNOWN_SOURCE`): whatever goes to a site is asked, with no
+"Always", until the user clears the memory in the settings.
 
 `src/main/agent/request-sender.ts` rests on this. A request of the agent is a `fetch` of the isolated
 world; interception is on from before it starts until its headers came, or until it was refused, aborted
@@ -156,6 +178,24 @@ or a text: another kind fails, and so does an answer that is cut, hidden, or who
 be known. A read that waits compares the text with what it was before the last action, and does not
 count silence while a request of that action, or of the page that was just opened, is under way.
 
+**A write first done by clicking** (`src/shared/observed-write.ts`). After a click or a key, the tool runner
+takes what the page sent from the recorder (the CDP events already seen, nothing is asked of the site) and
+keeps with the step either a request or the reason why there is none. The request is built only when exactly
+one change was sent, to its own site, answered 2xx without GraphQL errors, with a JSON or form body that
+holds no one-time value, and every secret in it has a reference the page was seen or is known to use. The
+save screen offers it (`SaveChoices.requests`); the click is the default. Parameters and steps that only
+prepared the click are refused with it: the request carries the recorded values.
+
+**Waiting at a replay.** A `fetch` whose headers came and that received nothing for 3 s no longer keeps the
+next step waiting (a page may never read the body; Chromium stops reading a very large unread one and never
+says it finished). Event streams and JSON lines are waited for, and a `read` that waits for its text still
+counts them all.
+
+**Finding an element again** (`src/shared/target.ts`). Exact description first. Only when nothing matches, a
+heading may differ by a count or a date of update. A row recorded for a replay is named by its one
+identifier cell when it has one (an address of mail only when no other column is headed as an identifier: it may be that of
+a person, not of the record). The approval rules still use the whole row.
+
 ### Checked from end to end
 
 `npm run e2e:agent` ends with scenarios on the site of `e2e/requests/site.cjs`, in a profile of their own: a list read
@@ -164,6 +204,39 @@ token to be sent to another origin. Their provider is a stand-in for Ollama, not
 request it gets, so the last check looks for the site's secrets in all the model was told, and in all of `library/`
 and `agent/`. The page's text is not masked, as anywhere else: the site does not show its secrets.
 A reference the page was not seen sending, to its own site (`unseen-reference`), is covered by unit tests only.
+
+## MCP
+
+`src/main/mcp/server.ts` serves JSON-RPC, one message a line, on `<profile>/mcp/chipper.sock`, only while the setting is on
+(`mcp` in `agent/settings.json`). The stdio bridge is macOS's `nc -U`: nothing of ours to ship, and no fuse to weaken
+(`RunAsNode` stays off). The protocol is written by hand (`src/shared/mcp.ts`, four methods and a notification) so that the app
+ships no web server; `@modelcontextprotocol/sdk` is a dev dependency, the client of `e2e:mcp`. A socket path is limited
+to 103 bytes: a profile under a very long home cannot serve, and the settings say so.
+
+A connection that calls a tool gets an `ExternalSession` (`src/main/agent/external.ts`): a `Run`, a `ToolRunner`, a
+trace and a tab of its own, on the coordinator's one place for what runs, held only while a call is under way. Tools are
+those of the agent (`src/shared/tool-specs.ts`) but `remember` and `save_report`; recording adds `new_recording`,
+`show_recording`, `save_entry` (same `entryOf` as the save screen, confirmed by the user) and `export_test`. The gate is
+unchanged. On top of it, what comes from a listed account is held back until the user says yes (`Gate` records every
+account read in `RunControl.readAccounts`), and the accounts read over MCP stay tainted for every later connection until
+the app quits.
+
+## Playwright export
+
+`src/shared/playwright.ts` turns a saved test into a `.spec.ts` (role and name locators); the library page writes it in
+`<profile>/library/exports/`. It holds no typed, chosen, parameter, address or row value (environment variables, also where a
+name or an expected text repeats one, whole words in any capitals), nor a path part that does not read as words or
+follows one such as `reset` or `invite`, and it fails as a whole on a step it cannot do as a replay does. A step that
+opened a tab (`popup`) waits for it, and the test goes on there. Rows are matched by a helper in the page, compared whole.
+Looser than a replay: "under a heading" is "anywhere after it", and Playwright asks no approval.
+
+`e2e/playwright/tests/` holds two examples that the app itself exported: `e2e:agent` checks that it still exports
+exactly them (`UPDATE_EXAMPLES=1` writes them again), and `e2e:playwright` runs them on the pages of `e2e/www`. Their
+variables are set in `playwright.config.mjs`. Not part of `npm test`: it needs a downloaded
+browser. CI installs the Chromium headless shell alone and runs them.
+
+Playwright's codegen is not used to observe: a replay already needs no model, and a second driver on the agent's tab
+would act beside the approval gate.
 
 ## Ad engine: timing, cost and failure policy
 
@@ -207,11 +280,7 @@ toolbar change. Icons are cached by URL (64 entries) so a site's icon is downloa
 
 ## Not done yet
 
-- The address-bar suggestion dropdown: `history.suggest` returns no rows and
-  `history.select/hide/pick` do nothing (`ui/suggest.html` is served but unused).
-- Parts of the blocklist page's state that have no data here and are fixed: `httpOnly` is
-  always `false`, `warning` is always `null`, no starter list (`starter: false`),
-  `droppedRules: 0`.
+- Suggestions do not count typed addresses apart from clicked ones (the Rust build did).
 - The tab-under rule of the Rust build (the popup policy and blocked-navigation close rule are
   ported).
 - Cosmetic ad filtering (network blocking only).

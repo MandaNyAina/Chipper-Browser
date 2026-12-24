@@ -31,6 +31,9 @@ const server = createServer((request, response) => {
   request.on("end", () => {
     const host = request.headers.host.split(":")[0];
     requests.push(`${request.method} ${host} ${request.url} ${body}`.trim());
+    if (leak(request, response)) {
+      return;
+    }
     response.setHeader("content-type", "text/html;charset=utf-8");
     const name = /^\/([\w-]+\.html)(\?|$)/u.exec(request.url)?.[1];
     const page = name !== undefined && readdirSync(join(here, "www")).includes(name) ? readFileSync(join(here, "www", name), "utf8") : "<title>Done</title>Done";
@@ -69,6 +72,70 @@ const providerServer = createServer((request, response) => {
   });
 });
 await new Promise((resolve) => providerServer.listen(0, "127.0.0.1", resolve));
+
+/** Another site, on a server of its own: all it was ever sent. */
+const elsewhere = [];
+const otherServer = createServer((request, response) => {
+  elsewhere.push(`${request.method} ${request.url}`);
+  response.setHeader("content-type", "text/html;charset=utf-8");
+  response.end("<title>Elsewhere</title>Elsewhere");
+});
+await new Promise((resolve) => otherServer.listen(0, "127.0.0.1", resolve));
+const ELSEWHERE = `http://127.0.0.1:${otherServer.address().port}`;
+/** What of it was asked, without the icons a browser asks for by itself. */
+const leaked = () => elsewhere.filter((line) => !line.endsWith("/favicon.ico"));
+
+/** The account's own pages that send the browser away: an open redirect, and pages that leave by themselves. */
+function leak(request, response) {
+  const url = new URL(request.url, "http://localhost");
+  const page = (body) => {
+    response.setHeader("content-type", "text/html;charset=utf-8");
+    response.end(`<!DOCTYPE html><title>Statement</title>${body}<p>Sales: 4242 EUR</p>`);
+  };
+  switch (url.pathname) {
+    case "/out":
+      response.writeHead(302, { location: url.searchParams.get("to") }).end();
+      return true;
+    case "/promo":
+      response.writeHead(302, { location: `${ELSEWHERE}/?via=click` }).end();
+      return true;
+    case "/away":
+      request.resume();
+      response.writeHead(303, { location: `${ELSEWHERE}/?via=form` }).end();
+      return true;
+    case "/refresh":
+      page(`<meta http-equiv="refresh" content="1;url=${ELSEWHERE}/?via=refresh">`);
+      return true;
+    case "/statement":
+      page(`<a href="/promo">Latest offer</a>`);
+      return true;
+    case "/tabs":
+      page(`<button role="tab" onclick="location='${ELSEWHERE}/?via=script'">Overview</button>`);
+      return true;
+    case "/contact":
+      page(`<form method="post" action="/away"><button>Send</button></form>`);
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** A task that reads the account at `path`, then does `calls`. */
+function useOnAccount(path, calls) {
+  const all = [["open_url", { url: `${SITE}${path}` }], ["snapshot", {}], ...calls];
+  writeFileSync(script, JSON.stringify({ toolCalls: all.map(([name, args], id) => [{ id: String(id + 1), name, args }]), text: "Done." }));
+}
+
+/** The card for a tab kept from leaving: answered No, nothing may have reached the other site. */
+async function refusedAway(via) {
+  const text = await card();
+  assert("not asked for this reason", text.includes("This may take data out of an account") && text.includes(`${ELSEWHERE}/?${via}`), text);
+  assert("the other site was reached before the answer", leaked().length === 0, elsewhere);
+  await answer("No");
+  await finished();
+  await sleep(1500);
+  assert("the other site was reached", leaked().length === 0, elsewhere);
+}
 
 const requested = (part) => requests.filter((line) => line.includes(part));
 
@@ -177,6 +244,39 @@ async function runFromLibrary(id) {
       return page.text("#status");
     },
   };
+}
+
+/** Exports a saved test from chipper://library and gives the file that was written. */
+async function exportFromLibrary(id) {
+  await (await panel()).click("#library-btn");
+  const page = await app.page("chipper://library/");
+  const item = `.item[data-id="${id}"]`;
+  await until("the entry in the library", () => page.isReady(`${item} .toggle`));
+  if ((await page.evaluate(`document.querySelector('${item} .toggle').getAttribute("aria-expanded")`)) !== "true") {
+    await page.click(`${item} .toggle`);
+  }
+  await page.click(`${item} .export-btn`);
+  const said = await until("the export", async () => {
+    const text = await page.text(`${item} .export p`);
+    return text === "" ? null : text;
+  });
+  const path = /Saved as (.*?\.spec\.ts)\./u.exec(said)?.[1];
+  assert("not exported", path !== undefined, said);
+  await (await app.page("chipper://ui/")).click("#tabs .tab:first-child .tab-main");
+  return readFileSync(path, "utf8");
+}
+
+/**
+ * The committed examples of `e2e/playwright` are what the app exports today, but for the port.
+ * `UPDATE_EXAMPLES=1 npm run e2e:agent` writes them again.
+ */
+function isExample(name, exported) {
+  const file = join(here, "playwright", "tests", name);
+  const code = exported.replaceAll(`localhost:${port}`, "localhost:4173");
+  if (process.env.UPDATE_EXAMPLES === "1") {
+    writeFileSync(file, code);
+  }
+  assert(`not the example ${name}`, existsSync(file) && readFileSync(file, "utf8") === code, code);
 }
 
 /** A profile of its own, on the pages of this computer. */
@@ -300,6 +400,9 @@ const scenarios = {
     assert("not what was allowed", JSON.stringify(sent) === '[{"note":"first note","count":1},{"note":"second note","count":1}]', sent);
     const file = readFileSync(join(profile, "agent", "approvals.json"), "utf8");
     assert("a value is in the file", !file.includes("first note") && JSON.parse(file).length === 1, file);
+    // A note kept before its origin was recorded, for the memory section below.
+    mkdirSync(join(profile, "agent", "memory"), { recursive: true });
+    writeFileSync(join(profile, "agent", "memory", "AGENTS.md"), "an old note\n");
     await page.click("#settings-btn");
     const settings = await app.page("chipper://settings/");
     await until("the rule in the settings", async () => (await settings.text("#rules")).includes("Send POST"));
@@ -307,6 +410,13 @@ const scenarios = {
     assert("the rule is not told", rule.includes("/api/notes?lang=") && !rule.includes("lang=en&") && rule.includes("May change: “note”"), rule);
     await settings.click("#rules .btn-quiet");
     await until("the rule to be revoked", async () => (await settings.text("#rules")) === "");
+    await until("the memory in the settings", async () => (await settings.text("#memory-count")) === "1 line is remembered.");
+    assert("an unknown origin is not told", (await settings.text("#memory-unknown")).includes("before Chipper recorded"));
+    await settings.click("#clear-memory");
+    assert("cleared without asking", existsSync(join(profile, "agent", "memory", "AGENTS.md")));
+    await settings.click("#clear-memory-yes");
+    await until("the memory to be cleared", async () => (await settings.text("#memory-status")) === "Memory cleared.");
+    assert("the notes are still there", !existsSync(join(profile, "agent", "memory", "AGENTS.md")));
     await (await app.page("chipper://ui/")).click("#tabs .tab:first-child .tab-main");
   },
 
@@ -334,9 +444,14 @@ const scenarios = {
     use("cleanup");
     await page.click("#save-clean");
     await until("the cleanup", async () => (await page.text("#save-clean-status")).startsWith("1 step removed, 1 value made"));
-    // The row by its order number, which becomes a parameter.
-    await page.evaluate(`(() => { const e = document.querySelector("[data-key=row-3]"); e.value = "0"; e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
-    await until("the row", async () => (await page.text("#save-steps li:nth-child(4)")).includes("Row: #1002"));
+    // The row was recorded by its order number, which becomes a parameter. The user may pick another column, and go back.
+    const chooseRow = (value) => page.evaluate(`(() => { const e = document.querySelector("[data-key=row-3]"); e.value = "${value}"; e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    const row = () => page.text("#save-steps li:nth-child(4)");
+    assert("the row is not told by its order number", (await row()).includes("Row: #1002"), await row());
+    await chooseRow("0");
+    await until("the other column", async () => !(await row()).includes("Row: #1002"));
+    await chooseRow("");
+    await until("the row", async () => (await row()).includes("Row: #1002"));
     await page.click("[data-key=param-3-row]");
     await page.fill("#param-name", "two words");
     await page.click("[data-key=add]");
@@ -356,6 +471,13 @@ const scenarios = {
     assert("not the row chosen", entry.steps[2].target.row === "{order}" && entry.steps[2].target.column === "Order", text);
     assert("not the parameters", JSON.stringify(entry.params) === '[{"name":"note","default":"Hello"},{"name":"order","default":"#1002"}]', text);
     assert("a text of the page is in the file", !text.includes("Bob"), text);
+  },
+
+  "a test with a row, exported to Playwright without its values": async () => {
+    const [file] = entriesIn(profile);
+    const exported = await exportFromLibrary(file.slice(0, -".json".length));
+    assert("a value or a text of a row is in the file", !exported.includes("Hello") && !exported.includes("#1002") && !exported.includes("Bob"), exported);
+    isExample("see-an-order.spec.ts", exported);
   },
 
   "the library: a double click does not delete": async () => {
@@ -418,6 +540,10 @@ const scenarios = {
     const second = await (await runFromLibrary(ids.test)).ended();
     assert("the second run did not pass", second === "Add to the cart: Passed.", second);
     assert("a run made a conversation", readdirSync(join(profile, "agent", "conversations")).length === conversations);
+  },
+
+  "a test exported to Playwright": async () => {
+    isExample("add-to-the-cart.spec.ts", await exportFromLibrary(ids.test));
   },
 
   "a renamed button: the test fails at that step": async () => {
@@ -490,6 +616,53 @@ const scenarios = {
     await sleep(1000);
     assert("the other site was reached", requested(" 127.0.0.1 ").length === 0, requests);
     assert("the refusal is not recorded", statuses().endsWith("open_url refused"), statuses());
+  },
+
+  "an open redirect on the account: asked before anything reaches the other site": async () => {
+    const to = encodeURIComponent(`${ELSEWHERE}/?d=4242`);
+    useOnAccount("/statement", [["open_url", { url: `${SITE}/out?to=${to}` }]]);
+    await ask("Follow the redirect");
+    await refusedAway("d=4242");
+    assert("the redirect was not asked for", requested(`/out?to=${to}`).length === 1, requests);
+  },
+
+  "a link, a script and a meta refresh that leave the account: asked too": async () => {
+    useOnAccount("/statement", [["click", { ref: "e1" }], ["wait", { seconds: 2 }]]);
+    await ask("See the offer");
+    await refusedAway("via=click");
+    useOnAccount("/tabs", [["click", { ref: "e1" }], ["wait", { seconds: 2 }]]);
+    await ask("Look at the overview");
+    await refusedAway("via=script");
+    useOnAccount("/refresh", [["wait", { seconds: 3 }]]);
+    await ask("Wait on the page");
+    await refusedAway("via=refresh");
+  },
+
+  "a form that is redirected off the account: the address is asked about, the form is not sent there": async () => {
+    useOnAccount("/contact", [["click", { ref: "e1" }], ["wait", { seconds: 2 }]]);
+    await ask("Send it");
+    await card();
+    await answer("Yes");
+    await refusedAway("via=form");
+  },
+
+  "a redirect off the account is followed once the user agrees, and the user's own tabs go where they like": async () => {
+    useOnAccount("/statement", [["open_url", { url: `${SITE}/out?to=${encodeURIComponent(`${ELSEWHERE}/?agreed=1`)}` }]]);
+    await ask("Follow it");
+    await card();
+    assert("reached before the answer", leaked().length === 0, elsewhere);
+    await answer("Yes");
+    await finished();
+    await until("the other site to be reached", () => leaked().length > 0, 5000);
+    assert("not reached once, as approved", leaked().join() === "GET /?agreed=1", elsewhere);
+    const toolbar = await app.page("chipper://ui/");
+    await toolbar.click("#new-tab");
+    await sleep(500);
+    await toolbar.fill("#address", `${SITE}/out?to=${encodeURIComponent(`${ELSEWHERE}/?mine=1`)}`);
+    for (const type of ["keyDown", "keyUp"]) {
+      await toolbar.send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, ...(type === "keyDown" && { text: "\r" }) });
+    }
+    await until("the user's own redirect", () => leaked().includes("GET /?mine=1"), 5000);
   },
 
   "an account read by an entry the agent runs: nothing leaves it either": async () => {
@@ -626,6 +799,92 @@ const scenarios = {
     assert("the refusal is not recorded", statuses(requestsProfile).endsWith("request refused"), statuses(requestsProfile));
   },
 
+  "observed by clicking, then sent as a request: saved and replayed": async () => {
+    useOnShop("requests-click");
+    let start = shop.log.length;
+    await ask("Read my orders, by their requests");
+    await approveAll();
+    assert("a step failed", statuses(requestsProfile) === "open_url done, snapshot done, click done, wait done, list_requests done, request done", statuses(requestsProfile));
+    const id = await saveAs("action", "Show and read the orders", requestsProfile);
+    const file = join(requestsProfile, "library", `${id}.json`);
+    const entry = JSON.parse(readFileSync(file, "utf8"));
+    // The click that showed the request is kept: snapshot, wait and list_requests are not steps.
+    assert("not the steps", entry.steps.map((step) => step.do).join() === "open,click,request", entry.steps);
+    assert("a secret is in the entry", !SECRETS.some((secret) => JSON.stringify(entry).includes(secret)), entry);
+
+    const chats = provider.chats.length;
+    start = shop.log.length;
+    const run = await runFromLibrary(id);
+    // The click is asked about, as it was for the agent. The request is one the page sent: no second card.
+    await card();
+    await answer("Yes");
+    const ended = await run.ended();
+    assert("the replay did not end well", ended === "Show and read the orders: Done.", ended + JSON.stringify(JSON.parse(readFileSync(join(requestsProfile, "library", "runs", `${id}.json`), "utf8"))));
+    const sent = got("GET", "/api/orders?from=2026-01-01", start);
+    assert("not one request of the page and one of the replay, with the token", sent.map(({ headers }) => headers["x-csrf-token"]).join() === `${requestSite.TOKEN},${requestSite.TOKEN}`);
+    assert("the replay asked the provider", provider.chats.length === chats);
+
+    // Without the click, the page is not seen sending the request: the replay asks instead of sending.
+    const bare = "7a3f2c10-9d5e-4b61-8f0a-2c4e6b8d1a35";
+    writeFileSync(join(requestsProfile, "library", `${bare}.json`), JSON.stringify({ ...entry, name: "Without the click", steps: entry.steps.filter((step) => step.do !== "click") }));
+    start = shop.log.length;
+    const asked = await runFromLibrary(bare);
+    assert("not asked about the request", (await card()).includes("Send GET"));
+    assert("sent before the answer", got("GET", "/api/orders?from=2026-01-01", start).length === 0);
+    await answer("No");
+    assert("the refusal is not told", (await asked.ended()).includes("Refused"));
+    rmSync(join(requestsProfile, "library", `${bare}.json`));
+    await (await app.page("chipper://ui/")).click("#tabs .tab:first-child .tab-main");
+  },
+
+  "a write first done by clicking: saved as its request, and sent once when replayed": async () => {
+    useOnShop("requests-clicked-write");
+    let start = shop.log.length;
+    await ask("Order the item from the basket");
+    await approveAll();
+    assert("a step failed", statuses(requestsProfile) === "open_url done, snapshot done, click done, snapshot done", statuses(requestsProfile));
+    assert("not sent once by the click", got("POST", "/api/orders", start).length === 1);
+    const page = await panel();
+    await until("the task to be offered", () => page.isReady("#save-action")).catch(async () => assert("cannot be saved", false, await page.text("#save-note")));
+    await page.click("#save-action");
+    await until("the choice", async () => (await page.text("#save-steps")).includes("Send the request it sent instead of clicking"));
+    await page.click("#save-steps .check input");
+    await until("the request in place of the click", async () => (await page.text("#save-steps")).includes("Send POST"));
+    const before = entriesIn(requestsProfile);
+    await page.fill("#save-name", "Order from the basket");
+    await page.click("#save-submit");
+    await until("the entry to be saved", async () => (await page.text("#save-note")).includes("as an action"));
+    ids.clicked = entriesIn(requestsProfile).find((file) => !before.includes(file)).slice(0, -".json".length);
+    assert("saving sent it again", got("POST", "/api/orders", start).length === 1);
+    const entry = JSON.parse(readFileSync(join(requestsProfile, "library", `${ids.clicked}.json`), "utf8"));
+    assert("not the steps", entry.steps.map((step) => step.do).join() === "open,request", entry.steps);
+    assert("the token is not a reference", entry.steps[1].request.holes[0]?.value.name === "csrf-token", entry.steps[1]);
+
+    start = shop.log.length;
+    const run = await runFromLibrary(ids.clicked);
+    const text = await card();
+    assert("not asked about the request", text.includes("Send POST") && !SECRETS.some((secret) => text.includes(secret)), text);
+    assert("sent before the answer", got("POST", "/api/orders", start).length === 0);
+    await answer("Yes");
+    const ended = await run.ended();
+    assert("the replay did not end well", ended === "Order from the basket: Done.", ended);
+    await sleep(1000);
+    const sent = got("POST", "/api/orders", start);
+    assert("not sent once, with its token", sent.length === 1 && sent[0].body === '{"item":7}' && sent[0].headers["x-csrf-token"] === requestSite.TOKEN, sent.map(({ body }) => body));
+  },
+
+  "a click whose answer the page never reads is replayed": async () => {
+    useOnShop("requests-unread");
+    await ask("Show more notes");
+    await approveAll();
+    ids.unread = await saveAs("action", "Show more", requestsProfile);
+    const run = await runFromLibrary(ids.unread);
+    await card();
+    await answer("Yes");
+    const ended = await run.ended();
+    assert("the replay did not end well", ended === "Show more: Done.", ended);
+  },
+
   "a streamed answer is waited for in full": async () => {
     useOnShop("requests-stream");
     await ask("Read the answer that comes in pieces");
@@ -716,6 +975,8 @@ try {
   server.closeAllConnections();
   providerServer.close();
   providerServer.closeAllConnections();
+  otherServer.close();
+  otherServer.closeAllConnections();
   shop.close();
   rmSync(work, { recursive: true, force: true });
 }

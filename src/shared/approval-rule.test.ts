@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decide } from "./agent-policy";
+import { decide, UNKNOWN_SOURCE } from "./agent-policy";
 import type { ActionFacts, Amount, ApprovalRule, AskReason, ElementFacts, RequestFacts } from "./agent-types";
 import { coverLines, coversRequest, isOverMaximum, isSameAction, MAX_RULE_CHARS, needsMaximum, ruleAllows, ruleFor } from "./approval-rule";
 import { fingerprint, type Json, parseRequest } from "./request";
@@ -432,4 +432,10 @@ describe("a rule for a request", () => {
     expect(coverLines(request({ method: "DELETE", url: `${API}/notes/7` }), "write").join(" ")).toContain("Nothing in it may change.");
     expect(coverLines(request(json({ a: 1 }), { answers: "7" }), "write").join(" ")).toContain("earlier answer");
   });
+});
+
+it("memory of unknown origin asks before anything leaves, with no Always", () => {
+  const f = facts({ taintedOrigins: [UNKNOWN_SOURCE] });
+  expect(ask(f)).toBe("leaves-account");
+  expect(ruleFor(f, "leaves-account", null)).toBeNull();
 });

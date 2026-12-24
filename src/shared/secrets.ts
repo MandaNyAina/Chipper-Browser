@@ -6,7 +6,8 @@
 
 import type { RequestRef } from "./request";
 import { holdsCard } from "./target";
-import { decoded, KEY, KEY_START } from "./trace";
+import { decoded } from "./text";
+import { KEY, KEY_START } from "./trace";
 
 /** A shorter value is too common a text to be hidden everywhere. */
 const MIN_CHARS = 8;
@@ -102,6 +103,113 @@ const SECRET_NAME = /token|csrf|xsrf|key(?!word|board)|secret|session|jwt|passw|
 
 export function isSecretName(name: string): boolean {
   return !name.startsWith(":") && SECRET_NAME.test(name);
+}
+
+const HIDDEN_BY_NAME = "[secret]";
+/** A string of JSON, perhaps without its end: the text may be a part. */
+const STRING = String.raw`"(?:[^"\\]|\\.)*(?:"|$)`;
+/** `"name":"value"`, or `"name":["value", "value"]`. */
+const NAMED_STRINGS = new RegExp(String.raw`"((?:[^"\\]|\\.)*)"(\s*:\s*)(${STRING}|\[\s*(?:${STRING}\s*,?\s*)*\]?)`, "g");
+/** `name=value` pairs, as in a query or a form. */
+const PAIR = /(^|[?&#])([^=&#?]*)=([^&#]*)/g;
+const FORM_SHAPE = /^[^\s=&<{["]*=[^\s<>]*$/;
+
+/** Whether a value shown under `name` is to be hidden. One that the mask already replaced stays: it tells a reference. */
+const hidesValue = (name: string, value: string): boolean => value !== "" && !value.startsWith("[secret") && isSecretName(name);
+
+/** The pairs of a query or a form, without the values of those named as secrets. */
+export function hideNamedPairs(text: string, hidden?: (value: string) => void): string {
+  return text.replace(PAIR, (pair, before: string, name: string, value: string) => {
+    if (!hidesValue(decoded(name), value)) {
+      return pair;
+    }
+    hidden?.(decoded(value));
+    return `${before}${name}=${HIDDEN_BY_NAME}`;
+  });
+}
+
+/** A text that is JSON, or starts as one that was cut. */
+const HOLDS_JSON = /^\s*(?:\{|\[\s*[{["])/u;
+/** A multipart body: its first line is the boundary. */
+const MULTIPART = /^--[^\r\n]+\r?\nContent-Disposition:/iu;
+const PART = /^(\r?\n)([\s\S]*?\r?\n\r?\n)([\s\S]*?)((?:\r?\n)?)$/u;
+/** JSON in a string in JSON: past this it is not looked into. */
+const MAX_NESTING = 5;
+
+/**
+ * A JSON, form or multipart body as it may be shown: what is under the name of a secret is hidden,
+ * however short, also in a JSON that a string or a part holds. The mask cannot do it, as it only
+ * knows values long enough to be told from other text. `original` is the body before it was masked:
+ * it tells what the body is.
+ */
+export function hideNamed(text: string, original: string, hidden: (value: string) => void, depth = 0): string {
+  if (MULTIPART.test(original)) {
+    return hideParts(text, hidden, depth);
+  }
+  if (FORM_SHAPE.test(original)) {
+    return hideNamedPairs(text, hidden).replace(PAIR, (pair, before: string, name: string, value: string) => {
+      const inside = decoded(value.replaceAll("+", " "));
+      const shown = hideInside(inside, hidden, depth);
+      return shown === inside ? pair : `${before}${name}=${shown}`;
+    });
+  }
+  const named = text.replace(NAMED_STRINGS, (whole, name: string, colon: string, value: string) => {
+    if (!isSecretName(name)) {
+      return whole;
+    }
+    const shown = value.replace(new RegExp(STRING, "g"), (quoted) => {
+      const end = quoted.length > 1 && quoted.endsWith('"') ? '"' : "";
+      const inside = quoted.slice(1, quoted.length - end.length);
+      if (!hidesValue(name, inside)) {
+        return quoted;
+      }
+      hidden(jsonString(inside));
+      return `"${HIDDEN_BY_NAME}${end}`;
+    });
+    return `"${name}"${colon}${shown}`;
+  });
+  return named.replace(new RegExp(STRING, "g"), (quoted) => {
+    const isWhole = quoted.length > 1 && quoted.endsWith('"');
+    const written = quoted.slice(1, isWhole ? -1 : undefined);
+    // One that was cut cannot be parsed: its quotes and backslashes are read all the same.
+    const inside = isWhole ? jsonString(written) : written.replace(/\\(["\\/])/gu, "$1");
+    const shown = hideInside(inside, hidden, depth);
+    return shown === inside ? quoted : JSON.stringify(shown).slice(0, isWhole ? undefined : -1);
+  });
+}
+
+/** A value that may be a JSON of its own. */
+function hideInside(value: string, hidden: (value: string) => void, depth: number): string {
+  return depth < MAX_NESTING && HOLDS_JSON.test(value) ? hideNamed(value, value, hidden, depth + 1) : value;
+}
+
+/** The parts of a multipart body, each hidden whole when its name says so. The last may be cut. */
+function hideParts(text: string, hidden: (value: string) => void, depth: number): string {
+  const [boundary = ""] = text.split(/\r?\n/u, 1);
+  return text
+    .split(boundary)
+    .map((part) => {
+      const found = PART.exec(part);
+      if (found === null) {
+        return part;
+      }
+      const [, start = "", head = "", value = "", end = ""] = found;
+      const name = /\bname="?([^";\r\n]*)/iu.exec(head)?.[1] ?? "";
+      if (hidesValue(name, value)) {
+        hidden(value);
+        return `${start}${head}${HIDDEN_BY_NAME}${end}`;
+      }
+      return `${start}${head}${hideInside(value, hidden, depth)}${end}`;
+    })
+    .join(boundary);
+}
+
+function jsonString(inside: string): string {
+  try {
+    return JSON.parse(`"${inside}"`) as string;
+  } catch {
+    return inside;
+  }
 }
 
 /** The values in a `cookie` or a `set-cookie` header, each by itself. */
@@ -379,6 +487,11 @@ export class Masker {
       end = span.end;
     }
     return result + text.slice(end);
+  }
+
+  /** For a value that is one of the secrets learned: how a request can name it. `undefined`: it is none of them. */
+  refOf(value: string): RequestRef | null | undefined {
+    return (this.secrets.get(value) ?? this.short.get(value))?.ref;
   }
 
   /** Whether `mask` would hide something. */

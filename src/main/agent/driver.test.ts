@@ -552,6 +552,8 @@ describe("CdpDriver", () => {
       add(id, "", { role: "textbox" });
     }
     await expect(driver.snapshot()).rejects.toThrow("too many fields");
+    // Counted before any is read: a round trip for each would take seconds on a page that makes many.
+    expect(port.sent.filter(({ method }) => method === "DOM.resolveNode")).toHaveLength(0);
   });
 
   it("an element that changed since it was inspected is not clicked", async () => {

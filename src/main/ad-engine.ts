@@ -37,7 +37,7 @@ export const RETRY_BASE_MS = 60_000;
 export const RETRY_MAX_MS = 6 * 60 * 60 * 1000;
 
 /** State of the list, as the blocklist page names it. */
-export type AdListState = "active" | "failed" | "pending" | "off";
+export type AdListState = "active" | "failed" | "pending";
 
 /** What the blocklist page shows about the ad lists. */
 export interface AdListsInfo {
@@ -45,12 +45,9 @@ export interface AdListsInfo {
     readonly id: string;
     readonly name: string;
     readonly state: AdListState;
-    readonly bytes?: number;
     readonly updated?: number;
     readonly error?: string;
   }[];
-  readonly starter: boolean;
-  readonly droppedRules: number;
 }
 
 /** Delay before the next refresh after `failures` failures in a row (exponential, capped). */
@@ -159,8 +156,6 @@ export class AdEngine {
           ...(this.failure === undefined ? {} : { error: this.failure }),
         },
       ],
-      starter: false,
-      droppedRules: 0,
     };
   }
 

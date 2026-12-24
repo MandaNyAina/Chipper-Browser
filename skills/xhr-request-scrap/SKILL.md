@@ -1,21 +1,26 @@
 ---
-name: requests
-description: How to read or change data through a site's own requests (XHR, fetch, GraphQL) instead of clicking - observe, understand, send, references, partial answers. Read it when the user asks for requests or an API, wants a list or structured data from a site, or when clicking is slow or unreliable.
+name: xhr-request-scrap
+description: Browser automation through a site's own XHR, fetch and GraphQL requests instead of clicks - observe, send with the signed-in session, save and replay. Read it when the user asks for requests or an API, wants data from a site in bulk, or wants to repeat a task by requests.
 ---
 
-# Working with a site's requests
+# Automating by requests
 
-You have two ways to reach a result: act in the page, or send requests like the ones the site itself sends. `request` sends from the page open in your tab, with the user's session.
+`request` sends, from the page open in your tab and with the user's session, a request like those the site sends itself. The browser adds the cookies, and fills in the tokens you name.
 
 ## Choose
-- The user named a method: use it. If it does not work, say so before you switch to the other.
-- Reading, and no method named: you may try both, and keep the more reliable. Requests are often better for a list, a table or many pages of results.
-- Writing (create, change, send, delete): choose one method before you start, and never use both for the same change.
-- The site refuses (signed requests, a robot check, repeated 403): use the page. Never try to get around a protection.
+- The user named a method: use it. If it does not work, say so before you switch.
+- Otherwise use requests when the page gets its data by XHR, fetch or GraphQL, for a list, a table, many pages or repeated work.
+- Use the page when `list_requests` shows nothing that does it (a server-rendered site), when requests are signed, when the site checks for robots or keeps refusing (403), or for a single simple action. Never try to get around a protection.
+- Writing (create, change, send, delete): choose one method before you start, and never use both for the same change. A change made in the page can still be replayed as its request (see below).
 - Recording a test: always the page. A saved test cannot hold a request.
 
+## What gets saved
+The user can save the task with **Save as action**, under your answer, and replay it without AI. End by telling them so: the next run costs much less. On the save screen they can make a value a parameter, or use **Clean up with AI**. It holds your successful actions (clicks included) and the requests you sent; `snapshot`, `wait`, `list_requests` and `read_request` are not steps. Secrets are saved as references and read from the page at each replay.
+- A click made to see a request stays a step. It can be removed on the save screen, but if it is what makes the page send that request, keep it: otherwise the replay asks the user, or cannot find the token.
+- A change made by clicking is saved as a click. On the save screen the user can tick **Send the request it sent instead of clicking**: the request the click sent is then saved, with its secrets as references, and nothing is sent again to save it. When it cannot be kept faithfully the screen says why, and the click stays. That choice is the user's: tell them it exists when they want to repeat a change by requests. Never send again a change already made.
+
 ## Observe
-1. Open the page that shows the data, and let it load.
+1. Open the page that shows the data, and let it load. If it asks to sign in, or a request answers 401, use `ask_user`, then reload the page. Click what only reads (a filter, the next page) to make it send more.
 2. Call `list_requests`. It lists XHR and fetch only, not those of workers or of frames from other sites. Nothing sent while the user has the tab is recorded, during `ask_user` too. If the one you need is missing, do in the page what triggers it, such as a filter or the next page, and list again.
 3. Call `read_request` on the best candidate. Find what each parameter does, which headers matter, and where the data is in the answer.
 

@@ -25,7 +25,7 @@ import {
   type ProviderSecrets,
   type ProviderSettings,
 } from "../../shared/agent-config";
-import { copyBackUp, readCapped, readCappedBuffer, writeAtomic } from "../fs-util";
+import { copyBackUp, readCapped, readCappedBuffer, writeAtomic, serialQueue } from "../fs-util";
 
 const MAX_FILE_BYTES = 64 * 1024;
 const MAX_ACCOUNTS = 200;
@@ -47,11 +47,14 @@ export interface AgentSettingsView {
   readonly secretUnreadable: boolean;
   readonly accounts: readonly string[];
   readonly lockedReason: string | null;
+  /** A program of this computer may drive the browser over MCP. Off unless the user turned it on. */
+  readonly mcp: boolean;
 }
 
 interface StoredSettings {
   readonly settings: ProviderSettings | null;
   readonly accounts: readonly string[];
+  readonly mcp: boolean;
 }
 
 interface StoredSecrets {
@@ -59,7 +62,7 @@ interface StoredSecrets {
   readonly secrets: ProviderSecrets;
 }
 
-const EMPTY: StoredSettings = { settings: null, accounts: [] };
+const EMPTY: StoredSettings = { settings: null, accounts: [], mcp: false };
 const LOCKED_MESSAGE = "The agent settings could not be read, so they are left untouched.";
 const SAVE_MESSAGE = "The settings could not be saved, so nothing was changed.";
 
@@ -85,8 +88,8 @@ function cleanSecrets(raw: unknown): ProviderSecrets {
 
 function parseSettingsFile(text: string): StoredSettings {
   const data: unknown = JSON.parse(text);
-  const { provider, accounts } = (data ?? {}) as Record<string, unknown>;
-  if (!Array.isArray(accounts)) {
+  const { provider, accounts, mcp = false } = (data ?? {}) as Record<string, unknown>;
+  if (!Array.isArray(accounts) || typeof mcp !== "boolean") {
     throw new ConfigError(LOCKED_MESSAGE);
   }
   const hosts = (accounts as readonly unknown[]).map((entry) => {
@@ -96,7 +99,7 @@ function parseSettingsFile(text: string): StoredSettings {
     }
     return host;
   });
-  return { settings: provider === null ? null : parseProviderSettings(provider), accounts: hosts };
+  return { settings: provider === null ? null : parseProviderSettings(provider), accounts: hosts, mcp };
 }
 
 /** The file-backed agent settings. Create it, `await load()`, then `await unlock()` before the key matters. */
@@ -109,7 +112,7 @@ export class AgentSettingsStore {
   /** `secrets.bin` holds something that could not be decrypted: back it up before replacing it. */
   private undecryptable = false;
   private locked: string | null = "The agent settings are not loaded yet.";
-  private pending: Promise<unknown> = Promise.resolve();
+  private readonly queue = serialQueue();
   private readonly settingsFile: string;
   private readonly secretsFile: string;
 
@@ -158,6 +161,7 @@ export class AgentSettingsStore {
       secretUnreadable: this.undecryptable,
       accounts: this.stored.accounts,
       lockedReason: this.locked,
+      mcp: this.stored.mcp,
     };
   }
 
@@ -205,6 +209,19 @@ export class AgentSettingsStore {
         throw new ConfigError("There are too many accounts.");
       }
       const next = { ...this.stored, accounts: [...hosts] };
+      await this.write(() => this.writeSettings(next));
+      this.stored = next;
+    });
+  }
+
+  /** Turns the MCP server on or off. Leaves the saved key alone, and needs none. */
+  setMcp(enabled: boolean): Promise<void> {
+    // Not through `edit`: that decrypts the key, which may ask the user for the keychain.
+    return this.queue(async () => {
+      if (this.locked !== null) {
+        throw new ConfigError(this.locked);
+      }
+      const next = { ...this.stored, mcp: enabled };
       await this.write(() => this.writeSettings(next));
       this.stored = next;
     });
@@ -298,7 +315,7 @@ export class AgentSettingsStore {
   }
 
   private async writeSettings(next: StoredSettings): Promise<void> {
-    const file = { provider: next.settings, accounts: next.accounts };
+    const file = { provider: next.settings, accounts: next.accounts, ...(next.mcp ? { mcp: true } : {}) };
     const text = `${JSON.stringify(file, null, 2)}\n`;
     // Never write what `load` would refuse to read: that would lock the store for good.
     if (Buffer.byteLength(text) > MAX_FILE_BYTES) {
@@ -325,8 +342,6 @@ export class AgentSettingsStore {
       await this.unlock();
       await change();
     };
-    const result = this.pending.then(run, run);
-    this.pending = result.catch(() => undefined);
-    return result;
+    return this.queue(run);
   }
 }

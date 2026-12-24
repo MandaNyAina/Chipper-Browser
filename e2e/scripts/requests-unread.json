@@ -1,0 +1,8 @@
+{
+  "toolCalls": [
+    [{"id": "1", "name": "open_url", "args": {"url": "{SITE}/unread.html"}}],
+    [{"id": "2", "name": "snapshot", "args": {}}],
+    [{"id": "3", "name": "click", "args": {"ref": "e1"}}]
+  ],
+  "text": "More notes are shown."
+}

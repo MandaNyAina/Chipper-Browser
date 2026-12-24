@@ -27,10 +27,10 @@ export type LibraryStep =
   | { readonly do: "open"; readonly url: string }
   | { readonly do: "back" }
   | { readonly do: "scroll"; readonly direction: "up" | "down" }
-  | { readonly do: "click"; readonly target: Target; readonly sensitive?: true }
+  | { readonly do: "click"; readonly target: Target; readonly sensitive?: true; readonly popup?: true }
   | { readonly do: "type"; readonly target: Target; readonly text: string; readonly sensitive?: true }
   | { readonly do: "select"; readonly target: Target; readonly value: string; readonly sensitive?: true }
-  | { readonly do: "press"; readonly target: Target | null; readonly key: Key }
+  | { readonly do: "press"; readonly target: Target | null; readonly key: Key; readonly popup?: true }
   /** `settled`: once its text stopped changing. */
   | { readonly do: "read"; readonly target: Target | null; readonly as: string; readonly settled?: true }
   | { readonly do: "expect"; readonly text: string }
@@ -286,15 +286,26 @@ function sensitive(raw: unknown): { sensitive?: true } {
   return { sensitive: true };
 }
 
+/** Set on a click or a key that opened a tab, which the next steps are on. */
+function popup(raw: unknown): { popup?: true } {
+  if (raw === undefined) {
+    return {};
+  }
+  if (raw !== true) {
+    throw invalid();
+  }
+  return { popup: true };
+}
+
 /** The fields each step may have besides `do`. */
 const STEP_FIELDS: Readonly<Record<StepDo, readonly string[]>> = {
   open: ["url"],
   back: [],
   scroll: ["direction"],
-  click: ["target", "sensitive"],
+  click: ["target", "sensitive", "popup"],
   type: ["target", "text", "sensitive"],
   select: ["target", "value", "sensitive"],
-  press: ["target", "key"],
+  press: ["target", "key", "popup"],
   read: ["target", "as", "settled"],
   expect: ["text"],
   request: ["request", "answer", "extract", "stream"],
@@ -314,13 +325,13 @@ function step(raw: unknown): LibraryStep {
     case "scroll":
       return { do: kind, direction: oneOf(data.direction, ["up", "down"]) };
     case "click":
-      return { do: kind, target: target(data.target), ...sensitive(data.sensitive) };
+      return { do: kind, target: target(data.target), ...sensitive(data.sensitive), ...popup(data.popup) };
     case "type":
       return { do: kind, target: target(data.target), text: text(data.text), ...sensitive(data.sensitive) };
     case "select":
       return { do: kind, target: target(data.target), value: text(data.value), ...sensitive(data.sensitive) };
     case "press":
-      return { do: kind, target: optionalTarget(data.target), key: oneOf(data.key, KEYS) };
+      return { do: kind, target: optionalTarget(data.target), key: oneOf(data.key, KEYS), ...popup(data.popup) };
     case "read":
       if (data.settled !== undefined && data.settled !== true) {
         throw invalid();

@@ -3,7 +3,7 @@
 // what the browser says it would save. Every text comes from a page or a model: set as text only.
 
 import { icon, node, send } from "./bridge.js";
-import { fieldText, rowText, stepText } from "./steps.js";
+import { fieldText, rowText, stepText, valueText } from "./steps.js";
 
 const $ = (id) => document.getElementById(id);
 const FIELD_NAMES = { url: "address", text: "text", value: "choice", row: "row" };
@@ -108,6 +108,27 @@ export function createSaveView({ close }) {
 
   // ---------------------------------------------------------------- steps
 
+  /** A click that sent a write: the user may have the request sent in its place. */
+  function requestChoice(step, index) {
+    if (step.sent.reason) return node("p", "muted", `Saved as a click: ${step.sent.reason}.`);
+    const box = node("input");
+    box.type = "checkbox";
+    box.checked = step.sent.chosen;
+    box.dataset.key = `request-${index}`;
+    box.addEventListener("change", () => {
+      const others = (choices.requests ?? []).filter((one) => one !== index);
+      // What was chosen about the click or about the request is not about the other.
+      const rows = choices.rows.filter((row) => row.step !== index);
+      const params = choices.params.filter((param) => param.step !== index);
+      change(withParams({ ...choices, rows, requests: box.checked ? [...others, index] : others }, params), `request-${index}`);
+    });
+    const label = node("label", "check");
+    const text = node("span", "", `Send the request it sent instead of clicking (${step.sent.method} `);
+    text.append(valueText({ parts: step.sent.address }), "). It asks for your approval on every run.");
+    label.append(box, text);
+    return label;
+  }
+
   function rowChoice(step, index) {
     const select = node("select", "field");
     const { recorded, chosen, columns } = step.row;
@@ -194,6 +215,7 @@ export function createSaveView({ close }) {
       const row = rowText(step);
       if (row) item.append(row);
       if (step.row) item.append(rowChoice(step, index));
+      if (step.sent) item.append(requestChoice(step, index));
       if (step.asks) item.append(node("p", "note", step.address ? "This request will ask for your approval on every run." : "Opening this address may ask for your approval on every run."));
       for (const value of step.values) {
         if (step.address) item.append(fieldText(value));
@@ -329,7 +351,7 @@ export function createSaveView({ close }) {
     /** What was chosen for the same task before is still there. Throws when it cannot be shown. */
     async open(ended, kind, ready) {
       if (task?.id !== ended.id) {
-        const empty = { drop: [], params: [], rows: [], cleared: [] };
+        const empty = { drop: [], params: [], rows: [], cleared: [], requests: [] };
         const first = await send({ op: "library.draft", id: ended.id, choices: empty });
         latest += 1;
         task = ended;

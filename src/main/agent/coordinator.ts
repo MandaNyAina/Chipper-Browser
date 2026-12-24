@@ -21,6 +21,7 @@ import type { AgentSettingsStore } from "../stores/agent-settings-store";
 import type { ApprovalStore } from "../stores/approval-store";
 import type { LibraryStore } from "../stores/library-store";
 import { Asides, type Usage } from "./asides";
+import { ExternalSession } from "./external";
 import { type AgentTab, StoppedError, TabClosedError } from "./gate";
 import { type ApprovalRequest, visible } from "./look";
 import { LibraryTools } from "./library-tools";
@@ -48,12 +49,14 @@ export interface AgentState {
   /** The user acted in the agent's tab: it waits for `resume`. */
   readonly paused: boolean;
   readonly approval: ApprovalRequest | null;
-  readonly question: { readonly id: string; readonly text: string } | null;
+  readonly question: { readonly id: string; readonly text: string; readonly isExternal?: true } | null;
   readonly error: string | null;
   /** The latest task of the conversation, once it ran to its end: it can be saved unless `blocked`. */
   readonly ended: { readonly id: string; readonly title: string; readonly blocked: string | null } | null;
   /** The replay under way or, until something else starts, the last one. What waits is then its own. */
   readonly replay: ReplayView | null;
+  /** While programs are connected over MCP and hold a session: how many, and the last thing one did. */
+  readonly external?: { readonly sessions: number; readonly last: string | null };
 }
 
 export interface CoordinatorDeps {
@@ -69,6 +72,10 @@ export interface CoordinatorDeps {
   /** Tests only: lets the agent reach pages served on this computer. */
   readonly allowLoopback: boolean;
   readonly changed: (state: AgentState) => void;
+  /** Where the exports of a program connected over MCP may not go. */
+  readonly profileDir?: string;
+  /** Such a program waits for the user: show the panel. */
+  readonly attention?: () => void;
 }
 
 /** Most tool calls of one task. */
@@ -82,6 +89,8 @@ const DIED = "The agent stopped unexpectedly.";
 const FAILED = "The task failed.";
 const STOPPED = "The task was stopped. An action already under way may still have gone through: check the site.";
 const BUSY = "a task is already running";
+const EXTERNAL_BUSY = "a program connected over MCP is using the browser: try again in a moment, or press Stop";
+const BROWSER_BUSY = "The browser is busy with another task or replay: try again in a moment.";
 const NOT_ENDED = "Only the latest task can be saved, once it ran to its end.";
 const NOT_SAVED = "The conversation could not be saved, so the task was stopped.";
 
@@ -107,6 +116,8 @@ export class AgentCoordinator {
 
   private readonly replays: Replays;
   private readonly saver: Saver;
+  private readonly sessions = new Set<ExternalSession>();
+  private readonly externalTainted = new Set<string>();
 
   constructor(private readonly deps: CoordinatorDeps) {
     this.replays = new Replays({
@@ -139,15 +150,65 @@ export class AgentCoordinator {
       running: run !== null,
       paused: run?.isPaused() ?? false,
       approval: run?.approval?.request ?? null,
-      question: run?.asked ? { id: run.asked.id, text: visible(run.asked.text) } : null,
+      question: run?.asked ? { id: run.asked.id, text: visible(run.asked.text), ...(run.external === null ? {} : { isExternal: true as const }) } : null,
       error: this.error,
       ended: this.endedState(),
       replay: this.replays.view(),
+      ...this.externalState(),
     };
   }
 
+  private externalState(): Pick<AgentState, "external"> {
+    const sessions = [...this.sessions];
+    return sessions.length === 0 ? {} : { external: { sessions: sessions.length, last: sessions.findLast(({ last }) => last !== null)?.last ?? null } };
+  }
+
+  /** A session for one connection of a program over MCP. It shares the engine, and nothing of the tasks. */
+  openExternal(): ExternalSession {
+    const session: ExternalSession = new ExternalSession(
+      {
+        deps: this.deps,
+        uncertain: this.uncertain,
+        tainted: this.externalTainted,
+        replays: this.replays,
+        previous: () => this.previous,
+        take: (run) => {
+          if (this.current !== null && this.current !== run) {
+            throw new CoordinatorError(BROWSER_BUSY);
+          }
+          this.current = run;
+          this.error = null;
+        },
+        give: (run) => {
+          if (this.current === run) {
+            this.current = null;
+            this.notify();
+          }
+        },
+        forget: (ended) => {
+          this.sessions.delete(ended);
+        },
+        changed: () => {
+          this.notify();
+        },
+      },
+      () => this.deps.attention?.(),
+    );
+    this.sessions.add(session);
+    this.notify();
+    return session;
+  }
+
+  /** Ends every session of a program connected over MCP. */
+  disconnectExternal(): void {
+    for (const session of [...this.sessions]) {
+      session.stop();
+    }
+  }
+
   private endedState(): AgentState["ended"] {
-    if (this.ended === null || this.isRunning()) {
+    // A program connected over MCP has its own trace: it does not hide this one.
+    if (this.ended === null || this.current?.external === null) {
       return null;
     }
     const { steps, blocked } = this.recorder.trace();
@@ -209,9 +270,7 @@ export class AgentCoordinator {
    * conversation starts with.
    */
   async ask(prompt: string, conversationId: string | null, from: Beginning | null = null): Promise<void> {
-    if (this.current !== null) {
-      throw new CoordinatorError(BUSY);
-    }
+    this.throwIfBusy();
     // With a saved key still to be decrypted, `start` tells.
     if (!this.deps.settings.keyPending) {
       this.throwIfNotReady();
@@ -252,7 +311,7 @@ export class AgentCoordinator {
    */
   run(id: string, values: Readonly<Record<string, string>>): Promise<RunResult> {
     const { approvals, files, library, settings } = this.deps;
-    const refusal = this.current !== null ? BUSY : library === undefined ? NO_ENTRY : settings.view().lockedReason;
+    const refusal = this.current !== null ? this.busy() : library === undefined ? NO_ENTRY : settings.view().lockedReason;
     if (refusal !== null || library === undefined) {
       return Promise.reject(new CoordinatorError(refusal ?? NO_ENTRY));
     }
@@ -297,7 +356,7 @@ export class AgentCoordinator {
       return;
     }
     const { facts, reason, request } = pending;
-    if (!request.canRemember) {
+    if (!request.canRemember || facts === null || reason === null) {
       throw new CoordinatorError("This action must be approved each time.");
     }
     if (request.needsMaximum && (maxAmount === null || !isMaxAmount(maxAmount))) {
@@ -337,7 +396,9 @@ export class AgentCoordinator {
   }
 
   stop(): void {
-    if (this.current !== null) {
+    if (this.current?.external) {
+      this.current.external.stop();
+    } else if (this.current !== null) {
       // A replay says it in its result.
       this.finish(this.current, this.current.isReplay ? null : STOPPED, true);
     }
@@ -350,6 +411,11 @@ export class AgentCoordinator {
 
   /** The user clicked or typed in this tab, or sent it somewhere. */
   userActed(webContentsId: number): void {
+    const session = [...this.sessions].find((one) => one.owns(webContentsId));
+    if (session !== undefined) {
+      session.userActed(webContentsId);
+      return;
+    }
     const { current, tab } = this;
     if (current?.tab?.owns(webContentsId) === true) {
       // Each time: the replay looks at where each was.
@@ -453,9 +519,19 @@ export class AgentCoordinator {
     }
   }
 
-  /** The task of the agent that runs, not a replay. */
+  /** The task of the agent that runs, not a replay nor a program's call. */
   private get task(): Run | null {
-    return this.current?.isReplay === true ? null : this.current;
+    return this.current?.isReplay === true || this.current?.external ? null : this.current;
+  }
+
+  private busy(): string {
+    return this.current?.external ? EXTERNAL_BUSY : BUSY;
+  }
+
+  private throwIfBusy(): void {
+    if (this.current !== null) {
+      throw new CoordinatorError(this.busy());
+    }
   }
 
   private isRunning(): boolean {
@@ -501,14 +577,18 @@ export class AgentCoordinator {
       conversation.taintedOrigins.push(...from.origins.taintedOrigins);
     }
     const memory = await files.memory();
+    const notes = await files.memoryOrigins();
     run.throwIfOver();
     if (conversation.id !== this.conversation?.id || this.tab?.closed() === true) {
       this.dropTab();
     }
-    // A site listed as an account since it was visited: what was read there is in the history.
+    // What was read on an account may be in the notes, and in the history: also when the site was
+    // listed as one only since it was visited.
     const { accounts } = settings.view();
-    for (const origin of conversation.visitedOrigins) {
-      if (URL.canParse(origin) && isAccountHost(new URL(origin).hostname, accounts) && !conversation.taintedOrigins.includes(origin)) {
+    const isAccount = (origin: string): boolean => URL.canParse(origin) && isAccountHost(new URL(origin).hostname, accounts);
+    const read = [...notes.taintedOrigins, ...[...conversation.visitedOrigins, ...notes.visitedOrigins].filter(isAccount)];
+    for (const origin of read) {
+      if (!conversation.taintedOrigins.includes(origin)) {
         conversation.taintedOrigins.push(origin);
       }
     }
@@ -600,13 +680,26 @@ export class AgentCoordinator {
         break;
       case "cleaned":
         break; // Nothing asked for it.
-      case "done":
-        if (message.text.trim() !== "") {
-          run.conversation.messages.push({ role: "assistant", text: message.text });
+      case "done": {
+        const end = (): void => {
+          if (run.over) {
+            return;
+          }
+          if (message.text.trim() !== "") {
+            run.conversation.messages.push({ role: "assistant", text: message.text });
+          }
+          this.ended = { id: globalThis.crypto.randomUUID(), title: titleOf(run.conversation) };
+          this.finish(run, null, false);
+        };
+        const { tools } = run;
+        // What the last click sent is looked for before the task is offered to be saved.
+        if (tools?.isWatching === true) {
+          run.work = run.work.then(() => tools.end()).then(end, end);
+        } else {
+          end();
         }
-        this.ended = { id: globalThis.crypto.randomUUID(), title: titleOf(run.conversation) };
-        this.finish(run, null, false);
         break;
+      }
       case "error":
         this.finish(run, message.message, false);
         break;
@@ -713,7 +806,8 @@ export class AgentCoordinator {
     if (run !== null) {
       const isHeld = run.isPaused() || run.asked !== null;
       run.tab?.hold(isHeld);
-      if (!run.isReplay) {
+      run.external?.tab()?.hold(isHeld);
+      if (!run.isReplay && run.external === null) {
         this.tab?.hold(isHeld);
       }
     }

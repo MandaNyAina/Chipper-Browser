@@ -11,12 +11,14 @@ import { Menu } from "electron";
 import { BridgeError, opAllowed, opTabId, parseMessage, type Op, type Sender } from "../shared/bridge";
 import { resolveInput } from "../shared/address";
 import { HomeError, submissionUrl, validateText } from "../shared/home";
+import { clipText } from "../shared/text";
 import type { AdEngine } from "./ad-engine";
 import { isShownError, type PanelDeps, runAgentOp } from "./agent/panel-bridge";
 import { BLOCKLIST_URL, HISTORY_URL, type TabManager } from "./tab-manager";
 import { BlocklistError, type BlocklistStore } from "./stores/blocklist-store";
 import { BookmarkError, type BookmarkStore } from "./stores/bookmark-store";
 import type { HistoryStore } from "./stores/history-store";
+import type { Suggestions } from "./suggestions";
 import type { AppWindow } from "./window";
 
 /** What the preload hands back to the page. */
@@ -27,6 +29,8 @@ export interface BridgeDeps {
   readonly tabs: TabManager;
   readonly bookmarks: BookmarkStore;
   readonly history: HistoryStore;
+  /** The list under the address bar. */
+  readonly suggestions: Suggestions;
   readonly blocklist: BlocklistStore;
   readonly ads: AdEngine;
   readonly appWindow: AppWindow;
@@ -108,11 +112,6 @@ export class BridgeHandler {
         return "";
       case "bookmark.toggle":
         return this.toggleBookmark();
-      case "bookmark.list":
-        return JSON.stringify(this.deps.bookmarks.list());
-      case "bookmark.remove":
-        await this.deps.bookmarks.remove(op.url);
-        return "";
       case "bookmark.menu":
         this.showBookmarkMenu();
         return "";
@@ -148,16 +147,22 @@ export class BridgeHandler {
         return this.historyState(op.query);
       case "history.delete":
         this.deps.history.delete(op.url);
+        this.deps.suggestions.close();
         return this.historyState("");
       case "history.clear":
         this.deps.history.clear();
+        this.deps.suggestions.close();
         return this.historyState("");
       case "history.suggest":
-        // The suggestion list under the address bar is not part of this port yet.
-        return JSON.stringify({ items: [], completion: null });
+        return this.deps.suggestions.suggest(op);
       case "history.select":
+        this.deps.suggestions.select(op.index);
+        return "";
       case "history.hide":
+        this.deps.suggestions.hide();
+        return "";
       case "history.pick":
+        this.deps.suggestions.pick(op.index);
         return "";
       case "agent.toggle":
         this.deps.agent.setPanel(!this.deps.appWindow.isPanelOpen);
@@ -184,7 +189,7 @@ export class BridgeHandler {
       entries.length === 0
         ? [{ label: "No bookmarks yet", enabled: false }]
         : entries.map((bookmark) => ({
-            label: bookmark.title.length > 70 ? `${bookmark.title.slice(0, 69)}…` : bookmark.title,
+            label: bookmark.title.length > 70 ? `${clipText(bookmark.title, 69)}…` : bookmark.title,
             click: () => {
               const id = tabs.activeId;
               if (id !== null) {
@@ -240,14 +245,13 @@ export class BridgeHandler {
   /** The blocklist page's whole state, so it re-renders from what we hold. */
   private blocklistState(): string {
     const { blocklist, ads } = this.deps;
-    const entries = blocklist.list().map((entry) => ({ pattern: entry.pattern, enabled: entry.enabled, httpOnly: false }));
+    const entries = blocklist.list().map(({ pattern, enabled }) => ({ pattern, enabled }));
     const disabled = entries.filter((entry) => !entry.enabled).length;
     return JSON.stringify({
       entries,
       blocked: entries.length - disabled,
       disabled,
       locked: blocklist.lockedReason,
-      warning: null,
       adLists: ads.info(),
     });
   }

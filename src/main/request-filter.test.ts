@@ -9,18 +9,31 @@ function details(url: string, resourceType = "xhr", webContentsId = 7): OnBefore
   return { id: 1, url, resourceType, webContents: { id: webContentsId } } as unknown as OnBeforeRequestListenerDetails;
 }
 
-function setup(options: { listed?: (url: URL) => boolean; ads?: (details: OnBeforeRequestListenerDetails) => boolean } = {}) {
+type Fence = ConstructorParameters<typeof RequestFilter>[3];
+
+function setup(options: { listed?: (url: URL) => boolean; ads?: (details: OnBeforeRequestListenerDetails) => boolean; fence?: Fence } = {}) {
   const blocked: [number, string][] = [];
   const filter = new RequestFilter(
     { isBlocked: options.listed ?? (() => false) },
     { shouldBlock: options.ads ?? (() => false) },
     (id, url) => blocked.push([id, url]),
+    options.fence,
   );
   let listener: Listener | null = null;
+  const events: Record<string, (details: never) => void> = {};
   filter.attach({
     webRequest: {
       onBeforeRequest: (handler: Listener) => {
         listener = handler;
+      },
+      onBeforeRedirect: (handler: (details: never) => void) => {
+        events.redirect = handler;
+      },
+      onCompleted: (handler: (details: never) => void) => {
+        events.completed = handler;
+      },
+      onErrorOccurred: (handler: (details: never) => void) => {
+        events.error = handler;
       },
     } as never,
   });
@@ -34,7 +47,10 @@ function setup(options: { listed?: (url: URL) => boolean; ads?: (details: OnBefo
     }
     return answer.cancel;
   };
-  return { filter, blocked, run };
+  const emit = (name: "redirect" | "completed" | "error", event: object): void => {
+    events[name]?.(event as never);
+  };
+  return { filter, blocked, run, emit };
 }
 
 describe("RequestFilter", () => {
@@ -91,5 +107,53 @@ describe("RequestFilter", () => {
     const { run, blocked } = setup();
     run(details("https://fine.example/", "mainFrame"));
     expect(blocked).toEqual([]);
+  });
+});
+
+describe("RequestFilter and the agent's tabs", () => {
+  const seen: unknown[] = [];
+  const fenced = (): ReturnType<typeof setup> => {
+    seen.length = 0;
+    return setup({
+      fence: (id, attempt) => {
+        seen.push([id, attempt]);
+        return !attempt.url.startsWith("https://evil.test");
+      },
+    });
+  };
+  const request = (url: string, resourceType: string): OnBeforeRequestListenerDetails =>
+    ({ id: 5, url, method: "GET", resourceType, webContents: { id: 7 } }) as unknown as OnBeforeRequestListenerDetails;
+
+  it("cancels a page load that the fence holds back, without calling it blocked", () => {
+    const { run, blocked } = fenced();
+    expect(run(request("https://evil.test/", "mainFrame"))).toBe(true);
+    expect(blocked).toEqual([]);
+    expect(seen).toEqual([[7, { url: "https://evil.test/", method: "GET", isMainFrame: true, redirectedFrom: null }]]);
+  });
+
+  it("tells where a redirect hop comes from, until the request ends", () => {
+    const { run, emit } = fenced();
+    emit("redirect", { id: 5, url: "https://bank.test/out" });
+    run(request("https://evil.test/", "subFrame"));
+    emit("completed", { id: 5 });
+    run(request("https://evil.test/", "subFrame"));
+    expect(seen).toMatchObject([[7, { isMainFrame: false, redirectedFrom: "https://bank.test/out" }], [7, { redirectedFrom: null }]]);
+  });
+
+  it("only asks about documents", () => {
+    const { run } = fenced();
+    for (const type of ["xhr", "image", "script"]) {
+      expect(run(request("https://evil.test/a", type))).toBe(false);
+    }
+    expect(seen).toEqual([]);
+  });
+
+  it("cancels when the fence fails", () => {
+    const { run } = setup({
+      fence: () => {
+        throw new Error("broken");
+      },
+    });
+    expect(run(request("https://a.test/", "mainFrame"))).toBe(true);
   });
 });

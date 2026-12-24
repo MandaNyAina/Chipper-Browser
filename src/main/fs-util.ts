@@ -33,8 +33,19 @@ export class NotRegularFileError extends Error {
   }
 }
 
-function isNotFound(error: unknown): boolean {
+/** Whether a file operation failed because there is nothing there. */
+export function isNotFound(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+/** Runs jobs one at a time, in the order asked. One that fails does not stop the next. */
+export function serialQueue(): <T>(job: () => Promise<T>) => Promise<T> {
+  let last: Promise<unknown> = Promise.resolve();
+  return (job) => {
+    const result = last.then(job, job);
+    last = result.catch(() => undefined);
+    return result;
+  };
 }
 
 /**

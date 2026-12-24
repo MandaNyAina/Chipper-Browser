@@ -45,8 +45,17 @@ export function controlTab(contents: WebContents, { isListed, isAd }: Filters, p
   const cdp = contents.debugger;
   const inputs = new OwnInputs(pressed);
   const requests = new PendingRequests();
-  cdp.on("message", (_event, method: string, params: unknown, sessionId: string | undefined) => {
-    requests.onEvent(method, params, sessionId ?? "");
+  /** Each takes one listener off the debugger, which lives on when the tab is given back to the user. */
+  const unsubscribe: (() => void)[] = [];
+  const onMessage = (listener: (method: string, params: unknown, sessionId: string) => void): void => {
+    const added = (_event: unknown, method: string, params: unknown, sessionId: string | undefined): void => {
+      listener(method, params, sessionId ?? "");
+    };
+    cdp.on("message", added);
+    unsubscribe.push(() => cdp.off("message", added));
+  };
+  onMessage((method, params, sessionId) => {
+    requests.onEvent(method, params, sessionId);
   });
   // An empty view does not answer: it needs a page before focus emulation.
   const ready = contents.loadURL("about:blank").then(async () => {
@@ -72,13 +81,13 @@ export function controlTab(contents: WebContents, { isListed, isAd }: Filters, p
         return inputs.during(method, params, () => cdp.sendCommand(method, params, sessionId) as Promise<unknown>);
       },
       onEvent: (listener) => {
-        cdp.on("message", (_event, method: string, params: unknown, sessionId: string | undefined) => {
-          listener(method, params, sessionId ?? "");
-        });
+        onMessage(listener);
         // As DevTools names it: Electron does not tell it as a message.
-        cdp.on("detach", (_event, reason) => {
+        const onDetach = (_event: unknown, reason: string): void => {
           listener("Inspector.detached", { reason }, "");
-        });
+        };
+        cdp.on("detach", onDetach);
+        unsubscribe.push(() => cdp.off("detach", onDetach));
       },
     },
     {
@@ -103,6 +112,10 @@ export function controlTab(contents: WebContents, { isListed, isAd }: Filters, p
         if (!contents.isDestroyed() && cdp.isAttached()) {
           cdp.detach();
         }
+        unsubscribe.splice(0).forEach((off) => {
+          off();
+        });
+        driver.discard();
       });
   };
   const hold = (on: boolean): void => {
