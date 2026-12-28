@@ -20,3 +20,26 @@ const FULL_CHROME_VERSION = /Chrome\/(\d+)\.\d+\.\d+\.\d+/u;
 export function browserUserAgent(electronUserAgent: string): string {
   return electronUserAgent.replace(EXTRA_TOKENS, "").replace(FULL_CHROME_VERSION, "Chrome/$1.0.0.0");
 }
+
+/**
+ * Google's sign-in pages. They refuse a browser that says it is Chrome without being it ("This browser
+ * or app may not be secure") and take one that says what it is; Google also asks for that. The other
+ * sites keep Chrome's user agent: some, such as WhatsApp Web, refuse Electron's.
+ */
+export const OPEN_AGENT_HOSTS: readonly string[] = ["accounts.google.com", "accounts.youtube.com"];
+
+/** Whether a request to `url` says that this is Chipper on Electron. Exact hosts, https only. */
+export function wantsOpenAgent(url: string): boolean {
+  if (!URL.canParse(url)) {
+    return false;
+  }
+  const { protocol, hostname } = new URL(url);
+  return protocol === "https:" && OPEN_AGENT_HOSTS.includes(hostname);
+}
+
+/** The start of the argument that tells the preload what `navigator.userAgent` must say on those hosts. */
+export const OPEN_AGENT_ARGUMENT = "--chipper-open-agent=";
+
+export function openAgentArgument(userAgent: string): string {
+  return OPEN_AGENT_ARGUMENT + encodeURIComponent(JSON.stringify({ hosts: OPEN_AGENT_HOSTS, userAgent }));
+}

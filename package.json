@@ -26,6 +26,7 @@
     "e2e:playwright": "playwright test -c e2e/playwright/playwright.config.mjs",
     "e2e:packaged": "node e2e/packaged.mjs",
     "e2e:agent-browser:packaged": "node e2e/agent-browser.mjs --packaged",
+    "e2e:sign-in": "npm run build && node e2e/sign-in.mjs",
     "e2e:update": "npm run build && node e2e/update.mjs",
     "prestart": "node scripts/brand-dev.mjs",
     "start": "npm run build && electron .",

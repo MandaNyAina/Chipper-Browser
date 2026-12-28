@@ -70,6 +70,8 @@ export interface TabManagerDeps {
   readonly switched?: () => void;
   readonly host: TabHost;
   readonly preloadPath: string;
+  /** Arguments of the preload in every tab. */
+  readonly preloadArguments?: readonly string[];
   readonly blocklist: BlocklistStore;
   readonly bookmarks: BookmarkStore;
   readonly history: HistoryStore;
@@ -292,7 +294,7 @@ export class TabManager {
 
   private addTab(options: CreateOptions, forAgent: boolean): Tab {
     const id = this.nextId++;
-    const preferences = viewPreferences({ preload: this.deps.preloadPath, devTools: !app.isPackaged });
+    const preferences = { ...viewPreferences({ preload: this.deps.preloadPath, devTools: !app.isPackaged }), additionalArguments: [...(this.deps.preloadArguments ?? [])] };
     const view = new WebContentsView({
       webPreferences: forAgent ? { ...preferences, ...AGENT_VIEW_PREFERENCES, backgroundThrottling: false } : preferences,
     });

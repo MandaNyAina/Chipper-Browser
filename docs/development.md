@@ -21,6 +21,7 @@ npm run e2e:agent-browser:packaged # the same on the app of out/ (after `npm run
 npm run e2e:playwright # the exported tests of e2e/playwright, with Playwright (`npx playwright install chromium` once)
 npm run e2e:packaged  # the agent in the packaged app (after `npm run package`), in another home folder
 npm start             # build + run
+npm run e2e:sign-in   # what Google's sign-in pages are told about the browser (local servers)
 npm run e2e:update    # packages two versions and updates one to the other
 npm run package       # build + both apps in out/ (ad-hoc signed)
 ```
@@ -63,7 +64,11 @@ Install by copying the `.app` into `/Applications`. Data lives in
   with Vidzy, Voe and Dood hosts); the host names you visit go to the DoH provider instead of
   only to your resolver. Page content, history and bookmarks are never sent.
 - The user agent is Chrome's (`Chrome/<major>.0.0.0`, no Electron or app token), set on the app
-  so out-of-process iframes (where players live) get it too.
+  so out-of-process iframes (where players live) get it too. Except on `accounts.google.com` and
+  `accounts.youtube.com`, which are told Electron's own: Google refuses to sign in a browser that says it
+  is Chrome without being it. Requests get it in `src/main/open-agent.ts`, `navigator.userAgent` in the
+  preload (`setUserAgent` stops a page that is loading). Everywhere else is not possible: WhatsApp Web and
+  Teams refuse Electron's.
 
 - **The agent's key is decrypted on first need** (Ask on the home page, the panel, the settings page),
   never at startup: an ad-hoc build changes its signature each time, so once a provider is set up
