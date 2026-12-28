@@ -5,6 +5,9 @@
  *
  * The bridge is exposed only when the page is a `chipper:` page, so a tab that later navigates
  * to a website never sees it; the main process checks the sender again on every message.
+ *
+ * On Google's sign-in pages, also makes `navigator.userAgent` say what the requests say there (see
+ * `shared/user-agent`). Electron's own way, `setUserAgent`, stops a page that is loading.
  */
 
 import { contextBridge, ipcRenderer } from "electron";
@@ -41,4 +44,23 @@ if (location.protocol === "chipper:") {
       },
     );
   });
+}
+
+/** As in `shared/user-agent`: a sandboxed preload cannot import it. */
+const OPEN_AGENT_ARGUMENT = "--chipper-open-agent=";
+const openAgent = process.argv.find((argument) => argument.startsWith(OPEN_AGENT_ARGUMENT));
+
+if (location.protocol === "https:" && openAgent !== undefined) {
+  const { hosts, userAgent } = JSON.parse(decodeURIComponent(openAgent.slice(OPEN_AGENT_ARGUMENT.length))) as { hosts: string[]; userAgent: string };
+  if (hosts.includes(location.hostname)) {
+    contextBridge.executeInMainWorld({
+      func: (value: string) => {
+        Object.defineProperties(Navigator.prototype, {
+          userAgent: { get: () => value, configurable: true, enumerable: true },
+          appVersion: { get: () => value.replace(/^Mozilla\//u, ""), configurable: true, enumerable: true },
+        });
+      },
+      args: [userAgent],
+    });
+  }
 }

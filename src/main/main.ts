@@ -11,7 +11,7 @@ import { secureDnsOptions } from "../shared/dns";
 import { claudeCommand } from "../shared/mcp";
 import { parseSource, restorableTabs } from "../shared/update";
 import { classifySender } from "../shared/sender";
-import { browserUserAgent } from "../shared/user-agent";
+import { browserUserAgent, openAgentArgument } from "../shared/user-agent";
 import { AdEngine } from "./ad-engine";
 import { AgentCoordinator } from "./agent/coordinator";
 import { AgentHost } from "./agent/host";
@@ -22,6 +22,7 @@ import { BridgeHandler, type BridgeReply } from "./bridge-handler";
 import { linkOpener } from "./link-opener";
 import { listModels } from "./model-list";
 import { McpServer } from "./mcp/server";
+import { sendOpenAgent } from "./open-agent";
 import { denyPermissions, refuseCertificates, refuseDownloads, type PolicySession } from "./permissions";
 import { Quitting } from "./quitting";
 import { guardContents } from "./web-contents-policy";
@@ -61,7 +62,8 @@ app.on("web-contents-created", (_event, contents) => {
 // Sites serve their players to browsers, not to "Electron": send what a Chrome would. Set on
 // the app, not on the session: a session override leaves out-of-process iframes (where video
 // players live) with Electron's own user agent.
-app.userAgentFallback = browserUserAgent(app.userAgentFallback);
+const openUserAgent = app.userAgentFallback;
+app.userAgentFallback = browserUserAgent(openUserAgent);
 
 // Debug builds only: lets the end-to-end checks drive the browser over the DevTools protocol.
 if (!app.isPackaged && process.env.CHIPPER_DEBUG_PORT !== undefined) {
@@ -266,6 +268,7 @@ async function main(): Promise<void> {
     },
     host: appWindow,
     preloadPath,
+    preloadArguments: [openAgentArgument(openUserAgent)],
     blocklist,
     bookmarks,
     history,
@@ -400,6 +403,7 @@ async function main(): Promise<void> {
     },
     (id, attempt) => tabs.allowsNavigation(id, attempt),
   ).attach(session.defaultSession);
+  sendOpenAgent(session.defaultSession, openUserAgent);
 
   suggestions = new Suggestions({
     history,

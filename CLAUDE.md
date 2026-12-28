@@ -10,6 +10,7 @@ tabs of its own. The earlier Rust/CEF build lives in the `archive/rust` branch o
 - `npm run e2e:playwright` — the exported tests of `e2e/playwright/`; run after a change to `src/shared/playwright.ts`.
 - `npm run e2e:agent-browser` — Chipper Agent Browser; run after a change to `src/agent-browser/`, `src/shared/preview-*` or to what it
   shares with the browser (`src/main/agent/`, `src/main/mcp/`). With `npm run package` first: `e2e:agent-browser:packaged`.
+- `npm run e2e:sign-in` — run after a change to the user agent or to `src/preload/`.
 - `npm run e2e:update` — a real update of the packaged browser; run after a change to `src/main/updat*`, `src/shared/update.ts` or `scripts/`.
 - `npm run package` then `npm run e2e:packaged` — both `.app` in `out/`, ad-hoc signed.
 
