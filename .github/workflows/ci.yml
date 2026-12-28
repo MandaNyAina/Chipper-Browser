@@ -1,5 +1,8 @@
 name: CI
 
+# A pull request is checked, and its browser is packaged and really updated on each system. A push to
+# main does the same, then publishes: only when every job is green, and from the files that were tested.
+
 on:
   push:
     branches: [main]
@@ -10,12 +13,13 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Never on main: it would stop a release halfway. Merges that wait there are released together.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
     name: typecheck, lint, test, package (macOS arm64)
-    runs-on: macos-15 # Apple Silicon; the app is only built and tested on arm64
+    runs-on: macos-15 # Apple Silicon: the unit tests are written for it
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -31,5 +35,108 @@ jobs:
       # The committed examples of exported tests, run headless: that needs the headless shell alone.
       - run: npx playwright install --only-shell chromium
       - run: npm run e2e:playwright
-      # Ad-hoc signature only: no signing secrets here. package.mjs checks fuses and signature.
+      # Ad-hoc signature only: there is no Apple account. package.mjs checks fuses and signature.
       - run: npm run package
+
+  version:
+    name: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # every tag, and the commits since the last one
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: next
+        # Empty when this commit was already released: nothing is published again then.
+        run: |
+          version="$(node scripts/version.mjs)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Next version: ${version:-none}"
+
+  build:
+    name: build and update (${{ matrix.name }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS arm64, os: macos-15 }
+          - { name: Windows x64, os: windows-2025 }
+          - { name: Linux x64, os: ubuntu-24.04 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CHIPPER_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - if: runner.os == 'Linux'
+        # An AppImage mounts itself with FUSE 2; xvfb stands for the screen.
+        run: sudo apt-get update && sudo apt-get install -y libfuse2t64 xvfb
+      - name: A real update, from one version to the next
+        shell: bash
+        run: |
+          unset CHIPPER_VERSION
+          npm run build
+          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a node e2e/update.mjs; else node e2e/update.mjs; fi
+      - if: needs.version.outputs.version != ''
+        run: npm run package && npm run installers
+        shell: bash
+      - if: needs.version.outputs.version != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.os }}
+          path: out/release/Chipper-Browser-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  release:
+    name: publish
+    needs: [check, version, build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.version.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Holds the key that signs updates; only main may use it.
+    environment: release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release
+          merge-multiple: true
+      - name: Describe and sign
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: node scripts/release-manifest.mjs "$VERSION" release
+      - name: Publish
+        # A draft until every file is there: installed browsers only ever see a whole release.
+        run: |
+          # What a run that failed left. Never a release that is out.
+          if [ "$(gh release view "v$VERSION" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "v$VERSION" --yes
+          fi
+          gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "Chipper Browser $VERSION" --generate-notes \
+            "release/Chipper-Browser-$VERSION-mac-arm64.zip" \
+            "release/Chipper-Browser-$VERSION-windows-x64-setup.exe" \
+            "release/Chipper-Browser-$VERSION-linux-x64.AppImage" \
+            release/latest.json
+          gh release edit "v$VERSION" --draft=false --latest

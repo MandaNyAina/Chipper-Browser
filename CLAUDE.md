@@ -1,6 +1,6 @@
 # Chipper Browser — guidelines
 
-macOS browser (Apple Silicon) on Electron, TypeScript strict, CommonJS. An AI agent ("Ask") drives
+Browser for macOS (Apple Silicon; Windows and Linux in beta) on Electron, TypeScript strict, CommonJS. An AI agent ("Ask") drives
 tabs of its own. The earlier Rust/CEF build lives in the `archive/rust` branch only.
 
 ## Commands
@@ -10,6 +10,7 @@ tabs of its own. The earlier Rust/CEF build lives in the `archive/rust` branch o
 - `npm run e2e:playwright` — the exported tests of `e2e/playwright/`; run after a change to `src/shared/playwright.ts`.
 - `npm run e2e:agent-browser` — Chipper Agent Browser; run after a change to `src/agent-browser/`, `src/shared/preview-*` or to what it
   shares with the browser (`src/main/agent/`, `src/main/mcp/`). With `npm run package` first: `e2e:agent-browser:packaged`.
+- `npm run e2e:update` — a real update of the packaged browser; run after a change to `src/main/updat*`, `src/shared/update.ts` or `scripts/`.
 - `npm run package` then `npm run e2e:packaged` — both `.app` in `out/`, ad-hoc signed.
 
 ## Layout
@@ -24,7 +25,12 @@ tabs of its own. The earlier Rust/CEF build lives in the `archive/rust` branch o
 - `skills/` what the agent is told (`browser`, `e2e-testing`, `xhr-request-scrap`); the list in `src/agent/run.ts` and its routing table follow it. `ui/` toolbar and internal pages. `e2e/` real-Electron checks.
 - Design notes: `docs/development.md`, `docs/superpowers/`.
 
+## Releases
+- Every green merge to `main` is published by CI and offered to users: `feat` raises the minor, anything else the patch;
+  a major is made by raising `package.json`. Never publish by hand. See `docs/development.md`.
+
 ## Rules
+- An update is installed only if its signed manifest, version, size and hash all fit; else nothing is touched.
 - Fail closed: on doubt, ask or refuse. Never overwrite a file that could not be read.
 - Nothing is sent, bought or deleted by the agent without approval; after reading a listed account,
   anything leaving to another site needs approval. Approval is enforced in the main process.

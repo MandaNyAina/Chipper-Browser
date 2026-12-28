@@ -65,6 +65,8 @@ export type Op =
   | { readonly op: "history.list"; readonly query: string }
   | { readonly op: "history.delete"; readonly url: string }
   | { readonly op: "agent.toggle" }
+  /** Installs the release the button shows. The page names nothing: what it is, is the browser's own. */
+  | { readonly op: "update.install" }
   | { readonly op: "agent.state" | "agent.stop" | "agent.resume" | "agent.close" | "agent.conversations" }
   | { readonly op: "agent.ask"; readonly text: string; readonly conversationId: string | null }
   | {
@@ -165,6 +167,7 @@ const AUDIENCE: Readonly<Record<Op["op"], Sender>> = {
   "history.delete": "history-page",
   "history.clear": "history-page",
   "agent.toggle": "toolbar",
+  "update.install": "toolbar",
   "agent.state": "agent-panel",
   "agent.ask": "agent-panel",
   "agent.answer": "agent-panel",
@@ -286,6 +289,7 @@ function build(op: string, fields: Fields): Op {
     case "history.open":
     case "history.clear":
     case "agent.toggle":
+    case "update.install":
     case "agent.state":
     case "agent.stop":
     case "agent.disconnect":

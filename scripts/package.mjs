@@ -1,9 +1,13 @@
-// Builds the two macOS app bundles: `npm run package` -> out/Chipper Browser-darwin-<arch>/ and
-// out/Chipper Agent Browser-darwin-<arch>/. Which one an app is, is decided here for good: by the entry
-// point written in its archive. Neither holds the entry point of the other.
+// Builds the apps for the system it runs on: `npm run package` -> out/Chipper Browser-<platform>-<arch>/
+// and, on macOS only, out/Chipper Agent Browser-darwin-<arch>/. Which one an app is, is decided here for
+// good: by the entry point written in its archive. Neither holds the entry point of the other.
+//
+// Also decided here for good, and read from no variable afterwards: the version (CHIPPER_VERSION, else
+// package.json's) and where updates come from (package.json's `update`; `e2e/update.mjs` packages its
+// own copies with CHIPPER_UPDATE_SOURCE, in CHIPPER_OUT). Chipper Agent Browser gets no updates.
 //
 // Only what the app needs at run time goes in (compiled code, the `ui/` pages, production
-// dependencies); sources, tests and tool configuration stay out. The bundle is signed ad hoc:
+// dependencies); sources, tests and tool configuration stay out. The macOS bundle is signed ad hoc:
 // it runs on this Mac, and a Developer ID signature plus notarization are what a public
 // release would need.
 
@@ -16,7 +20,13 @@ import { packager } from "@electron/packager";
 import { fuseConfig, wrongFuses } from "./fuses.mjs";
 import { buildIcns } from "./icon.mjs";
 
+const { platform } = process;
+const isMac = platform === "darwin";
 const arch = process.arch === "arm64" ? "arm64" : "x64";
+const out = process.env.CHIPPER_OUT ?? "out";
+const own = JSON.parse(readFileSync("package.json", "utf8"));
+const version = process.env.CHIPPER_VERSION ?? own.version;
+const update = process.env.CHIPPER_UPDATE_SOURCE === undefined ? own.update : JSON.parse(process.env.CHIPPER_UPDATE_SOURCE);
 
 const COMMON = [
   /^\/src($|\/)/u,
@@ -39,6 +49,7 @@ const APPS = [
     bundleId: "com.chipper.browser",
     icon: "icon-1024.png",
     main: "dist/main/main.js",
+    update,
     ignore: [/^\/dist\/agent-browser($|\/)/u, /^\/dist\/shared\/preview-/u, /^\/ui\/(?:js\/|css\/)?agent-window\./u],
   },
   {
@@ -57,17 +68,22 @@ const APPS = [
   },
 ];
 
-async function build({ name, bundleId, icon, main, ignore }) {
+async function build({ name, bundleId, icon, main, ignore, update: source }) {
   const iconDir = mkdtempSync(join(tmpdir(), "chipper-package-"));
   const icns = join(iconDir, "icon.icns");
-  buildIcns(icns, icon);
+  if (isMac) {
+    buildIcns(icns, icon);
+  }
   const [path] = await packager({
-    icon: icns,
+    icon: isMac ? icns : "assets/icon.ico",
+    appVersion: version,
+    // Linux commands have no space in their name.
+    ...(platform === "linux" && { executableName: "chipper-browser" }),
     dir: ".",
     name,
-    platform: "darwin",
+    platform,
     arch,
-    out: "out",
+    out,
     overwrite: true,
     prune: true,
     // One archive instead of loose files: the OnlyLoadAppFromAsar and asar-integrity fuses below
@@ -78,15 +94,14 @@ async function build({ name, bundleId, icon, main, ignore }) {
     afterCopy: [
       ({ buildPath }) => {
         const file = join(buildPath, "package.json");
-        const written = JSON.parse(readFileSync(file, "utf8"));
-        if (written.main !== main) {
-          writeFileSync(file, JSON.stringify({ ...written, main, productName: name }, null, 2));
-        }
+        const { update: _update, ...written } = JSON.parse(readFileSync(file, "utf8"));
+        const isOther = written.main !== main;
+        writeFileSync(file, JSON.stringify({ ...written, version, main, ...(isOther && { productName: name }), ...(source !== undefined && { update: source }) }, null, 2));
       },
     ],
   });
   rmSync(iconDir, { recursive: true, force: true });
-  await seal(join(path, `${name}.app`));
+  await seal(join(path, isMac ? `${name}.app` : platform === "win32" ? `${name}.exe` : "chipper-browser"));
 }
 
 async function seal(app) {
@@ -95,6 +110,10 @@ async function seal(app) {
   const wrong = wrongFuses(await getCurrentFuseWire(app));
   if (wrong.length > 0) {
     throw new Error(`fuses not in the wanted state: ${wrong.join(", ")}`);
+  }
+  if (!isMac) {
+    process.stdout.write(`${app}\n`);
+    return;
   }
   // With the integrity fuse on, a missing hash in Info.plist makes the app refuse to start.
   const plist = join(app, "Contents", "Info.plist");
@@ -109,6 +128,7 @@ async function seal(app) {
   process.stdout.write(`${app}\n`);
 }
 
-for (const app of APPS) {
+// The other app is for macOS, and no test of the updates needs it.
+for (const app of isMac && process.env.CHIPPER_UPDATE_SOURCE === undefined ? APPS : APPS.slice(0, 1)) {
   await build(app);
 }

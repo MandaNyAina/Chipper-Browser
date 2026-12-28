@@ -3,7 +3,7 @@
 // UI -> the main process: window.cefQuery({request: JSON.stringify({op, ...})}) (CEF MessageRouter,
 // injected only into this page's main frame; the browser process checks the sender).
 // the main process -> UI: window.__chipper.onEvent(event) with event.type one of "tabs.changed",
-// "bookmarks.changed", "notice", "menu.closed", "suggest.picked". Every page-derived string is set with
+// "bookmarks.changed", "notice", "update.changed", "menu.closed", "suggest.picked". Every page-derived string is set with
 // textContent or an attribute, never parsed as HTML.
 
 import { initSuggest } from "./suggest.js";
@@ -407,6 +407,31 @@ function scheduleRender() {
   frameTimer = setTimeout(flush, 80);
 }
 
+// ------------------------------------------------------------------ update
+
+/** The button is there only when there is something to install, and says how far it is. */
+function renderUpdate({ phase, version, percent }) {
+  const button = $("#update");
+  const names = {
+    available: ["Update", `Update to version ${version} and restart`],
+    downloading: [`${Number(percent) || 0}%`, `Downloading version ${version}`],
+    installing: ["Restarting…", `Installing version ${version}`],
+  };
+  const [label, title] = names[phase] ?? ["", ""];
+  button.hidden = label === "";
+  button.disabled = phase !== "available";
+  button.title = title;
+  button.setAttribute("aria-label", title);
+  $("#update-label").textContent = label;
+}
+
+$("#update").addEventListener("click", () => act({ op: "update.install" }));
+
+// The shortcuts of the tooltips are written for a Mac.
+if (!navigator.userAgent.includes("Macintosh")) {
+  for (const button of document.querySelectorAll("button[title*='Cmd+']")) button.title = button.title.replace("Cmd+", "Ctrl+");
+}
+
 // ------------------------------------------------------------------ events from the main process
 
 function onEvent(ev) {
@@ -429,6 +454,8 @@ function onEvent(ev) {
     // A dot when the agent waits for the user, so that a closed panel is not forgotten.
     button.classList.toggle("needs-you", !!ev.waiting);
     button.setAttribute("aria-label", ev.waiting ? "Ask Agent: waiting for you" : "Ask Agent");
+  } else if (ev.type === "update.changed") {
+    renderUpdate(ev);
   } else if (ev.type === "menu.closed") {
     $("#bookmarks").setAttribute("aria-expanded", "false");
   } else if (ev.type === "suggest.picked") {

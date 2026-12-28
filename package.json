@@ -1,9 +1,13 @@
 {
   "name": "chipper-browser",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Chipper Browser on Electron: a privacy-first browser with built-in ad blocking",
   "main": "dist/main/main.js",
+  "update": {
+    "feed": "https://github.com/MandaNyAina/Chipper-Browser/releases",
+    "publicKey": "MCowBQYDK2VwAyEA9sLUBDRqyOJW6KiRv95OJxEUFdkSrI4g5REIYxf20pY="
+  },
   "engines": {
     "node": ">=22"
   },
@@ -22,11 +26,14 @@
     "e2e:playwright": "playwright test -c e2e/playwright/playwright.config.mjs",
     "e2e:packaged": "node e2e/packaged.mjs",
     "e2e:agent-browser:packaged": "node e2e/agent-browser.mjs --packaged",
+    "e2e:update": "npm run build && node e2e/update.mjs",
     "prestart": "node scripts/brand-dev.mjs",
     "start": "npm run build && electron .",
-    "package": "npm run build && node scripts/package.mjs"
+    "package": "npm run build && node scripts/package.mjs",
+    "installers": "node scripts/installers.mjs"
   },
   "devDependencies": {
+    "@electron/asar": "^4.3.4",
     "@electron/fuses": "^2.1.3",
     "@electron/packager": "^20.3.1",
     "@eslint/js": "^10.0.1",
@@ -36,6 +43,7 @@
     "@types/node": "^26.6.12",
     "daisyui": "^5.8.3",
     "electron": "45.8.2",
+    "electron-builder": "26.18.0",
     "eslint": "^10.17.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3",

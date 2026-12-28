@@ -74,6 +74,10 @@ export class McpServer {
   }
 
   private async listen(): Promise<void> {
+    // No owner to check a folder against, and no netcat to reach a socket with.
+    if (process.platform === "win32") {
+      throw new SetupError("it is not available on Windows yet");
+    }
     if (Buffer.byteLength(this.socketPath) > MAX_PATH_BYTES) {
       throw new SetupError("the path of the profile folder is too long for a socket");
     }

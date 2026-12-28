@@ -182,6 +182,7 @@ describe("parseMessage against hostile JSON", () => {
 const ID = "11111111-2222-3333-4444-555555555555";
 const AGENT_OPS: readonly (readonly [ReturnType<typeof audience>, Record<string, unknown>])[] = [
   ["toolbar", { op: "agent.toggle" }],
+  ["toolbar", { op: "update.install" }],
   ["agent-panel", { op: "agent.state" }],
   ["agent-panel", { op: "agent.ask", text: "buy it", conversationId: null }],
   ["agent-panel", { op: "agent.answer", requestId: ID, choice: "once", maxAmount: null, variable: [] }],

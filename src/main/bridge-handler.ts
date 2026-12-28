@@ -35,6 +35,8 @@ export interface BridgeDeps {
   readonly ads: AdEngine;
   readonly appWindow: AppWindow;
   readonly agent: PanelDeps;
+  /** Installs the update shown by the toolbar. Ends at once: the toolbar follows by events. */
+  readonly installUpdate: () => void;
   /** Logs a message that carries no user data. */
   readonly log: (message: string) => void;
 }
@@ -166,6 +168,9 @@ export class BridgeHandler {
         return "";
       case "agent.toggle":
         this.deps.agent.setPanel(!this.deps.appWindow.isPanelOpen);
+        return "";
+      case "update.install":
+        this.deps.installUpdate();
         return "";
       default:
         // Everything left is the agent's: the compiler checks that none is missing there.

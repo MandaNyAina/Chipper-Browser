@@ -21,6 +21,7 @@ npm run e2e:agent-browser:packaged # the same on the app of out/ (after `npm run
 npm run e2e:playwright # the exported tests of e2e/playwright, with Playwright (`npx playwright install chromium` once)
 npm run e2e:packaged  # the agent in the packaged app (after `npm run package`), in another home folder
 npm start             # build + run
+npm run e2e:update    # packages two versions and updates one to the other
 npm run package       # build + both apps in out/ (ad-hoc signed)
 ```
 
@@ -301,6 +302,21 @@ whole list from it (`ui/js/app.js` reads `t.favicon` every time) and `ui/` was n
 Measured: 20 tabs with 3 KB icons = 82 KB per update, `JSON.stringify` 0.12 ms; updates are
 coalesced per event-loop turn. Left as it is; the fix (send icons only when changed) needs a
 toolbar change. Icons are cached by URL (64 entries) so a site's icon is downloaded once.
+
+## Releases and updates
+
+- **Release**: a push to `main` runs CI, then the `publish` job when all of it is green. The version comes from
+  `scripts/version.mjs`: the last tag raised (`feat`: minor, else patch), or `package.json`'s when it is higher,
+  which is how a major is made. Nothing is committed back. Merges that wait for a release go out together.
+- **Trust**: neither Apple nor Microsoft vouches for our files, so `latest.json` is signed (Ed25519) and holds the
+  hash of each. The public key is in `package.json` (`update`), written in the archive when packaged; the private
+  one is the secret `UPDATE_SIGNING_KEY` of the `release` environment, which only `main` can use. If it is lost,
+  installed browsers can never be updated again: keep a copy outside GitHub.
+- **Install** (`src/main/update-installer.ts`): all that can fail is done while the browser runs; on `will-quit` it
+  only swaps names (macOS, Linux) or starts the installer (Windows). Squirrel.Mac is not used: it refuses an ad-hoc
+  signature. The staging folder is next to the app, and the next start removes it.
+- **Test**: `e2e/update.mjs` packages two versions with a key of its own and updates one to the other. In CI on
+  macOS it does so in `/Applications`.
 
 ## Not done yet
 

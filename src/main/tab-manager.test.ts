@@ -239,3 +239,12 @@ describe("what the address bar learns and forgets", () => {
     expect(switches).toBe(before + 1);
   });
 });
+
+describe("the tabs kept over an update", () => {
+  it("are the user's, in their order, not the agent's", () => {
+    tabs.create({ url: "https://a.example/" });
+    tabs.createAgentTab();
+    tabs.create({ url: "https://b.example/" });
+    expect(tabs.userAddresses()).toEqual(["https://a.example/", "https://b.example/"]);
+  });
+});

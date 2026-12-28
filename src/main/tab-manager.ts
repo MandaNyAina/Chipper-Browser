@@ -191,6 +191,14 @@ export class TabManager {
     return tab === undefined ? null : { url: tab.view.webContents.getURL(), title: tab.view.webContents.getTitle() };
   }
 
+  /** The web addresses of the user's own tabs, in their order. Those of the agent end with its task. */
+  userAddresses(): string[] {
+    return this.order.flatMap((id) => {
+      const tab = this.tabs.get(id);
+      return tab?.agent === null ? [tab.view.webContents.getURL()] : [];
+    });
+  }
+
   /** Opens a tab and returns its id. */
   create(options: CreateOptions = {}): number {
     const tab = this.addTab(options, false);
