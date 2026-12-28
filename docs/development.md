@@ -22,6 +22,9 @@ npm run e2e:playwright # the exported tests of e2e/playwright, with Playwright (
 npm run e2e:packaged  # the agent in the packaged app (after `npm run package`), in another home folder
 npm start             # build + run
 npm run e2e:sign-in   # what Google's sign-in pages are told about the browser (local servers)
+npm run e2e:passkey   # a passkey on a phone, with a helper that plays the phone (macOS)
+npm run helper:build  # the helper itself, for `npm start` (needs Rust; `npm run package` builds it too)
+npm run helper:test   # its tests, without a phone or Bluetooth
 npm run e2e:update    # packages two versions and updates one to the other
 npm run package       # build + both apps in out/ (ad-hoc signed)
 ```
@@ -42,6 +45,7 @@ Install by copying the `.app` into `/Applications`. Data lives in
 | `skills/` | What the agent is told: using the browser (and reports), end-to-end tests, automating by requests. The system prompt (`src/agent/run.ts`) routes to them by intent. Read from the archive. |
 | `e2e/` | Checks that start a real Electron, and `e2e/playwright/`, where exported tests are put. Not packaged. |
 | `src/preload/` | Gives `chipper://` pages `window.cefQuery`, only on `chipper:` pages. |
+| `passkey-helper/` | The Rust program that talks to a phone for a passkey. See its README. |
 | `ui/` | The toolbar and internal pages, taken from the Rust build. |
 
 ## Rules carried over from the Rust build
@@ -70,6 +74,14 @@ Install by copying the `.app` into `/Applications`. Data lives in
   preload (`setUserAgent` stops a page that is loading). Everywhere else is not possible: WhatsApp Web and
   Teams refuse Electron's.
 
+- **Passkeys are used from a phone, by QR code** (macOS only). Those of the Mac itself need an entitlement Apple
+  gives to paid accounts, and the engine has no window for a phone's. So the preload hands `navigator.credentials`
+  requests to `src/main/passkeys.ts` as well as to Chromium (USB keys), and the first answer wins. One request, one
+  helper process (`passkey-helper/`), one window without a bridge. The origin is the frame's as Chromium knows it;
+  the helper checks it against the domain asked for. Main frame only, active tab only, and only within a minute of
+  input from the user (not the agent's), since the last request: neither a page alone nor the agent can open the
+  window. A failure is told to the page when the user closes the window: until then a USB key can still answer. Nothing of it is logged. A real
+  phone can only be tried by hand; Google's challenge is about 8 KiB, which the tests keep.
 - **The agent's key is decrypted on first need** (Ask on the home page, the panel, the settings page),
   never at startup: an ad-hoc build changes its signature each time, so once a provider is set up
   macOS asks for the keychain again after every rebuild, and there must be a window by then. Until
@@ -331,7 +343,8 @@ toolbar change. Icons are cached by URL (64 entries) so a site's icon is downloa
 - Cosmetic ad filtering (network blocking only).
 - Voe's player stays idle (JW Player shows its splash; cause not found: it is not codecs, DNS,
   the user agent or `ima3.js`). Dood may show a Cloudflare check that needs a human click.
-- Developer ID signing and notarization.
+- Developer ID signing and notarization, and with them the passkeys kept on the Mac.
+- Passkeys from a phone on Windows and Linux.
 
 ## Debug only
 
@@ -339,5 +352,6 @@ Read only when the app is not packaged (`npm run e2e:packaged` checks it):
 
 - `CHIPPER_DEBUG_PORT`: remote debugging.
 - `CHIPPER_PROFILE_DIR`: profile in another folder, with a mock keychain.
+- `CHIPPER_PASSKEY_HELPER`: another program in place of the passkey helper.
 - `CHIPPER_FAKE_MODEL`: a JSON script that replaces the agent's model (`e2e/scripts/`).
 - `CHIPPER_AGENT_ALLOW_LOOPBACK=1`: the agent may use pages served on this computer.

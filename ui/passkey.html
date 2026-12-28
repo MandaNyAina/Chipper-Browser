@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Passkey</title>
+<link rel="stylesheet" href="css/passkey.css">
+<script type="module" src="js/passkey.js"></script>
+</head>
+<body class="flex h-full select-none flex-col items-center gap-4 p-6 text-center text-[13px]">
+<h1 id="title" class="m-0 text-base font-semibold">Use a passkey from your phone</h1>
+<p id="site" class="m-0 max-w-full font-semibold [overflow-wrap:anywhere]"></p>
+<div class="flex min-h-0 flex-1 items-center justify-center">
+<svg id="code" class="size-60 rounded-box" role="img" aria-label="QR code to scan with your phone" hidden></svg>
+<span id="busy" class="d-loading d-loading-spinner d-loading-lg"></span>
+</div>
+<p id="text" class="m-0" role="status">Waiting for Bluetooth…</p>
+<button id="close" type="button" class="d-btn d-btn-sm">Cancel</button>
+</body>
+</html>

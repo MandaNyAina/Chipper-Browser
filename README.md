@@ -11,7 +11,6 @@
 
 <p align="center">
   <img alt="macOS Apple Silicon" src="https://img.shields.io/badge/macOS-Apple%20Silicon-111111?logo=apple&logoColor=white">
-  <img alt="Electron 45" src="https://img.shields.io/badge/Electron-45-47848F?logo=electron&logoColor=white">
   <img alt="TypeScript strict" src="https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white">
   <img alt="Pas de télémétrie" src="https://img.shields.io/badge/télémétrie-aucune-2ea44f">
 </p>
@@ -64,6 +63,7 @@ Plus vous enregistrez de tâches répétitives, moins vous avez à payer le mod�
 | **Agent** (`chipper://settings`, `⌘⇧A`) | Une demande en langage courant, exécutée étape par étape dans un onglet à part, avec rapports en Markdown. Voir [plus bas](#lagent). |
 | **Actions et tests** (`chipper://library`) | Une tâche réussie de l'agent s'enregistre dans un fichier et se relance sans IA. Voir [plus bas](#actions-et-tests-enregistrés). |
 | **Onglets, favoris, historique** | Étoile des favoris, page d'historique (`chipper://history`) effaçable, favicons. Tout reste en local. |
+| **Passkeys par téléphone** (macOS) | Quand un site demande une passkey, Chipper affiche un QR code : scannez-le avec votre téléphone, validez avec votre visage ou votre empreinte, c'est tout. Bluetooth doit être activé des deux côtés ; macOS demande votre accord la première fois. Les passkeys gardées sur le Mac (Touch ID, trousseau iCloud) ne sont pas accessibles. |
 | **Suggestions d'adresse** | La barre d'adresse propose les pages de l'historique et les favoris. `↑` `↓` parcourent la liste, `Entrée` ouvre, `Tab` complète avec la ligne choisie, `Échap` referme, ou un clic. Tout est calculé sur votre Mac : ce que vous tapez n'est envoyé nulle part avant validation. Un historique effacé n'est plus proposé. |
 | **Bypass** | Bouton sous la saisie du panneau Agent : la tâche en cours envoie, achète et supprime sans rien demander. Désactivé par défaut, il s'éteint quand la tâche finit ou avec Stop. Stop n'annule pas ce qui est déjà fait, et une page piégée peut alors faire agir l'agent. Sans effet sur les rejeux et les programmes MCP. |
 | **Plein écran correct** | Le plein écran d'une vidéo ne vous fait pas sortir de votre propre plein écran macOS, et inversement. |
@@ -89,6 +89,7 @@ Rien d'autre que ceci, et c'est tout :
 | Si vous activez MCP : ce que le programme connecté lit dans son onglet (les comptes listés seulement après votre accord) | Ce programme, et ce qu'il en fait lui-même (Claude Code l'envoie à Anthropic) | Le laisser piloter le navigateur |
 | Les listes de filtres | Les serveurs de Ghostery (HTTPS, une fois par jour) | Le bloqueur de pub |
 | Les noms de domaine visités | Cloudflare (DNS chiffré, repli sur le résolveur du système) | Certains résolveurs ne savent pas résoudre les hôtes des lecteurs vidéo |
+| Si vous utilisez une passkey de votre téléphone : la demande et la réponse, chiffrées de bout en bout | Le serveur relais du fabricant du téléphone (Apple ou Google) | Relier Chipper au téléphone |
 | L'icône d'un site que vous visitez | L'hôte de ce site, sans cookie ni référent, hôtes publics en HTTPS seulement | Afficher le favicon |
 | Votre demande, quand vous validez « Ask » sans fournisseur configuré | claude.ai | Poser la question |
 | Avec l'agent : votre demande **et le contenu des pages qu'il lit** (texte, parfois captures d'écran), les requêtes de ces pages et leurs réponses quand il les consulte, secrets repérés masqués, la conversation, ses notes et vos réponses à ses questions | Le fournisseur que vous avez choisi : Anthropic, OpenAI, Amazon Bedrock ou OpenRouter. Avec Ollama sur votre Mac **et un modèle local**, tout reste sur la machine ; un modèle `-cloud` d'Ollama transmet tout aux serveurs d'Ollama ; si vous donnez l'adresse d'un autre ordinateur, tout part vers lui | Faire travailler le modèle |
@@ -237,9 +238,10 @@ La décision de demander est prise par le navigateur, pas par le modèle : une p
 Chipper est écrit pour échouer **fermé** : en cas de doute (erreur d'entrée-sortie, moteur qui plante, URL illisible), il bloque ou refuse plutôt que d'autoriser.
 
 - **Isolation.** Bac à sable et isolation de contexte partout, DevTools coupés dans l'app empaquetée.
-- **Fuses Electron.** `RunAsNode`, `NODE_OPTIONS` et `--inspect` sont désactivés ; l'application ne se charge qu'à partir de son archive, dont l'intégrité est vérifiée.
+- **Fuses.** `RunAsNode`, `NODE_OPTIONS` et `--inspect` sont désactivés ; l'application ne se charge qu'à partir de son archive, dont l'intégrité est vérifiée.
 - **Navigation.** Une page web ne peut jamais atteindre les pages internes `chipper://`, `file:` ni un protocole externe.
-- **Permissions.** Tout est refusé, sauf le plein écran et l'écriture dans le presse-papiers. Téléchargements, certificats clients et sélecteurs d'appareils (USB, HID, série, Bluetooth) sont refusés.
+- **Permissions.** Tout est refusé, sauf le plein écran et l'écriture dans le presse-papiers. Téléchargements, certificats clients et sélecteurs d'appareils (USB, HID, série, Bluetooth) sont refusés aux pages.
+- **Passkeys.** Un site ne peut demander que les siennes, depuis l'onglet affiché et après une action de votre part. Ni une page seule ni l'agent ne peuvent ouvrir la fenêtre du QR code.
 - **Pont d'interface.** Chaque message est limité en taille, typé, puis filtré selon la page qui l'envoie. L'expéditeur est identifié par le processus principal à partir de l'URL du cadre, jamais d'après le message.
 - **Fichiers.** Écritures atomiques en `0600`, dossiers en `0700`, pas de suivi de liens symboliques. Un fichier illisible n'est **jamais** écrasé : le magasin se verrouille et réessaie en arrière-plan.
 - **Dépendances.** `npm audit --omit=dev` ne remonte aucune vulnérabilité.
@@ -266,7 +268,7 @@ Quand une version plus récente existe, un bouton **Update** apparaît à côté
 
 ### Construire soi-même
 
-Prérequis : Node.js 22 ou plus. Sur macOS :
+Prérequis : Node.js 22 ou plus et, sur macOS, [Rust](https://rustup.rs) 1.88 ou plus. Sur macOS :
 
 ```sh
 git clone https://github.com/MandaNyAina/Chipper-Browser.git
@@ -286,10 +288,13 @@ npm test             # tests unitaires (vitest)
 npm run typecheck    # tsc --noEmit, mode strict
 npm run lint         # eslint, règles strictes avec types
 npm run e2e:agent    # l'agent de bout en bout : vraie application, pages locales, modèle scripté
-npm run e2e:requests # les requêtes, sur un site local, dans un vrai Electron
+npm run e2e:requests # les requêtes, sur un site local, dans la vraie application
 npm run e2e:suggest  # les suggestions de la barre d'adresse, dans la vraie application
 npm run e2e:agent-browser # Chipper Agent Browser, avec un serveur témoin qui ne doit rien recevoir
 npm run e2e:playwright # les tests exportés, avec Playwright (hors de `npm test`)
+npm run helper:build # le programme des passkeys, pour npm start (macOS, Rust)
+npm run helper:test  # ses tests
+npm run e2e:passkey  # une passkey de bout en bout, avec un faux téléphone
 npm run e2e:update   # une vraie mise à jour de l'application empaquetée
 npm run e2e:packaged # l'agent dans l'application empaquetée (après npm run package)
 ```
@@ -322,6 +327,7 @@ Chipper est un projet personnel, utilisable au quotidien mais jeune. Ce qui n'es
 
 - **Pas encore porté** depuis l'ancienne version Rust : la règle « tab-under » (redirection d'onglet par une pub) et le filtrage cosmétique. Le blocage est réseau seulement.
 - **Agent, requêtes, actions et tests** : essayés avec un modèle scripté et des pages locales, pas encore avec un vrai fournisseur ni sur de vrais sites.
+- **Passkeys** : seulement depuis un téléphone, et seulement sur macOS.
 - **Téléchargements refusés** en bloc : il n'y a pas encore de confirmation.
 - **Lecteurs vidéo** : Vidzy, Uqload, Filmoon et Dood sont testés et lisent ; **Voe ne démarre pas** (cause pas encore trouvée) et Dood peut demander une vérification Cloudflare.
 - **Distribution** : signature ad hoc, pas de notarisation, chiffrement des cookies désactivé (il déclencherait une demande de trousseau à chaque build).

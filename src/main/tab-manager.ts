@@ -123,8 +123,10 @@ interface Tab {
   favicon: string;
   /** Bumped on every main-frame navigation and every icon lookup: a late download is dropped. */
   faviconGeneration: number;
-  /** When the user last clicked or typed in the page, in ms since the epoch. */
+  /** When the user, or the agent, last clicked or typed in the page, in ms since the epoch. */
   lastInputAt: number;
+  /** The same, for the user alone. */
+  lastUserInputAt: number;
   /** `null` for the user's own tabs: the agent never gets hold of one. */
   agent: AgentHold | null;
 }
@@ -292,6 +294,13 @@ export class TabManager {
     }
   }
 
+  /** What decides whether a page may ask for a passkey, or `null` when it is not in a tab. */
+  passkeyFacts(webContentsId: number): { readonly isActive: boolean; readonly lastInputAt: number } | null {
+    const id = this.idOfWebContents(webContentsId);
+    const tab = id === null ? undefined : this.tabs.get(id);
+    return tab === undefined ? null : { isActive: tab.id === this.active, lastInputAt: tab.lastUserInputAt };
+  }
+
   private addTab(options: CreateOptions, forAgent: boolean): Tab {
     const id = this.nextId++;
     const preferences = { ...viewPreferences({ preload: this.deps.preloadPath, devTools: !app.isPackaged }), additionalArguments: [...(this.deps.preloadArguments ?? [])] };
@@ -309,6 +318,7 @@ export class TabManager {
       favicon: "",
       faviconGeneration: 0,
       lastInputAt: 0,
+      lastUserInputAt: 0,
       agent: null,
     };
     this.tabs.set(id, tab);
@@ -709,6 +719,7 @@ export class TabManager {
       if (USER_GESTURE_INPUTS.has(input.type) && tab.agent?.control.inputs.isSending(input) !== true) {
         this.releaseFence(tab);
         tab.lastInputAt = Date.now();
+        tab.lastUserInputAt = tab.lastInputAt;
         this.inputCount += 1;
       }
     });

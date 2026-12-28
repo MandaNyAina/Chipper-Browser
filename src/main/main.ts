@@ -3,6 +3,7 @@
  * tabs, wires them to the toolbar, and installs the menu.
  */
 
+import { existsSync } from "node:fs";
 import { unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { BrowserWindow, Menu, Notification, app, dialog, ipcMain, safeStorage, session, shell, utilityProcess, type MenuItemConstructorOptions, net } from "electron";
@@ -23,6 +24,7 @@ import { linkOpener } from "./link-opener";
 import { listModels } from "./model-list";
 import { McpServer } from "./mcp/server";
 import { sendOpenAgent } from "./open-agent";
+import { PhonePasskeys } from "./passkeys";
 import { denyPermissions, refuseCertificates, refuseDownloads, type PolicySession } from "./permissions";
 import { Quitting } from "./quitting";
 import { guardContents } from "./web-contents-policy";
@@ -195,6 +197,18 @@ async function openFirstTabs(profile: string, tabs: TabManager, ads: AdEngine): 
   });
 }
 
+/**
+ * The program that talks to a phone for a passkey, or `null`: it is made for macOS only. A development
+ * build uses the one built in `passkey-helper/`, or the end-to-end check's.
+ */
+function passkeyHelper(): string | null {
+  if (process.platform !== "darwin") {
+    return null;
+  }
+  const path = app.isPackaged ? join(process.resourcesPath, "chipper-passkey") : (process.env.CHIPPER_PASSKEY_HELPER ?? join(__dirname, "..", "..", "passkey-helper", "target", "release", "chipper-passkey"));
+  return existsSync(path) ? path : null;
+}
+
 /** Brings the existing window forward when the app is launched a second time. */
 let focusWindow: (() => void) | null = null;
 
@@ -262,13 +276,16 @@ async function main(): Promise<void> {
   };
   let coordinator: AgentCoordinator | null = null;
   let suggestions: Suggestions | null = null;
+  let passkeys: PhonePasskeys | null = null;
+  const helper = passkeyHelper();
   const tabs = new TabManager({
     switched: () => {
+      passkeys?.cancel();
       suggestions?.close();
     },
     host: appWindow,
     preloadPath,
-    preloadArguments: [openAgentArgument(openUserAgent)],
+    preloadArguments: [openAgentArgument(openUserAgent), ...(helper === null ? [] : ["--chipper-passkeys"])],
     blocklist,
     bookmarks,
     history,
@@ -448,6 +465,13 @@ async function main(): Promise<void> {
     return handler.handle(sender, tabId, raw);
   });
 
+  const phone = new PhonePasskeys({ helper, window: appWindow.window, tabFacts: (id) => tabs.passkeyFacts(id) });
+  passkeys = phone;
+  ipcMain.handle("chipper:passkey", (event, raw: unknown) => phone.ask(event.sender, event.senderFrame, raw));
+  ipcMain.on("chipper:passkey-abort", (event, id: unknown) => {
+    phone.abort(event.sender.id, id);
+  });
+
   installMenu(tabs, appWindow, () => {
     setPanel(!appWindow.isPanelOpen);
   });
@@ -457,6 +481,7 @@ async function main(): Promise<void> {
 
   const quitting = new Quitting(
     () => {
+      phone.cancel();
       ads.stop();
       blocklist.dispose();
       // No new call while the browser goes away.

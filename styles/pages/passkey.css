@@ -1,0 +1,7 @@
+/* chipper://passkey: the window that shows the code for the phone. */
+@import "../base.css";
+@source "../../ui/passkey.html";
+
+[hidden] {
+  display: none;
+}

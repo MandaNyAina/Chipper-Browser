@@ -19,6 +19,8 @@ import { flipFuses, getCurrentFuseWire } from "@electron/fuses";
 import { packager } from "@electron/packager";
 import { fuseConfig, wrongFuses } from "./fuses.mjs";
 import { buildIcns } from "./icon.mjs";
+import { buildHelper, checkHelper } from "./passkey-helper.mjs";
+import { usageTexts } from "./usage-texts.mjs";
 
 const { platform } = process;
 const isMac = platform === "darwin";
@@ -34,6 +36,7 @@ const COMMON = [
   /^\/scripts($|\/)/u,
   /^\/styles($|\/)/u,
   /^\/e2e($|\/)/u,
+  /^\/passkey-helper($|\/)/u,
   /^\/(docs|assets)($|\/)/u,
   /^\/\.(github|claude|superpowers)($|\/)/u,
   /^\/(README|CLAUDE)\.md$/u,
@@ -50,6 +53,7 @@ const APPS = [
     icon: "icon-1024.png",
     main: "dist/main/main.js",
     update,
+    hasPasskeys: isMac,
     ignore: [/^\/dist\/agent-browser($|\/)/u, /^\/dist\/shared\/preview-/u, /^\/ui\/(?:js\/|css\/)?agent-window\./u],
   },
   {
@@ -68,7 +72,7 @@ const APPS = [
   },
 ];
 
-async function build({ name, bundleId, icon, main, ignore, update: source }) {
+async function build({ name, bundleId, icon, main, ignore, update: source, hasPasskeys = false }) {
   const iconDir = mkdtempSync(join(tmpdir(), "chipper-package-"));
   const icns = join(iconDir, "icon.icns");
   if (isMac) {
@@ -77,6 +81,10 @@ async function build({ name, bundleId, icon, main, ignore, update: source }) {
   const [path] = await packager({
     icon: isMac ? icns : "assets/icon.ico",
     appVersion: version,
+    // Else the systems show what the stock files say: Electron, GitHub.
+    appCopyright: name,
+    ...(isMac ? { extendInfo: usageTexts(name) } : { win32metadata: { CompanyName: name } }),
+    ...(hasPasskeys && { extraResource: buildHelper() }),
     // Linux commands have no space in their name.
     ...(platform === "linux" && { executableName: "chipper-browser" }),
     dir: ".",
@@ -101,7 +109,11 @@ async function build({ name, bundleId, icon, main, ignore, update: source }) {
     ],
   });
   rmSync(iconDir, { recursive: true, force: true });
-  await seal(join(path, isMac ? `${name}.app` : platform === "win32" ? `${name}.exe` : "chipper-browser"));
+  const app = join(path, isMac ? `${name}.app` : platform === "win32" ? `${name}.exe` : "chipper-browser");
+  await seal(app);
+  if (hasPasskeys) {
+    checkHelper(join(app, "Contents", "Resources", "chipper-passkey"));
+  }
 }
 
 async function seal(app) {
@@ -119,6 +131,12 @@ async function seal(app) {
   const plist = join(app, "Contents", "Info.plist");
   if (!execFileSync("plutil", ["-p", plist], { encoding: "utf8" }).includes("ElectronAsarIntegrity")) {
     throw new Error("Info.plist has no ElectronAsarIntegrity entry");
+  }
+  // What macOS shows of the app: its names, and the reasons it gives when it asks the user.
+  const shown = Object.entries(JSON.parse(execFileSync("plutil", ["-convert", "json", "-o", "-", plist], { encoding: "utf8" }))).filter(([key]) => /^(?:CFBundle(?:Display)?Name|CFBundleExecutable|CFBundleIdentifier|NSHumanReadableCopyright|NS\w+UsageDescription)$/u.test(key));
+  const stock = shown.filter(([, text]) => /electron|github|this app/iu.test(text));
+  if (stock.length > 0) {
+    throw new Error(`Info.plist still speaks of the stock app: ${JSON.stringify(stock)}`);
   }
   // Repackaging breaks Electron's own signature. The packager cannot ad-hoc sign (it wants a
   // real identity), so sign here, then check the result: an unsigned or broken bundle does not

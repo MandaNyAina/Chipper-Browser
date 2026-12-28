@@ -14,7 +14,7 @@ vi.mock("electron", () => ({
   },
 }));
 
-const known: ReadonlySet<string> = new Set(["index.html", "home.html", "history.html", "css/app.css", "js/app.js"]);
+const known: ReadonlySet<string> = new Set(["index.html", "home.html", "history.html", "passkey.html", "css/app.css", "js/app.js"]);
 const resolve = (url: string): string | null => resolveAsset(new URL(url), known);
 
 describe("resolveAsset", () => {
@@ -22,6 +22,7 @@ describe("resolveAsset", () => {
     expect(resolve("chipper://ui/")).toBe("index.html");
     expect(resolve("chipper://home/")).toBe("home.html");
     expect(resolve("chipper://history")).toBe("history.html");
+    expect(resolve("chipper://passkey/")).toBe("passkey.html");
   });
 
   it("serves a known file by exact path", () => {

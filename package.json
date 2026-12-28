@@ -2,7 +2,7 @@
   "name": "chipper-browser",
   "version": "1.0.0",
   "private": true,
-  "description": "Chipper Browser on Electron: a privacy-first browser with built-in ad blocking",
+  "description": "Chipper Browser: a privacy-first browser with built-in ad blocking",
   "main": "dist/main/main.js",
   "update": {
     "feed": "https://github.com/MandaNyAina/Chipper-Browser/releases",
@@ -26,12 +26,15 @@
     "e2e:playwright": "playwright test -c e2e/playwright/playwright.config.mjs",
     "e2e:packaged": "node e2e/packaged.mjs",
     "e2e:agent-browser:packaged": "node e2e/agent-browser.mjs --packaged",
+    "e2e:passkey": "npm run build && node e2e/passkey.mjs",
     "e2e:sign-in": "npm run build && node e2e/sign-in.mjs",
     "e2e:update": "npm run build && node e2e/update.mjs",
     "prestart": "node scripts/brand-dev.mjs",
     "start": "npm run build && electron .",
     "package": "npm run build && node scripts/package.mjs",
-    "installers": "node scripts/installers.mjs"
+    "installers": "node scripts/installers.mjs",
+    "helper:build": "node scripts/passkey-helper.mjs",
+    "helper:test": "node scripts/passkey-helper.mjs test"
   },
   "devDependencies": {
     "@electron/asar": "^4.3.4",

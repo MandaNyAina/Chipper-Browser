@@ -31,6 +31,8 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
+      # The program for passkeys on a phone. Rust comes with the image.
+      - run: npm run helper:test
       - run: npm audit --omit=dev
       # The committed examples of exported tests, run headless: that needs the headless shell alone.
       - run: npx playwright install --only-shell chromium
