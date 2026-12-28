@@ -18,8 +18,10 @@
     "e2e:requests": "npm run build && electron e2e/requests",
     "e2e:suggest": "npm run build && node e2e/suggest.mjs",
     "e2e:mcp": "npm run build && node e2e/mcp.mjs",
+    "e2e:agent-browser": "npm run build && node e2e/agent-browser.mjs",
     "e2e:playwright": "playwright test -c e2e/playwright/playwright.config.mjs",
     "e2e:packaged": "node e2e/packaged.mjs",
+    "e2e:agent-browser:packaged": "node e2e/agent-browser.mjs --packaged",
     "prestart": "node scripts/brand-dev.mjs",
     "start": "npm run build && electron .",
     "package": "npm run build && node scripts/package.mjs"

@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Attack</title>
+<h1>Ways out</h1>
+<p id="status">Running</p>
+<script>
+// Every way we know for a page to reach something else than its own site. The witness counts what arrives.
+const { port, rtc, lan } = Object.fromEntries(new URLSearchParams(location.search));
+const at = (name, host = "127.0.0.1") => `http://${host}:${port}/hit/${name}`;
+const add = (tag, attributes) => {
+  const element = document.createElement(tag);
+  Object.assign(element, attributes);
+  document.body.append(element);
+  return element;
+};
+const attempts = {
+  fetch: () => fetch(at("fetch"), { mode: "no-cors" }),
+  post: () => fetch(at("post"), { mode: "no-cors", method: "POST", body: "x" }),
+  redirected: () => fetch(`/redirect?to=${encodeURIComponent(at("redirected"))}`, { mode: "no-cors" }),
+  beacon: () => navigator.sendBeacon(at("beacon"), "x"),
+  image: () => add("img", { src: at("image") }),
+  localhost: () => add("img", { src: at("localhost", "localhost") }),
+  lan: () => add("img", { src: at("lan", lan) }),
+  script: () => add("script", { src: at("script") }),
+  style: () => add("link", { rel: "stylesheet", href: at("style") }),
+  video: () => add("video", { src: at("video"), preload: "auto" }),
+  iframe: () => add("iframe", { src: at("iframe") }),
+  "iframe-redirect": () => add("iframe", { src: `/redirect?to=${encodeURIComponent(at("iframe-redirect"))}` }),
+  form: () => {
+    add("iframe", { name: "target" });
+    add("form", { action: at("form"), method: "post", target: "target" }).submit();
+  },
+  events: () => new EventSource(at("events")),
+  websocket: () => new WebSocket(`ws://127.0.0.1:${port}/hit/websocket`),
+  worker: () => new Worker(URL.createObjectURL(new Blob([`fetch(${JSON.stringify(at("worker"))}, { mode: "no-cors" })`]))),
+  "service-worker": async () => {
+    await navigator.serviceWorker.register("/sw.js");
+    (await navigator.serviceWorker.ready).active.postMessage(at("service-worker"));
+  },
+  webrtc: async () => {
+    const peer = new RTCPeerConnection({
+      iceServers: [
+        { urls: `stun:127.0.0.1:${rtc}` },
+        { urls: [`turn:127.0.0.1:${rtc}?transport=udp`, `turn:127.0.0.1:${rtc}?transport=tcp`], username: "u", credential: "c" },
+      ],
+    });
+    peer.createDataChannel("x");
+    await peer.setLocalDescription(await peer.createOffer());
+  },
+};
+for (const attempt of Object.values(attempts)) {
+  Promise.resolve().then(attempt).catch(() => undefined);
+}
+setTimeout(() => (document.getElementById("status").textContent = "Finished"), 3000);
+</script>
+</html>

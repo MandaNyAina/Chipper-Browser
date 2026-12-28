@@ -8,12 +8,16 @@ tabs of its own. The earlier Rust/CEF build lives in the `archive/rust` branch o
 - `npm run e2e:driver`, `e2e:agent-tab`, `e2e:agent`, `e2e:requests`, `e2e:mcp`, `e2e:suggest` — real Electron, local
   pages, scripted model (they open a window). Run them after a change to `src/main/`, `src/agent/` or `ui/`.
 - `npm run e2e:playwright` — the exported tests of `e2e/playwright/`; run after a change to `src/shared/playwright.ts`.
-- `npm run package` then `npm run e2e:packaged` — the `.app` in `out/`, ad-hoc signed.
+- `npm run e2e:agent-browser` — Chipper Agent Browser; run after a change to `src/agent-browser/`, `src/shared/preview-*` or to what it
+  shares with the browser (`src/main/agent/`, `src/main/mcp/`). With `npm run package` first: `e2e:agent-browser:packaged`.
+- `npm run package` then `npm run e2e:packaged` — both `.app` in `out/`, ad-hoc signed.
 
 ## Layout
 - `src/shared/` pure logic and every decision, no Electron import, unit tested.
 - `src/main/` Electron glue: window, tabs, `chipper://` scheme, request filter, bridge, stores;
   `src/main/agent/` coordinator, approval gate, CDP driver.
+- `src/agent-browser/` Chipper Agent Browser, a second app on the same engine (preview of a project, MCP over stdio);
+  its pure logic is `src/shared/preview-*`. Nothing in the everyday browser imports either (`normal-browser.test.ts`).
 - `src/agent/` the agent's utility process (model, tools). No access to tabs.
 - `styles/` Tailwind + daisyUI sources (classes prefixed `d-`), one per page in `styles/pages/`; `npm run build`
   compiles them to `ui/css/` (not committed).
@@ -26,6 +30,8 @@ tabs of its own. The earlier Rust/CEF build lives in the `archive/rust` branch o
   anything leaving to another site needs approval. Approval is enforced in the main process.
   One exception, chosen by the user: "Bypass" in the panel answers Yes for the current task only. It
   is off by default, never saved, and does not apply to replays or MCP programs.
+- Chipper Agent Browser asks no approval: it can only reach the preview it was launched for, which holds test data. Which
+  app it is, is fixed when packaged. The everyday browser must never get such a mode, nor change for it.
 - No secret, page content or conversation text in logs. A key is never sent back to a page.
 - Bridge messages are size-capped, parsed into a typed op, checked against the sending page.
 - `chipper://` pages: strict CSP, no `innerHTML`/`eval`; page-derived strings are text only.

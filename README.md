@@ -172,6 +172,32 @@ claude mcp add --scope user chipper -- /usr/bin/nc -U "$HOME/Library/Application
 - **Un tour à la fois** : pendant qu'un appel MCP est en cours, l'agent et les relances attendent, et inversement. **Stop** ou **Disconnect**, dans le panneau, ferment la session et son onglet ; reconnectez le serveur (`/mcp` dans Claude Code) pour recommencer.
 - **Qui peut se connecter** : seulement un processus de votre compte macOS, par un socket local (`0600`, dans un dossier `0700`). Aucun port réseau : une page web ne peut pas l'atteindre. Tant que la case est cochée, **tout** programme lancé sous votre compte le peut.
 
+### Chipper Agent Browser : une seconde application pour les agents
+
+`npm run package` construit aussi **Chipper Agent Browser**, une application séparée (icône rouge) pour qu'un programme fasse essayer par ses agents l'aperçu local d'un projet. Le navigateur de tous les jours n'a aucun mode de ce genre et ne change pas.
+
+- **Isolée** : un profil par projet, jamais le vôtre. Cookies et stockage disparaissent à la fin ; seule la bibliothèque de tests reste.
+- **Réseau fermé** : elle n'atteint que l'adresse de l'aperçu, et les fichiers des domaines qu'on lui donne. Tout le reste est refusé.
+- **Aucune validation demandée sur l'aperçu** : l'agent y clique, envoie et supprime librement. N'y mettez que des données de test.
+- **À regarder seulement** : la fenêtre s'ouvre sans prendre le focus, vos clics n'atteignent pas la page, et **Stop** arrête tout.
+
+Elle se lance avec le chemin d'un fichier JSON, et parle MCP sur son entrée et sa sortie standard :
+
+```json
+{
+  "version": 1,
+  "title": "Mon projet",
+  "profile": "/chemin/du/profil",
+  "preview": "http://127.0.0.1:4173",
+  "resources": [],
+  "exports": "/chemin/des/tests"
+}
+```
+
+Pour des comptes de test, la toute première ligne envoyée est `{"accounts":{"client.password":"…"}}`. L'agent remplit un champ avec le nom (`fill_account`) ; la valeur n'est ni montrée, ni enregistrée. Choisissez des valeurs qui n'apparaissent pas ailleurs dans le projet : partout où l'agent les lirait, elles sont remplacées par leur nom, et un test qui en contient une est refusé. Seule limite : si une page affiche elle-même la valeur, une capture d'écran la montre.
+
+`resources` est une sortie possible : un agent peut glisser des données dans l'adresse d'un fichier demandé à ces domaines. N'y mettez que le nécessaire. Détails dans [`docs/development.md`](docs/development.md).
+
 ### Limites à connaître
 
 La décision de demander est prise par le navigateur, pas par le modèle : une page piégée peut tromper le modèle, pas supprimer la question. Mais cette protection a des trous, et il vaut mieux les connaître :
@@ -242,6 +268,7 @@ npm run lint         # eslint, règles strictes avec types
 npm run e2e:agent    # l'agent de bout en bout : vraie application, pages locales, modèle scripté
 npm run e2e:requests # les requêtes, sur un site local, dans un vrai Electron
 npm run e2e:suggest  # les suggestions de la barre d'adresse, dans la vraie application
+npm run e2e:agent-browser # Chipper Agent Browser, avec un serveur témoin qui ne doit rien recevoir
 npm run e2e:playwright # les tests exportés, avec Playwright (hors de `npm test`)
 npm run e2e:packaged # l'agent dans l'application empaquetée (après npm run package)
 ```
@@ -256,6 +283,7 @@ Les données de l'application vivent dans `~/Library/Application Support/Chipper
 │                 motifs de blocage, politique des popups, plein écran, pont, DNS…
 ├─ src/main/      processus principal : fenêtre, onglets, schéma chipper://,
 │                 filtre de requêtes (liste perso, puis moteur de pub), magasins
+├─ src/agent-browser/ la seconde application, Chipper Agent Browser
 ├─ src/agent/     processus de l'agent : modèle et outils, sans accès aux onglets
 ├─ src/preload/   donne `window.cefQuery` aux pages chipper:// uniquement
 ├─ skills/        consignes fournies à l'agent : navigateur (et rapports), tests d'un site, automatisation par requêtes

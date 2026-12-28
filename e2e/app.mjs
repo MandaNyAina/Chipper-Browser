@@ -21,7 +21,7 @@ export async function until(what, test, ms = 20_000) {
 }
 
 /** One page of the app. */
-class Page {
+export class Page {
   #socket;
   #next = 0;
   #waiting = new Map();

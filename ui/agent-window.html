@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent</title>
+<link rel="stylesheet" href="css/agent-window.css">
+<script type="module" src="js/agent-window.js"></script>
+</head>
+<body class="m-0 h-full select-none overflow-hidden bg-transparent text-[13px] leading-[1.3]">
+<header class="flex h-16 items-center gap-3 border-b border-base-content/15 bg-base-100 px-4 text-base-content">
+<div class="min-w-0 flex-1">
+<p class="m-0 flex gap-3"><span id="address" class="truncate font-medium"></span><span id="size" class="shrink-0 tabular-nums opacity-70"></span></p>
+<p id="last" class="m-0 mt-1 truncate opacity-70" role="status">Waiting for the agent</p>
+</div>
+<button id="stop" type="button" class="d-btn d-btn-sm d-btn-error">Stop</button>
+</header>
+</body>
+</html>

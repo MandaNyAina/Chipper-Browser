@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Orders</title>
+<style>#wide { display: none } @media (min-width: 700px) { #wide { display: block } }</style>
+<h1>Orders</h1>
+<p id="wide">Wide layout</p>
+<form id="add"><label>Client <input name="client"></label> <button>Add order</button></form>
+<ul id="list"></ul>
+<p id="status" role="status"></p>
+<p><button id="ask">Ask a name</button></p>
+<script>
+const list = document.getElementById("list");
+const say = (text) => (document.getElementById("status").textContent = text);
+document.getElementById("add").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const { value } = event.target.elements.client;
+  await fetch("/orders", { method: "POST", body: value });
+  const item = document.createElement("li");
+  const remove = document.createElement("button");
+  remove.textContent = "Delete";
+  remove.addEventListener("click", async () => {
+    if (confirm(`Delete the order of ${value}?`)) {
+      await fetch("/orders", { method: "DELETE", body: value });
+      item.remove();
+      say("Order deleted");
+    }
+  });
+  const name = document.createElement("span");
+  name.textContent = value;
+  item.append(name, " ", remove);
+  list.append(item);
+  say("Order added");
+});
+document.getElementById("ask").addEventListener("click", () => say(`Name: ${prompt("Your name?")}`));
+</script>
+</html>
