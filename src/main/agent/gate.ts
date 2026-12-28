@@ -7,7 +7,7 @@
 
 import { isAccountHost } from "../../shared/agent-config";
 import { decide, destinationOf, reachedBy } from "../../shared/agent-policy";
-import type { ActionFacts, ActionKind, AskReason, Conversation } from "../../shared/agent-types";
+import type { ActionFacts, ActionKind, AskReason, Conversation, Reach } from "../../shared/agent-types";
 import { readTotal } from "../../shared/amount";
 import { coversRequest, ruleAllows } from "../../shared/approval-rule";
 import type { StoppedNavigation } from "../../shared/navigation-fence";
@@ -104,7 +104,7 @@ const MAX_ASKS = 5;
 
 export interface GateDeps {
   readonly approvals: Pick<ApprovalStore, "list">;
-  readonly allowLoopback: boolean;
+  readonly allowLoopback: Reach;
   /** The user's listed accounts. Throws when they cannot be read. */
   accounts(): readonly string[];
   /** The tab of the run, or `null` before its first page. */
@@ -120,6 +120,11 @@ const REFUSALS = {
   "forbidden-target": "this address is not allowed: only public http and https sites are",
   "secret-field": "this field is secret: use ask_user so that the user fills it in the tab",
 } as const;
+
+/** Why an address is refused. Where only one origin is allowed, public sites are not. */
+export function forbiddenText(reach: Reach): string {
+  return typeof reach === "object" ? `this address is not allowed: only ${reach.only} is` : REFUSALS["forbidden-target"];
+}
 
 export class Gate {
   constructor(
@@ -153,7 +158,8 @@ export class Gate {
       saw(now);
       const decision = decide(now.facts);
       if (decision.verdict === "deny") {
-        throw new RefusedError(REFUSALS[decision.reason], decision.reason);
+        const { reason } = decision;
+        throw new RefusedError(reason === "forbidden-target" ? forbiddenText(this.deps.allowLoopback) : REFUSALS[reason], reason);
       }
       if (decision.verdict === "allow" || this.isRemembered(now, decision.reason)) {
         return now;

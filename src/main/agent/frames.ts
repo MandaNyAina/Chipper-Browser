@@ -73,6 +73,12 @@ function isHandle(argument: Argument): argument is Handle {
   return typeof argument === "object" && argument !== null && "objectId" in argument;
 }
 
+/** A dialog that a page opened, as DevTools tells it. */
+export interface PageDialog {
+  readonly type: "alert" | "confirm" | "prompt" | "beforeunload";
+  readonly message: string;
+}
+
 export class FrameTracker {
   /** The sessions of the frames of other sites, with the session each one is embedded in. */
   private readonly children = new Map<string, string>();
@@ -95,6 +101,8 @@ export class FrameTracker {
     private readonly port: DebuggerPort,
     /** Ends the process of the page. */
     private readonly crash: () => Promise<void>,
+    /** Told of each dialog, which is then accepted unless it asks for a text. Absent: all are refused. */
+    private readonly onDialog?: (dialog: PageDialog) => void,
   ) {
     port.onEvent((method, params, sessionId) => {
       this.onEvent(method, params, sessionId);
@@ -402,6 +410,11 @@ export class FrameTracker {
     this.attaching.add(work);
   }
 
+  private accepts({ type, message }: PageDialog): boolean {
+    this.onDialog?.({ type, message });
+    return this.onDialog !== undefined && type !== "prompt";
+  }
+
   private onEvent(method: string, params: unknown, sessionId: string): void {
     switch (method) {
       case "Page.frameNavigated":
@@ -420,7 +433,7 @@ export class FrameTracker {
         break;
       case "Page.javascriptDialogOpening":
         // A dialog stops the page, and "yes" is the user's to say.
-        this.closedDialogs++;
+        this.closedDialogs += this.onDialog === undefined ? 1 : 0;
         this.pageDialogs++;
         if (this.pageDialogs > MAX_DIALOGS) {
           if (this.pageDialogs === MAX_DIALOGS + 1) {
@@ -429,7 +442,7 @@ export class FrameTracker {
           }
           break;
         }
-        void this.post("Page.handleJavaScriptDialog", { accept: false }, sessionId).catch(() => undefined);
+        void this.post("Page.handleJavaScriptDialog", { accept: this.accepts(params as PageDialog) }, sessionId).catch(() => undefined);
         break;
       case "Target.attachedToTarget": {
         const { sessionId: child, targetInfo } = params as { sessionId: string; targetInfo: { type: string } };

@@ -9,7 +9,7 @@
 
 import { searchUrl } from "./address";
 import { isAccountHost } from "./agent-config";
-import type { ActionFacts, AskReason, Decision, ElementFacts } from "./agent-types";
+import type { ActionFacts, AskReason, Decision, ElementFacts, Reach } from "./agent-types";
 import { isPublicIconHost } from "./favicon";
 import { decideRequest } from "./request-policy";
 import { decoded, plainWords } from "./text";
@@ -103,8 +103,11 @@ function parseUrl(text: string, base?: string): URL | null {
   }
 }
 
-/** Whether the agent may go to `url` or act there: a public website. */
-export function isAllowedTarget(url: URL, allowLoopback: boolean): boolean {
+/** Whether the agent may go to `url` or act there: a public website, or the one origin it is kept to. */
+export function isAllowedTarget(url: URL, allowLoopback: Reach): boolean {
+  if (typeof allowLoopback === "object") {
+    return url.origin === allowLoopback.only;
+  }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     return false;
   }
@@ -360,7 +363,7 @@ export function decide(facts: ActionFacts): Decision {
   if (destination === null) {
     return FORBIDDEN;
   }
-  if (element !== null && (element.secret || typeOf(element) === "password")) {
+  if (element !== null && (element.secret || typeOf(element) === "password") && facts.isAccount !== true) {
     return { verdict: "deny", reason: "secret-field" };
   }
   const { links } = destination;

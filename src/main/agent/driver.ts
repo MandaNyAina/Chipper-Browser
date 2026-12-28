@@ -15,7 +15,7 @@ import { fill, type Target } from "../../shared/library";
 import { dialogText, matches, placeFor, type RowCell, rowCells, shownText, targetOf } from "../../shared/target";
 import { clipText, plainWords } from "../../shared/text";
 import { Refusal, UncertainError } from "./errors";
-import { type DebuggerPort, type Frame, FrameTracker, type Handle, PageTimeoutError } from "./frames";
+import { type DebuggerPort, type Frame, FrameTracker, type Handle, PageTimeoutError, type PageDialog } from "./frames";
 import type { DomFacts, GuardResult } from "./page-library";
 import { type CookieSeen, type PageNetwork, type PageSecrets, type PageStores, RecordedNetwork } from "./page-network";
 import { RequestRecorder } from "./request-recorder";
@@ -68,7 +68,8 @@ export interface BrowserDriver {
   /** The element that gets the keys, or `null` when none has the focus. */
   inspectFocused(): Promise<Inspected | null>;
   click(ref: string, token: string): Promise<void>;
-  type(ref: string, text: string, token: string): Promise<void>;
+  /** `isAccount`: a value of a test account, which may go in a secret field. */
+  type(ref: string, text: string, token: string, isAccount?: boolean): Promise<void>;
   select(ref: string, value: string, token: string): Promise<void>;
   /** `token` is that of `inspectFocused`, or `null` if it found nothing: Enter is then refused. */
   pressKey(key: string, token: string | null): Promise<void>;
@@ -81,7 +82,7 @@ export interface BrowserDriver {
    * later visit. `null`: it has no name, is secret, is gone, or the description does not fit it
    * alone in a page that was read whole. The refs and tokens stay good.
    */
-  targetFor(ref: string | null): Promise<Target | null>;
+  targetFor(ref: string | null, isAccount?: boolean): Promise<Target | null>;
   /**
    * Waits for the only element that `target` (its templates filled) describes. The ref replaces
    * those of the latest snapshot, and is refused once `target` does not fit its element alone. `"none"` also when one was found but a part of the page could not
@@ -141,6 +142,14 @@ const NO_BROWSING: Browsing = {
  * is then answered "no".
  */
 export const AGENT_VIEW_PREFERENCES = { disableDialogs: true } as const;
+
+/** What Chipper Agent Browser does otherwise. Without any, the driver is that of the everyday browser. */
+export interface DriverOptions {
+  /** Told of each dialog of the page, which is then accepted unless it asks for a text. */
+  readonly onDialog?: (dialog: PageDialog) => void;
+  /** Most pixels across a picture, and most characters it takes in base64. */
+  readonly screenshot?: { readonly width: number; readonly chars: number };
+}
 
 export const MAX_SCREENSHOT_WIDTH = 1280;
 /** A message to the agent holds 4 MiB, picture included. */
@@ -308,8 +317,9 @@ export class CdpDriver implements BrowserDriver {
     port: DebuggerPort,
     private readonly navigation: Navigation,
     browsing: Browsing = NO_BROWSING,
+    private readonly options: DriverOptions = {},
   ) {
-    this.tracker = new FrameTracker(port, () => navigation.crash());
+    this.tracker = new FrameTracker(port, () => navigation.crash(), options.onDialog);
     // Beside the operations: a body must be asked for at once.
     this.recorder = new RequestRecorder((method, params) => port.send(method, params), () => navigation.url());
     // Beside the operations too: what is paused must be answered at once.
@@ -452,14 +462,18 @@ export class CdpDriver implements BrowserDriver {
     });
   }
 
-  type(ref: string, text: string, token: string): Promise<void> {
+  type(ref: string, text: string, token: string, isAccount = false): Promise<void> {
     return this.exclusive(async () => {
       const { at, facts } = await this.require(ref, token);
       const state = { byValue: false };
       const outcome = await this.guarded(at, TEXT_EVENTS, async (sending) => {
         await this.ensureUnchanged(at, facts);
+        if (isAccount) {
+          // From now on neither read nor shown in a picture, also in a field that shows what it holds.
+          this.secrets.add(keyOf(at.frame.sessionId, at.backendNodeId));
+        }
         sending();
-        const prepared = await this.tracker.call(at.frame, "prepare", at.handle, text);
+        const prepared = await this.tracker.call(at.frame, "prepare", at.handle, text, ...(isAccount ? [true] : []));
         if ("error" in prepared) {
           throw new Refusal(prepared.error);
         }
@@ -540,10 +554,10 @@ export class CdpDriver implements BrowserDriver {
     return this.exclusive(() => this.reading(() => this.takeWholePicture()));
   }
 
-  targetFor(ref: string | null): Promise<Target | null> {
+  targetFor(ref: string | null, isAccount = false): Promise<Target | null> {
     return this.looking(async () => {
       const at = ref === null ? await this.findFocused() : await this.locate(ref);
-      return at === null ? null : this.settled(() => this.targetAt(at));
+      return at === null ? null : this.settled(() => this.targetAt(at, isAccount));
     });
   }
 
@@ -730,17 +744,17 @@ export class CdpDriver implements BrowserDriver {
     return isWhole ? read.text : null;
   }
 
-  private async targetAt(at: Located): Promise<Target | null> {
-    return (await this.placedAt(at, true)).target;
+  private async targetAt(at: Located, isAccount: boolean): Promise<Target | null> {
+    return (await this.placedAt(at, true, isAccount)).target;
   }
 
   /** The description of an element, when it fits it alone, and the text of the dialog it is in. */
-  private async placedAt(at: Located, isRecorded = false): Promise<{ readonly target: Target | null; readonly dialog?: string | null }> {
+  private async placedAt(at: Located, isRecorded = false, isAccount = false): Promise<{ readonly target: Target | null; readonly dialog?: string | null }> {
     const { nodes, complete } = await this.describable();
     // After the tree: this also tells that the element is still in the same document.
     const dom = await this.domFacts(at);
     const node = nodeOf(nodes, at);
-    const target = !complete || dom === null || dom.secret || node === undefined ? null : targetOf(nodes, node, { isRecorded });
+    const target = !complete || dom === null || (dom.secret && !isAccount) || node === undefined ? null : targetOf(nodes, node, { isRecorded, isAccount });
     const text = node === undefined ? undefined : dialogText(nodes, node);
     const dialog = text === undefined ? {} : { dialog: text };
     if (target === null) {
@@ -947,13 +961,13 @@ export class CdpDriver implements BrowserDriver {
         }
       }
       // The picture has `scale` pixels per CSS pixel on this screen.
-      let scale = Math.min(1, MAX_SCREENSHOT_WIDTH / (view.width * view.scale));
+      let scale = Math.min(1, (this.options.screenshot?.width ?? MAX_SCREENSHOT_WIDTH) / (view.width * view.scale));
       let picture: string;
       do {
         const clip = { x: view.scrollX, y: view.scrollY, width: view.width, height: view.height, scale };
         ({ data: picture } = await this.tracker.send<{ data: string }>("Page.captureScreenshot", { format: "png", clip }));
         scale /= 2;
-      } while (picture.length > MAX_SCREENSHOT_CHARS);
+      } while (picture.length > (this.options.screenshot?.chars ?? MAX_SCREENSHOT_CHARS));
       const after = (await this.scan(list)).fields;
       const isWhole = this.tracker.version === version && [...after].every(([key, field]) => !field.secret || masked.has(key));
       return isWhole ? picture : null;

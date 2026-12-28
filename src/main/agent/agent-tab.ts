@@ -2,8 +2,10 @@
 
 import type { WebContents } from "electron";
 import { isAllowedTarget } from "../../shared/agent-policy";
+import type { Reach } from "../../shared/agent-types";
+import type { Viewport } from "../../shared/library";
 import { renewConnections } from "./connections";
-import { type BrowserDriver, CdpDriver, Refusal } from "./driver";
+import { type BrowserDriver, CdpDriver, type DriverOptions, Refusal } from "./driver";
 import { OwnInputs } from "./own-inputs";
 import { MAX_BODY_BYTES } from "./request-recorder";
 import { PendingRequests } from "./requests";
@@ -14,6 +16,8 @@ export interface AgentControl {
   readonly requests: PendingRequests;
   /** Loads an address in the tab. Fails when it is blocked, or does not load. */
   load(url: string): Promise<void>;
+  /** Gives the page this size, one pixel for each CSS pixel, whatever that of its view and the screen. */
+  resize(size: Viewport): Promise<void>;
   /** While the user has the tab, nothing that it sends or gets is recorded. */
   hold(on: boolean): void;
   /**
@@ -39,9 +43,9 @@ const BUFFERS = { maxTotalBufferSize: 16 * 1024 * 1024, maxResourceBufferSize: 2
 /**
  * Takes control of `contents`, which must be a tab made for the agent, never one of the user's.
  * `pressed` is called for each press the agent sends.
- * `allowLoopback`: tests only, the agent may see what is on this computer.
+ * `allowLoopback`: see {@link Reach}.
  */
-export function controlTab(contents: WebContents, { isListed, isAd }: Filters, pressed: () => void, allowLoopback: boolean): AgentControl {
+export function controlTab(contents: WebContents, { isListed, isAd }: Filters, pressed: () => void, allowLoopback: Reach, options: DriverOptions = {}): AgentControl {
   const cdp = contents.debugger;
   const inputs = new OwnInputs(pressed);
   const requests = new PendingRequests();
@@ -102,7 +106,12 @@ export function controlTab(contents: WebContents, { isListed, isAd }: Filters, p
       blocks: (url, pageUrl) => (isListed(url) ? "blocklist" : isAd(url, pageUrl) ? "ads" : null),
       renewConnections: () => renewConnections(contents.session),
     },
+    options,
   );
+  const resize = async ({ width, height }: Viewport): Promise<void> => {
+    await ready;
+    await cdp.sendCommand("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+  };
   const release = (): void => {
     // After the start: a tab let go of before that would be attached to for good.
     void ready
@@ -121,7 +130,7 @@ export function controlTab(contents: WebContents, { isListed, isAd }: Filters, p
   const hold = (on: boolean): void => {
     driver.hold(on);
   };
-  return { driver, inputs, requests, load, hold, stopSending: () => driver.network.stop(), release };
+  return { driver, inputs, requests, load, resize, hold, stopSending: () => driver.network.stop(), release };
 }
 
 /** Settles once the page's process is gone, at once when it already is. */

@@ -8,7 +8,7 @@ import { z } from "zod";
 import { isAccountHost } from "./agent-config";
 import { parseAgentToMain, ProtocolError, TOOL_NAMES, type ToolName } from "./agent-protocol";
 import { MAX_DESCRIPTION_CHARS, parseChoices, type SaveChoices } from "./cleanup";
-import { type Entry, LibraryError, type LibraryStep } from "./library";
+import { type Entry, LibraryError, type LibraryStep, type Viewport } from "./library";
 import { SPECS } from "./tool-specs";
 
 /** Claude Code keeps this much of a description and of the instructions. */
@@ -112,11 +112,14 @@ export type McpCall =
   | { readonly kind: "guide"; readonly topic: GuideTopic }
   | { readonly kind: "new_recording" | "show_recording" }
   | { readonly kind: "save_entry"; readonly labels: { readonly name: string; readonly kind: Entry["kind"]; readonly description: string }; readonly choices: SaveChoices }
-  | { readonly kind: "export_test"; readonly id: string; readonly folder: string; readonly fileName: string | null };
+  | { readonly kind: "export_test"; readonly id: string; readonly folder: string; readonly fileName: string | null }
+  /** Of Chipper Agent Browser only (`preview-mcp`): {@link parseMcpCall} never gives them. */
+  | { readonly kind: "set_viewport"; readonly size: Viewport }
+  | { readonly kind: "fill_account"; readonly ref: string; readonly name: string };
 
 const MAX_FIELD_CHARS = 1024;
 
-function field(args: Readonly<Record<string, unknown>>, key: string): string {
+export function field(args: Readonly<Record<string, unknown>>, key: string): string {
   const value = args[key];
   if (typeof value !== "string" || value.trim() === "" || value.length > MAX_FIELD_CHARS) {
     throw new ProtocolError(`field \`${key}\` must be a short text`);
@@ -124,7 +127,7 @@ function field(args: Readonly<Record<string, unknown>>, key: string): string {
   return value;
 }
 
-function onlyKeys(args: object, allowed: readonly string[]): void {
+export function onlyKeys(args: object, allowed: readonly string[]): void {
   if (Object.keys(args).some((key) => !allowed.includes(key))) {
     throw new ProtocolError("unexpected field");
   }

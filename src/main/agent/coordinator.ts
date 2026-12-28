@@ -10,7 +10,7 @@
 
 import { isAccountHost } from "../../shared/agent-config";
 import type { AgentToMain, MainToAgent } from "../../shared/agent-protocol";
-import type { Amount, Conversation } from "../../shared/agent-types";
+import type { Amount, Conversation, Reach } from "../../shared/agent-types";
 import { isMaxAmount, isOverMaximum, ruleFor } from "../../shared/approval-rule";
 import type { SaveChoices } from "../../shared/cleanup";
 import { LibraryError, type RunResult } from "../../shared/library";
@@ -72,7 +72,7 @@ export interface CoordinatorDeps {
   readonly library?: Pick<LibraryStore, "add" | "get" | "list" | "setLastRun">;
   readonly skillsDir: string;
   /** Tests only: lets the agent reach pages served on this computer. */
-  readonly allowLoopback: boolean;
+  readonly allowLoopback: Reach;
   readonly changed: (state: AgentState) => void;
   /** Where the exports of a program connected over MCP may not go. */
   readonly profileDir?: string;

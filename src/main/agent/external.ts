@@ -10,9 +10,9 @@
 
 import { basename } from "node:path";
 import { exportStem, checkExportFolder } from "../../shared/export-folder";
-import { LibraryError } from "../../shared/library";
+import { type Entry, LibraryError } from "../../shared/library";
 import { accountsAmong, type McpCall, originsOfSteps } from "../../shared/mcp";
-import { toPlaywright } from "../../shared/playwright";
+import { type ExportOptions, toPlaywright } from "../../shared/playwright";
 import { clipText } from "../../shared/text";
 import { newTabMemory, TraceRecorder } from "../../shared/trace";
 import { writeExport } from "../mcp/export";
@@ -25,13 +25,23 @@ import { Run } from "./run";
 import { draftOf, entryOf } from "./saving";
 import { ToolRunner } from "./tool-runner";
 
+/** What the session needs of the browser. */
+export interface ExternalDeps
+  extends Pick<CoordinatorDeps, "openTab" | "library" | "allowLoopback" | "profileDir"> {
+  readonly settings: Pick<CoordinatorDeps["settings"], "view">;
+  readonly approvals: Pick<CoordinatorDeps["approvals"], "list" | "lockedReason">;
+  readonly files: Pick<CoordinatorDeps["files"], "create" | "appendMemory" | "saveReport">;
+}
+
 /** What the session needs of the coordinator. */
 export interface ExternalHost {
-  readonly deps: CoordinatorDeps;
+  readonly deps: ExternalDeps;
+  /** Nobody is there to be asked, and where it may go nothing needs to be: only Chipper Agent Browser. */
+  readonly isAutonomous?: true;
   readonly uncertain: Set<string>;
   /** The accounts read over MCP since the browser started: a new connection does not forget them. */
   readonly tainted: Set<string>;
-  readonly replays: Replays;
+  readonly replays: Pick<Replays, "perform">;
   /** Settles once the run before has ended its last action. */
   previous(): Promise<void>;
   /** Takes the one place there is for what runs. Throws when it is taken. */
@@ -68,15 +78,15 @@ function refusedRead(origin: string, didAct: boolean): ExternalResult {
   return { ok: false, content: `The user did not let you read ${origin}, one of their accounts: what the browser had to say is withheld.${done} Do not try to get it another way.`, image: null };
 }
 
-const said = (content: string, ok = true): ExternalResult => ({ ok, content, image: null });
+export const said = (content: string, ok = true): ExternalResult => ({ ok, content, image: null });
 
 export class ExternalSession {
   readonly run: Run;
   /** The last thing done, for the user. */
   last: string | null = null;
   private tab: AgentTab | null = null;
-  private recorder: TraceRecorder;
-  private tools: ToolRunner;
+  protected recorder: TraceRecorder;
+  protected tools: ToolRunner;
   private memory = newTabMemory();
   /** The accounts the user let the program read, and those they did not. */
   private readonly released = new Set<string>();
@@ -89,7 +99,7 @@ export class ExternalSession {
   private listener: ((asked: ApprovalRequest | null) => void) | null = null;
 
   constructor(
-    private readonly host: ExternalHost,
+    protected readonly host: ExternalHost,
     attention: () => void,
   ) {
     const { deps } = host;
@@ -103,6 +113,8 @@ export class ExternalSession {
           attention();
         }
       },
+      false,
+      () => host.isAutonomous === true,
     );
     this.run.external = { tab: () => this.tab, stop: () => { this.stop(); } };
     this.run.preface.push(ASKER);
@@ -290,7 +302,7 @@ export class ExternalSession {
     }
   }
 
-  private carry(call: Exclude<McpCall, { kind: "guide" }>): Promise<ExternalResult> {
+  protected carry(call: Exclude<McpCall, { kind: "guide" }>): Promise<ExternalResult> {
     switch (call.kind) {
       case "browser":
         return this.drive(call.name, call.args);
@@ -304,6 +316,9 @@ export class ExternalSession {
         return this.save(call);
       case "export_test":
         return this.export(call);
+      case "set_viewport":
+      case "fill_account":
+        return Promise.resolve(said("unknown tool", false)); // Of Chipper Agent Browser only.
     }
   }
 
@@ -406,7 +421,7 @@ export class ExternalSession {
       return said(NOT_RECORDED, false);
     }
     // The same entry, by the same rules, as from the save screen.
-    const entry = entryOf(trace, choices, labels);
+    const entry = this.finished(entryOf(trace, choices, labels));
     const origin = await this.release(originsOfSteps(trace.steps));
     if (origin !== null) {
       return refusedRead(origin, false);
@@ -418,12 +433,12 @@ export class ExternalSession {
         const texts = values.map(({ parts }) => parts.map(({ text, isParam }) => (isParam ? `{${text}}` : text)).join(""));
         return clipText(visible(`${String(index + 1)}. ${[label, element, ...texts].filter((part) => part !== null).join(" ")}`).replace(/\s+/gu, " "), MAX_LINE_CHARS);
       });
-    const isConfirmed = await this.run.confirm({
+    const isConfirmed = this.host.isAutonomous === true || (await this.run.confirm({
       reason: "external-save",
       action: `Save the ${entry.kind} “${visible(entry.name)}” in your library`,
       site: "",
       context: [...lines.slice(0, MAX_CARD_STEPS), ...(lines.length > MAX_CARD_STEPS ? [`and ${String(lines.length - MAX_CARD_STEPS)} more steps`] : [])],
-    });
+    }));
     if (!isConfirmed) {
       return said(NOT_SAVED, false);
     }
@@ -432,7 +447,12 @@ export class ExternalSession {
     return said(`Saved in the library as a ${entry.kind}. id: ${id}`);
   }
 
-  private async export({ id, folder, fileName }: Extract<McpCall, { kind: "export_test" }>): Promise<ExternalResult> {
+  /** The entry as it is to be saved. Throws a {@link LibraryError} when it may not be. */
+  protected finished(entry: Entry): Entry {
+    return entry;
+  }
+
+  protected async export({ id, folder, fileName }: Extract<McpCall, { kind: "export_test" }>, options: ExportOptions = {}): Promise<ExternalResult> {
     const { library, profileDir } = this.host.deps;
     checkExportFolder(folder);
     const entry = (await library?.get(id)) ?? null;
@@ -447,7 +467,7 @@ export class ExternalSession {
     if (origin !== null) {
       return refusedRead(origin, false);
     }
-    const made = toPlaywright(entry);
+    const made = toPlaywright(entry, options);
     // Stopped or cancelled while the entry was read: no file is written then.
     this.run.throwIfOver();
     if (this.run.cancelled) {

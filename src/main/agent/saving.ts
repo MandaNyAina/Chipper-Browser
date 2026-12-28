@@ -185,7 +185,7 @@ function labelOf(step: LibraryStep): string {
     case "click":
       return "Click";
     case "type":
-      return "Type";
+      return step.account === true ? "Fill with the test account" : "Type";
     case "select":
       return "Choose";
     case "press":

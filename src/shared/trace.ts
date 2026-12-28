@@ -204,7 +204,7 @@ function written(step: LibraryStep, before: readonly LibraryStep[]): LibraryStep
   }
   try {
     const steps = step.do === "request" ? [...before, result] : [result];
-    parseEntry({ version: entryVersion(steps), name: "check", kind: "action", description: "", params: [], needsUser: false, steps });
+    parseEntry({ version: entryVersion(steps), name: "check", kind: "action", description: "", params: [], needsUser: false, steps }, { forPreview: step.do === "type" && step.account === true });
   } catch {
     return { reason: INVALID };
   }

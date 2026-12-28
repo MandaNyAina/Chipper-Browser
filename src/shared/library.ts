@@ -28,7 +28,8 @@ export type LibraryStep =
   | { readonly do: "back" }
   | { readonly do: "scroll"; readonly direction: "up" | "down" }
   | { readonly do: "click"; readonly target: Target; readonly sensitive?: true; readonly popup?: true }
-  | { readonly do: "type"; readonly target: Target; readonly text: string; readonly sensitive?: true }
+  /** `account`: `text` is the name of a test account value, which the browser is given at each run. */
+  | { readonly do: "type"; readonly target: Target; readonly text: string; readonly sensitive?: true; readonly account?: true }
   | { readonly do: "select"; readonly target: Target; readonly value: string; readonly sensitive?: true }
   | { readonly do: "press"; readonly target: Target | null; readonly key: Key; readonly popup?: true }
   /** `settled`: once its text stopped changing. */
@@ -57,6 +58,33 @@ export interface Entry {
   readonly params: readonly { readonly name: string; readonly default?: string }[];
   readonly needsUser: boolean;
   readonly steps: readonly LibraryStep[];
+  /** The size of the page it was recorded at. Chipper Agent Browser only. */
+  readonly viewport?: Viewport;
+}
+
+/** In CSS pixels. */
+export interface Viewport {
+  readonly width: number;
+  readonly height: number;
+}
+
+export const VIEWPORT_LIMITS = { width: [320, 2560], height: [480, 2000] } as const;
+
+/** Of a value of a test account, such as `client.password`. No brace: it is no template. */
+const ACCOUNT_NAME = /^[\p{L}\p{N}](?:[\p{L}\p{N}._-]{0,63})$/u;
+
+export function isAccountName(name: string): boolean {
+  return ACCOUNT_NAME.test(name);
+}
+
+export function isViewport({ width, height }: { readonly width: unknown; readonly height: unknown }): boolean {
+  const isWithin = (value: unknown, [min, max]: readonly [number, number]): boolean => Number.isInteger(value) && Number(value) >= min && Number(value) <= max;
+  return isWithin(width, VIEWPORT_LIMITS.width) && isWithin(height, VIEWPORT_LIMITS.height);
+}
+
+export interface ParseOptions {
+  /** Also what only Chipper Agent Browser writes: a size, and test accounts. Refused elsewhere. */
+  readonly forPreview?: boolean;
 }
 
 export interface RunResult {
@@ -303,7 +331,7 @@ const STEP_FIELDS: Readonly<Record<StepDo, readonly string[]>> = {
   back: [],
   scroll: ["direction"],
   click: ["target", "sensitive", "popup"],
-  type: ["target", "text", "sensitive"],
+  type: ["target", "text", "sensitive", "account"],
   select: ["target", "value", "sensitive"],
   press: ["target", "key", "popup"],
   read: ["target", "as", "settled"],
@@ -311,7 +339,25 @@ const STEP_FIELDS: Readonly<Record<StepDo, readonly string[]>> = {
   request: ["request", "answer", "extract", "stream"],
 };
 
-function step(raw: unknown): LibraryStep {
+function account(raw: unknown, name: unknown, forPreview: boolean): { account?: true } {
+  if (raw === undefined) {
+    return {};
+  }
+  if (raw !== true || !forPreview || !isAccountName(text(name))) {
+    throw invalid();
+  }
+  return { account: true };
+}
+
+function viewport(raw: unknown): Viewport {
+  const { width, height } = fields(raw, ["width", "height"]);
+  if (!isViewport({ width, height })) {
+    throw invalid();
+  }
+  return { width: width as number, height: height as number };
+}
+
+function step(raw: unknown, forPreview: boolean): LibraryStep {
   if (typeof raw !== "object" || raw === null) {
     throw invalid();
   }
@@ -327,7 +373,7 @@ function step(raw: unknown): LibraryStep {
     case "click":
       return { do: kind, target: target(data.target), ...sensitive(data.sensitive), ...popup(data.popup) };
     case "type":
-      return { do: kind, target: target(data.target), text: text(data.text), ...sensitive(data.sensitive) };
+      return { do: kind, target: target(data.target), text: text(data.text), ...sensitive(data.sensitive), ...account(data.account, data.text, forPreview) };
     case "select":
       return { do: kind, target: target(data.target), value: text(data.value), ...sensitive(data.sensitive) };
     case "press":
@@ -437,18 +483,18 @@ function param(raw: unknown): Entry["params"][number] {
 }
 
 /** A checked copy of a library entry. Throws {@link LibraryError}. */
-export function parseEntry(json: unknown): Entry {
+export function parseEntry(json: unknown, { forPreview = false }: ParseOptions = {}): Entry {
   // The version first: a later format is reported as such, not as a broken file.
   if (typeof json === "object" && json !== null && "version" in json && json.version !== 1 && json.version !== 2) {
     throw new LibraryError("This entry was made by another version of Chipper.");
   }
-  const data = fields(json, ["version", "name", "kind", "description", "params", "needsUser", "steps"]);
+  const data = fields(json, ["version", "name", "kind", "description", "params", "needsUser", "steps", ...(forPreview ? ["viewport"] : [])]);
   const params = list(data.params, MAX_PARAMS, param);
   const { version } = data;
   if ((version !== 1 && version !== 2) || typeof data.needsUser !== "boolean" || new Set(params.map((p) => p.name)).size !== params.length) {
     throw invalid();
   }
-  const steps = list(data.steps, MAX_STEPS, step);
+  const steps = list(data.steps, MAX_STEPS, (one) => step(one, forPreview));
   const declared = new Set(params.map((p) => p.name));
   if (!steps.flatMap(paramsIn).every((name) => declared.has(name)) || version < entryVersion(steps)) {
     throw invalid();
@@ -466,6 +512,7 @@ export function parseEntry(json: unknown): Entry {
     params,
     needsUser: data.needsUser,
     steps,
+    ...(data.viewport === undefined ? {} : { viewport: viewport(data.viewport) }),
   };
 }
 
