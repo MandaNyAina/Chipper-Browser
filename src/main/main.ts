@@ -167,7 +167,7 @@ async function createUpdater(profile: string, appWindow: AppWindow, tabs: TabMan
 }
 
 /** Opens the tabs an update closed, or a new one. */
-async function openFirstTabs(profile: string, tabs: TabManager): Promise<void> {
+async function openFirstTabs(profile: string, tabs: TabManager, ads: AdEngine): Promise<void> {
   const path = join(profile, "update-tabs.json");
   let addresses: string[] = [];
   try {
@@ -182,10 +182,15 @@ async function openFirstTabs(profile: string, tabs: TabManager): Promise<void> {
   }
   if (addresses.length === 0) {
     tabs.create();
+    return;
   }
-  for (const url of addresses) {
-    tabs.create({ url });
-  }
+  // Without lists in its cache the ad engine refuses every page for a few seconds, and a tab whose
+  // first page is refused closes. Not awaited: the browser can be used, and quit, meanwhile.
+  void ads.ready.then(() => {
+    for (const url of addresses) {
+      tabs.create({ url });
+    }
+  });
 }
 
 /** Brings the existing window forward when the app is launched a second time. */
@@ -442,7 +447,7 @@ async function main(): Promise<void> {
   installMenu(tabs, appWindow, () => {
     setPanel(!appWindow.isPanelOpen);
   });
-  await openFirstTabs(profile, tabs);
+  await openFirstTabs(profile, tabs, ads);
   updater?.start();
   await applyMcp();
 

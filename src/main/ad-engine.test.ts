@@ -94,6 +94,23 @@ describe("an engine that is still loading", () => {
   });
 });
 
+describe("ready", () => {
+  it.each([
+    ["the lists are there", () => Promise.resolve({ matcher: blocksNothing, serialized: new Uint8Array() })],
+    ["they cannot be had", () => Promise.reject(new Error("offline"))],
+    ["they take too long", never],
+  ])("settles when %s, and no request is refused for loading then", async (_name, download) => {
+    const engine = make(fakeSource({ download }), { loadTimeoutMs: 50 });
+    let isReady = false;
+    void engine.ready.then(() => { isReady = true; });
+    await Promise.resolve();
+    expect(isReady).toBe(false);
+    await engine.start();
+    await engine.ready;
+    expect(engine.shouldBlock(request)).toBe(false);
+  });
+});
+
 describe("a ready engine", () => {
   it("answers from the engine", async () => {
     await writeFile(cache, "cached");

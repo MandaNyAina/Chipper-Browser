@@ -187,6 +187,8 @@ try {
   check("an altered file is refused, and the button is back", await until("the button", () => toolbar.isReady("#update")));
   check("the app was not touched", installedVersion(installed) === OLD, installedVersion(installed));
 
+  // Without the ad lists of the last run, pages are refused until they are there: the tabs must wait.
+  rmSync(join(installed.profile, "ad-lists.bin"), { force: true });
   isAltered = false;
   const pages = asked.filter((url) => url.startsWith("/page")).length;
   await toolbar.click("#update");

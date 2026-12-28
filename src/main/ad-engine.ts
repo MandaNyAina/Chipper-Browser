@@ -64,6 +64,9 @@ export interface AdEngineOptions {
 
 /** The ad engine. Create it, `await start()`, then ask `shouldBlock`. */
 export class AdEngine {
+  /** Settles when the engine no longer refuses everything: it is active, or runs without the lists. */
+  readonly ready: Promise<void>;
+  private markReady: () => void = () => undefined;
   private matcher: AdMatcher | null = null;
   private state: AdListState = "pending";
   private updated: number | undefined;
@@ -87,6 +90,9 @@ export class AdEngine {
     private readonly onError: (error: unknown) => void,
     options: AdEngineOptions = {},
   ) {
+    this.ready = new Promise((resolve) => {
+      this.markReady = resolve;
+    });
     this.source = options.source ?? ghosterySource;
     this.fetchImpl = options.fetch ?? fetch;
     this.loadTimeoutMs = options.loadTimeoutMs ?? LOAD_TIMEOUT_MS;
@@ -103,6 +109,7 @@ export class AdEngine {
       if (this.state === "pending") {
         this.state = "failed";
         this.failure = "The lists took too long to load.";
+        this.markReady();
         this.onError(new DownloadError("ad lists: load timed out, running without them"));
       }
     }, this.loadTimeoutMs);
@@ -192,6 +199,7 @@ export class AdEngine {
   private install(matcher: AdMatcher, updated: number | undefined): void {
     this.matcher = matcher;
     this.state = "active";
+    this.markReady();
     this.updated = updated;
     this.failure = undefined;
     this.failures = 0;
@@ -215,6 +223,7 @@ export class AdEngine {
       this.failures += 1;
       if (this.matcher === null) {
         this.state = "failed";
+        this.markReady();
       }
       this.failure = "The lists could not be downloaded.";
       this.onError(error);
