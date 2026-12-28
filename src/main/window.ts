@@ -11,7 +11,9 @@ import { viewPreferences } from "./web-preferences";
 /** Height used until the toolbar page tells us its real one, in pixels. */
 const FALLBACK_TOOLBAR_HEIGHT = 88;
 /** Room the tab strip leaves for the macOS traffic lights, in CSS pixels. */
-const LIGHTS_INSET = 80;
+const LIGHTS_INSET = process.platform === "darwin" ? 80 : 0;
+/** Elsewhere the system's own title bar stays: our strip has no room for its buttons. */
+const FRAME = process.platform === "darwin" ? ({ titleBarStyle: "hidden", trafficLightPosition: { x: 14, y: 14 } } as const) : ({ autoHideMenuBar: true } as const);
 
 /** What the tab manager needs from the window. */
 export interface TabHost {
@@ -50,8 +52,7 @@ export class AppWindow implements TabHost {
       minWidth: 480,
       minHeight: 320,
       title: "Chipper Browser",
-      titleBarStyle: "hidden",
-      trafficLightPosition: { x: 14, y: 14 },
+      ...FRAME,
       backgroundColor: "#ffffff",
     });
     this.toolbar = new WebContentsView({

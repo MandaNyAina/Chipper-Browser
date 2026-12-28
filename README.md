@@ -246,7 +246,27 @@ Chipper est écrit pour échouer **fermé** : en cas de doute (erreur d'entrée-
 
 ## Installer
 
-Prérequis : macOS sur Apple Silicon (seule plate-forme construite et testée) et Node.js 22 ou plus.
+Téléchargez la [dernière version](https://github.com/MandaNyAina/Chipper-Browser/releases/latest) :
+
+| Système | Fichier | Première ouverture |
+|---|---|---|
+| macOS, Apple Silicon | `…-mac-arm64.zip` | Déplacez l'application dans **Applications** et ouvrez-la. macOS la bloque, car elle n'est pas notariée : **Réglages Système › Confidentialité et sécurité › Ouvrir quand même**. |
+| Windows x64 (bêta) | `…-windows-x64-setup.exe` | SmartScreen avertit, car l'installateur n'est pas signé : **Informations complémentaires › Exécuter quand même**. |
+| Linux x64 (bêta) | `…-linux-x64.AppImage` | `chmod +x`, puis ouvrez-la d'un dossier à vous. Il faut FUSE 2 (`libfuse2`). Si votre distribution interdit les espaces de noms aux applications (Ubuntu 24.04 par défaut), elle ne démarre pas sans un profil AppArmor. |
+
+Windows et Linux sont en bêta : l'intégration continue y vérifie l'installation, le démarrage et la mise à jour, pas le reste. Le serveur MCP n'existe pas sous Windows. Sous Linux, la clé de l'agent n'est gardée que si un trousseau (GNOME Keyring, KWallet) est présent.
+
+### Mises à jour
+
+Quand une version plus récente existe, un bouton **Update** apparaît à côté des favoris. Un clic la télécharge, l'installe et relance Chipper. Vos onglets sont rouverts, mais pas ce qui était en cours de saisie dans une page ; une tâche de l'agent est arrêtée.
+
+- Chipper demande à GitHub s'il y a une nouvelle version 10 secondes après son démarrage, puis toutes les 4 heures, sans cookie. GitHub voit donc votre adresse IP. Rien n'est téléchargé sans votre clic.
+- Chaque version est signée avec une clé propre à Chipper. Un fichier modifié, non signé ou plus ancien est refusé, et l'application en place n'est pas touchée.
+- Sur macOS, le trousseau peut redemander votre accord après une mise à jour si l'agent est configuré.
+
+### Construire soi-même
+
+Prérequis : Node.js 22 ou plus. Sur macOS :
 
 ```sh
 git clone https://github.com/MandaNyAina/Chipper-Browser.git
@@ -256,7 +276,7 @@ npm run package
 ditto "out/Chipper Browser-darwin-arm64/Chipper Browser.app" "/Applications/Chipper Browser.app"
 ```
 
-L'application est signée « ad hoc » et n'est pas notariée. Construite sur votre machine, elle s'ouvre normalement ; si vous récupérez un `.app` déjà construit et que macOS refuse de l'ouvrir, faites un clic droit puis **Ouvrir**, ou `xattr -dr com.apple.quarantine "/Applications/Chipper Browser.app"`.
+L'application est signée « ad hoc » et n'est pas notariée. Construite sur votre machine, elle s'ouvre normalement. Elle propose elle aussi les mises à jour publiées.
 
 ### Développer
 
@@ -270,6 +290,7 @@ npm run e2e:requests # les requêtes, sur un site local, dans un vrai Electron
 npm run e2e:suggest  # les suggestions de la barre d'adresse, dans la vraie application
 npm run e2e:agent-browser # Chipper Agent Browser, avec un serveur témoin qui ne doit rien recevoir
 npm run e2e:playwright # les tests exportés, avec Playwright (hors de `npm test`)
+npm run e2e:update   # une vraie mise à jour de l'application empaquetée
 npm run e2e:packaged # l'agent dans l'application empaquetée (après npm run package)
 ```
 
@@ -304,4 +325,4 @@ Chipper est un projet personnel, utilisable au quotidien mais jeune. Ce qui n'es
 - **Téléchargements refusés** en bloc : il n'y a pas encore de confirmation.
 - **Lecteurs vidéo** : Vidzy, Uqload, Filmoon et Dood sont testés et lisent ; **Voe ne démarre pas** (cause pas encore trouvée) et Dood peut demander une vérification Cloudflare.
 - **Distribution** : signature ad hoc, pas de notarisation, chiffrement des cookies désactivé (il déclencherait une demande de trousseau à chaque build).
-- **Plate-forme** : macOS Apple Silicon seulement.
+- **Plate-forme** : macOS Apple Silicon ; Windows et Linux x64 en bêta.

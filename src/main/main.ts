@@ -3,11 +3,13 @@
  * tabs, wires them to the toolbar, and installs the menu.
  */
 
+import { unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { BrowserWindow, Menu, Notification, app, dialog, ipcMain, safeStorage, session, shell, utilityProcess, type MenuItemConstructorOptions, net } from "electron";
 import { settledWithin } from "../shared/deadline";
 import { secureDnsOptions } from "../shared/dns";
 import { claudeCommand } from "../shared/mcp";
+import { parseSource, restorableTabs } from "../shared/update";
 import { classifySender } from "../shared/sender";
 import { browserUserAgent } from "../shared/user-agent";
 import { AdEngine } from "./ad-engine";
@@ -15,7 +17,7 @@ import { AgentCoordinator } from "./agent/coordinator";
 import { AgentHost } from "./agent/host";
 import { nudger } from "./agent/nudge";
 import { type PanelDeps, panelState } from "./agent/panel-bridge";
-import { describeError, errorCode } from "./fs-util";
+import { describeError, errorCode, readCapped, writeAtomic } from "./fs-util";
 import { BridgeHandler, type BridgeReply } from "./bridge-handler";
 import { linkOpener } from "./link-opener";
 import { listModels } from "./model-list";
@@ -26,6 +28,8 @@ import { guardContents } from "./web-contents-policy";
 import { registerChipperScheme, serveChipperScheme } from "./protocol";
 import { RequestFilter } from "./request-filter";
 import { Suggestions } from "./suggestions";
+import { installerFor } from "./update-installer";
+import { Updater } from "./updater";
 import { AgentFiles } from "./stores/agent-files";
 import { AgentSettingsStore, type Cipher } from "./stores/agent-settings-store";
 import { ApprovalStore } from "./stores/approval-store";
@@ -88,7 +92,8 @@ if (!app.isPackaged && process.env.CHIPPER_PROFILE_DIR !== undefined) {
 }
 
 const cipher: Cipher = {
-  isAvailable: () => safeStorage.isAsyncEncryptionAvailable(),
+  // Without a keyring, Linux "encrypts" with a password written in Chromium's source: no key is kept then.
+  isAvailable: async () => (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text") && (await safeStorage.isAsyncEncryptionAvailable()),
   encrypt: (text) => safeStorage.encryptStringAsync(text),
   decrypt: async (data) => (await safeStorage.decryptStringAsync(data)).result,
 };
@@ -101,7 +106,7 @@ function installMenu(tabs: TabManager, appWindow: AppWindow, toggleAgent: () => 
     }
   };
   const template: MenuItemConstructorOptions[] = [
-    { role: "appMenu" },
+    process.platform === "darwin" ? { role: "appMenu" } : { label: "Chipper", submenu: [{ role: "about" }, { role: "quit" }] },
     {
       label: "File",
       submenu: [
@@ -124,6 +129,68 @@ function installMenu(tabs: TabManager, appWindow: AppWindow, toggleAgent: () => 
     },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+/** The user's tabs, kept over the restart of an update only. */
+const MAX_TABS_BYTES = 1024 * 1024;
+
+/** The updates of this copy of the app, or `null`: a development build has none, nor one packaged without a source. */
+async function createUpdater(profile: string, appWindow: AppWindow, tabs: TabManager): Promise<Updater | null> {
+  if (!app.isPackaged) {
+    return null;
+  }
+  const text = await readCapped(join(__dirname, "..", "..", "package.json"), 64 * 1024);
+  const source = text === null ? null : parseSource((JSON.parse(text) as { update?: unknown }).update);
+  const installer = installerFor({ platform: process.platform, execPath: process.execPath, env: process.env, pid: process.pid, relaunch: () => { app.relaunch(); } });
+  if (source === null || installer === null) {
+    return null;
+  }
+  return new Updater({
+    source,
+    installer,
+    version: app.getVersion(),
+    target: `${process.platform}-${process.arch}`,
+    dir: join(profile, "update"),
+    fetch: (url, init) => net.fetch(url, init),
+    changed: (view) => {
+      appWindow.emit({ type: "update.changed", ...view });
+    },
+    notify: (notice) => {
+      appWindow.emit({ type: "notice", text: notice });
+    },
+    beforeQuit: () => writeAtomic(join(profile, "update-tabs.json"), JSON.stringify(restorableTabs(tabs.userAddresses()))),
+    quit: () => {
+      app.quit();
+    },
+    log,
+  });
+}
+
+/** Opens the tabs an update closed, or a new one. */
+async function openFirstTabs(profile: string, tabs: TabManager, ads: AdEngine): Promise<void> {
+  const path = join(profile, "update-tabs.json");
+  let addresses: string[] = [];
+  try {
+    const text = await readCapped(path, MAX_TABS_BYTES);
+    if (text !== null) {
+      // Removed first: a page that makes the browser fail must not come back at every start.
+      await unlink(path);
+      addresses = restorableTabs(JSON.parse(text));
+    }
+  } catch (error) {
+    log(`update: the tabs could not be opened again (${errorCode(error)})`);
+  }
+  if (addresses.length === 0) {
+    tabs.create();
+    return;
+  }
+  // Without lists in its cache the ad engine refuses every page for a few seconds, and a tab whose
+  // first page is refused closes. Not awaited: the browser can be used, and quit, meanwhile.
+  void ads.ready.then(() => {
+    for (const url of addresses) {
+      tabs.create({ url });
+    }
+  });
 }
 
 /** Brings the existing window forward when the app is launched a second time. */
@@ -351,7 +418,11 @@ async function main(): Promise<void> {
     },
     now: Date.now,
   });
-  const handler = new BridgeHandler({ suggestions, tabs, bookmarks, history, blocklist, ads, appWindow, agent, log });
+  const updater = await createUpdater(profile, appWindow, tabs).catch((error: unknown) => {
+    log(`update: not available (${errorCode(error)})`);
+    return null;
+  });
+  const handler = new BridgeHandler({ suggestions, tabs, bookmarks, history, blocklist, ads, appWindow, agent, log, installUpdate: () => void updater?.install() });
   ipcMain.handle("chipper:bridge", (event, raw: unknown): Promise<BridgeReply> => {
     const frame = event.senderFrame;
     const reject = Promise.resolve<BridgeReply>({ ok: false, message: "not allowed" });
@@ -376,7 +447,8 @@ async function main(): Promise<void> {
   installMenu(tabs, appWindow, () => {
     setPanel(!appWindow.isPanelOpen);
   });
-  tabs.create();
+  await openFirstTabs(profile, tabs, ads);
+  updater?.start();
   await applyMcp();
 
   const quitting = new Quitting(
@@ -402,6 +474,10 @@ async function main(): Promise<void> {
   });
   appWindow.window.on("close", (event) => {
     quitting.onWindowClose(event);
+  });
+  // The last thing: everything is saved, and nothing of the app is read again.
+  app.on("will-quit", () => {
+    updater?.finish();
   });
   app.on("window-all-closed", () => {
     app.quit();
