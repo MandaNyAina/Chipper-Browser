@@ -34,6 +34,8 @@ if (process.platform === "darwin") {
       directories: { output: release },
       publish: null,
       npmRebuild: false,
+      // The test of the updates makes two of them: what it checks is not how small they are.
+      ...(process.env.CHIPPER_UPDATE_SOURCE !== undefined && { compression: "store" }),
       win: { icon: "assets/icon.ico" },
       // Per user: neither an install nor an update asks for an administrator.
       nsis: { oneClick: true, perMachine: false, differentialPackage: false },

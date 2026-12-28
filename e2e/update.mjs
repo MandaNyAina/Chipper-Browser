@@ -118,6 +118,16 @@ function installedVersion({ archive }) {
   }
 }
 
+/** What Windows was doing when the new version did not come: nothing of an installer shows otherwise. */
+function describeWindows() {
+  const script = [
+    "Get-CimInstance Win32_Process | ? { $_.Name -match 'Chipper|uninstall|setup' } | Select-Object ProcessId,ParentProcessId,CreationDate,CommandLine | Format-List",
+    "Get-ChildItem \"$env:LOCALAPPDATA\\Programs\\chipper-browser\",\"$env:LOCALAPPDATA\\Programs\\chipper-browser\\resources\",\"$env:APPDATA\\Chipper\\update*\" -ErrorAction SilentlyContinue | Select-Object FullName,Length,LastWriteTime | Format-Table -AutoSize -Wrap",
+    "Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=(Get-Date).AddMinutes(-5)} -ErrorAction SilentlyContinue | Select-Object -First 10 TimeCreated,ProviderName,Message | Format-List",
+  ].join("; ");
+  console.log(execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8" }));
+}
+
 function stopAll(command) {
   try {
     if (platform === "win32") {
@@ -180,7 +190,11 @@ try {
   isAltered = false;
   const pages = asked.filter((url) => url.startsWith("/page")).length;
   await toolbar.click("#update");
-  await until("the new version in place", () => installedVersion(installed) === NEW, 120_000);
+  await until("the new version in place", async () => {
+    // Not all the time: on Windows, a file being read cannot be replaced.
+    await sleep(5000);
+    return installedVersion(installed) === NEW;
+  }, 120_000);
   check("the new version took its place", true);
   await until("the tab to be opened again", () => asked.filter((url) => url.startsWith("/page")).length > pages, 90_000);
   check("it started by itself, with the tab that was open", !existsSync(join(installed.profile, "update-tabs.json")));
@@ -189,6 +203,9 @@ try {
 } catch (error) {
   failures += 1;
   console.log("FAIL", error.message, error.stderr ?? "");
+  if (platform === "win32") {
+    describeWindows();
+  }
 } finally {
   await app?.stop().catch(() => undefined);
   if (installed !== null) {

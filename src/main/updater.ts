@@ -41,6 +41,8 @@ export class Updater {
   private found: { readonly version: string; readonly file: UpdateFile } | null = null;
   private isInstalling = false;
   private apply: Apply | null = null;
+  /** The end of the clean-up of the start: an install must not have its own download removed by it. */
+  private cleaned: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly deps: UpdaterDeps) {}
 
@@ -51,7 +53,8 @@ export class Updater {
   /** Clears what an earlier update left, then looks for releases from time to time. */
   start(): void {
     void this.deps.installer.cleanUp();
-    void rm(this.deps.dir, { recursive: true, force: true }).catch(() => undefined);
+    // Again for 10 s: on Windows the installer opens this version before it has ended, and holds its file.
+    this.cleaned = rm(this.deps.dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 1000 }).catch(() => undefined);
     setTimeout(() => void this.check(), FIRST_CHECK_MS).unref();
     setInterval(() => void this.check(), CHECK_EVERY_MS).unref();
   }
@@ -90,6 +93,7 @@ export class Updater {
     this.isInstalling = true;
     try {
       this.show({ phase: "downloading", version: found.version, percent: 0 });
+      await this.cleaned;
       const path = await this.download(found.version, found.file);
       this.show({ phase: "installing", version: found.version });
       const apply = await this.deps.installer.prepare(path, found.version);
