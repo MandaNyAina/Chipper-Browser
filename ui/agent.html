@@ -3,8 +3,6 @@
 <head>
 <meta charset="utf-8">
 <title>Agent</title>
-<link rel="stylesheet" href="css/tokens.css">
-<link rel="stylesheet" href="css/forms.css">
 <link rel="stylesheet" href="css/agent.css">
 <script type="module" src="js/agent.js"></script>
 </head>
@@ -40,8 +38,18 @@
   </section>
 
   <section id="chat" aria-label="Conversation">
-    <p id="empty" class="empty muted">Ask for something to be done on the web. The agent works in its own tab and asks before it changes, sends or buys anything.</p>
+    <div id="empty" class="empty">
+      <div class="orb orb-big" aria-hidden="true"></div>
+      <p class="empty-title">What should I do on the web?</p>
+      <p class="muted">The agent works in its own tab and asks before it changes, sends or buys anything.</p>
+      <div class="examples">
+        <button class="example" type="button">Summarize today's headlines of a news site</button>
+        <button class="example" type="button">Find the price of a product and compare two shops</button>
+        <button class="example" type="button">Test the sign-up form of a site</button>
+      </div>
+    </div>
     <div id="log" class="log"></div>
+    <div id="thinking" class="thinking" hidden><div class="orb" aria-hidden="true"></div><span class="shimmer">Working…</span></div>
     <div id="save-row" class="save-row" hidden>
       <p id="save-note" class="muted" role="status"></p>
       <div id="save-buttons" class="save-buttons">
@@ -119,13 +127,24 @@
 </div>
 
 <footer id="composer" class="composer">
+  <div id="model-box" class="model-box" hidden>
+    <label for="model-search" class="visually-hidden">Search a model</label>
+    <input id="model-search" class="field" type="text" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="Search a model">
+    <p id="model-note" class="muted" role="status"></p>
+    <ul id="model-options" class="options" aria-label="Models" hidden></ul>
+  </div>
   <form id="form" autocomplete="off">
+    <p id="bypass-note" class="bypass-note" role="status" hidden>Bypass is on: the task sends, buys and deletes without asking. Stop ends it.</p>
     <label for="prompt" class="visually-hidden">Your request</label>
-    <textarea id="prompt" class="field" rows="3" maxlength="8000" placeholder="Ask the agent"></textarea>
-    <div class="composer-row">
+    <div class="prompt-box">
+      <textarea id="prompt" rows="2" maxlength="8000" placeholder="Ask the agent"></textarea>
+      <button id="stop" class="round quiet" type="button" title="Stop" aria-label="Stop" hidden><span class="square" aria-hidden="true"></span></button>
+      <button id="send" class="round" type="submit" title="Send" aria-label="Send"><svg class="icon" aria-hidden="true"><use href="icons.svg#arrow-up"></use></svg></button>
+    </div>
+    <div class="composer-foot">
+      <button id="model-btn" class="model-btn" type="button" aria-haspopup="listbox" aria-expanded="false" title="Change the model" hidden><span id="model-name"></span><svg class="icon" aria-hidden="true"><use href="icons.svg#chevron"></use></svg></button>
+      <button id="bypass" class="bypass-btn" type="button" aria-pressed="false" aria-describedby="bypass-note" title="Ask nothing for this task">Bypass</button>
       <p id="meta" class="meta muted"></p>
-      <button id="stop" class="btn-quiet" type="button" hidden>Stop</button>
-      <button id="send" class="btn" type="submit">Send</button>
     </div>
   </form>
   <p id="status" class="visually-hidden" role="status" aria-live="polite"></p>

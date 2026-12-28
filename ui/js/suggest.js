@@ -3,8 +3,9 @@
 // The toolbar is a short view, so the list itself is drawn by the main process in an overlay view
 // (chipper://suggest/, see src/main/suggestions.ts). This module only watches the field:
 //  - after a short pause in typing it sends {op:"history.suggest", text, x, y, width} (the
-//    field's rectangle: where the list goes) and gets back the rows and a possible inline
-//    completion; the main process computes both from history and bookmarks, nothing here names an address;
+//    field's rectangle: where the list goes) and gets back the rows, computed by
+//    the main process from history and bookmarks: nothing here names an address, nor fills one in while
+//    the user types;
 //  - Up / Down walk the rows (the field shows the row's address, Escape or going past the
 //    ends brings back what was typed) and tell the main process which row to highlight; Tab completes
 //    with the row; Enter submits the field as always; Escape closes the list, a second one
@@ -32,7 +33,7 @@ export function initSuggest({ address, send }) {
   address.setAttribute("aria-controls", mirror.id);
   address.setAttribute("aria-expanded", "false");
 
-  const s = { items: [], sel: -1, typed: "", seq: 0, timer: 0, blur: 0, composing: false, deleting: false };
+  const s = { items: [], sel: -1, typed: "", seq: 0, timer: 0, blur: 0, composing: false };
 
   const open = () => s.items.length > 0;
 
@@ -97,24 +98,6 @@ export function initSuggest({ address, send }) {
     s.typed = text;
     s.sel = -1;
     renderMirror();
-    inlineComplete(typeof reply.completion === "string" ? reply.completion : "");
-  }
-
-  /** Fills in the rest of the host after the typed text, selected, so typing on replaces it. */
-  function inlineComplete(completion) {
-    const typed = s.typed;
-    if (
-      !completion ||
-      s.deleting ||
-      address.selectionStart !== typed.length ||
-      address.selectionEnd !== typed.length ||
-      completion.length <= typed.length ||
-      completion.slice(0, typed.length).toLowerCase() !== typed.toLowerCase()
-    ) {
-      return;
-    }
-    address.value = typed + completion.slice(typed.length);
-    address.setSelectionRange(typed.length, address.value.length);
   }
 
   function move(delta) {
@@ -128,9 +111,6 @@ export function initSuggest({ address, send }) {
     send({ op: "history.select", index: next >= 0 ? next : null }).catch(() => {});
   }
 
-  address.addEventListener("beforeinput", (e) => {
-    s.deleting = typeof e.inputType === "string" && e.inputType.startsWith("delete");
-  });
   address.addEventListener("input", () => {
     clearTimeout(s.timer);
     s.sel = -1;

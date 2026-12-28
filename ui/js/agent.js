@@ -9,6 +9,7 @@ import { renderMarkdown } from "./markdown.js";
 import { REASONS } from "./reasons.js";
 import { createReplayView } from "./replay.js";
 import { requestParts } from "./request-card.js";
+import { createPanelModel } from "./panel-model.js";
 import { createSaveView } from "./save.js";
 
 const $ = (id) => document.getElementById(id);
@@ -23,7 +24,6 @@ let dismissed = null;
 /** The replay shown last, and the one the user went back from. */
 let replayId = null;
 let leftReplay = null;
-let shownLog = "";
 let stepsOpen = true;
 let analysisOpen = false;
 let cardKey = "";
@@ -169,17 +169,72 @@ function stepItem(step) {
   return item;
 }
 
-function stepsBlock(steps) {
+/** More than this at once, and the cascade is a wait: the rest appears together. */
+const STAGGER = 6;
+
+/** What changed of the log is redrawn, nothing else: no flicker, and what was opened stays open. */
+const shown = new Map();
+
+/** Once: a class left on would play again each time the panel shows the element anew. */
+function enter(element, delayMs = 0) {
+  element.classList.add("enter");
+  element.style.animationDelay = `${delayMs}ms`;
+  element.addEventListener("animationend", function done(event) {
+    if (event.target !== element) return;
+    element.removeEventListener("animationend", done);
+    element.classList.remove("enter");
+    element.style.animationDelay = "";
+  });
+}
+
+function reconcile(parent, entries) {
+  const kept = new Set();
+  let fresh = 0;
+  entries.forEach(({ key, sig, make, update }, index) => {
+    let entry = shown.get(key);
+    if (entry === undefined) {
+      entry = { element: make(), sig };
+      enter(entry.element, Math.min(fresh++, STAGGER) * 40);
+      shown.set(key, entry);
+    } else if (entry.sig !== sig) {
+      entry.sig = sig;
+      update(entry.element);
+    }
+    kept.add(key);
+    if (parent.children[index] !== entry.element) parent.insertBefore(entry.element, parent.children[index] ?? null);
+  });
+  while (parent.children.length > entries.length) parent.lastElementChild.remove();
+  for (const key of shown.keys()) if (!kept.has(key)) shown.delete(key);
+}
+
+function stepsBlock() {
   const details = node("details", "steps");
   details.open = stepsOpen;
   details.addEventListener("toggle", () => {
     stepsOpen = details.open;
   });
-  details.append(node("summary", "", steps.length === 1 ? "1 step" : `${steps.length} steps`));
-  const list = node("ol");
-  list.append(...steps.map(stepItem));
-  details.append(list);
+  details.append(node("summary"), node("ol"));
   return details;
+}
+
+/** The steps done so far are left as they are; new ones come in at the end. */
+function fillSteps(details, steps) {
+  details.firstElementChild.textContent = steps.length === 1 ? "1 step" : `${steps.length} steps`;
+  const list = details.lastElementChild;
+  steps.forEach((step, index) => {
+    const signature = JSON.stringify(step);
+    const old = list.children[index];
+    if (old?.dataset.sig === signature) return;
+    const item = stepItem(step);
+    item.dataset.sig = signature;
+    if (old === undefined) {
+      enter(item);
+      list.append(item);
+    } else {
+      old.replaceWith(item);
+    }
+  });
+  while (list.children.length > steps.length) list.lastElementChild.remove();
 }
 
 /** In short: what was read may be long, and the user has seen it. */
@@ -193,27 +248,45 @@ function analysisBlock({ name, texts }) {
   return [node("p", "", `Analyze what “${name}” read`), details];
 }
 
+function messageBlock(message) {
+  const block = node("div", "message " + message.role);
+  if (message.role === "user") {
+    const analysis = analysisOf(message.text);
+    block.append(...(analysis === null ? [message.text] : analysisBlock(analysis)));
+  } else {
+    block.classList.add("markdown");
+    block.append(renderMarkdown(document, message.text));
+  }
+  return block;
+}
+
 function renderLog(conversation) {
   const messages = conversation?.messages ?? [];
   const steps = conversation?.steps ?? [];
-  const signature = JSON.stringify([conversation?.id, messages, steps]);
-  if (signature === shownLog) return;
-  shownLog = signature;
-  const items = messages.map((message) => {
-    const block = node("div", "message " + message.role);
-    if (message.role === "user") {
-      const analysis = analysisOf(message.text);
-      block.append(...(analysis === null ? [message.text] : analysisBlock(analysis)));
-    } else {
-      block.classList.add("markdown");
-      block.append(renderMarkdown(document, message.text));
-    }
-    return block;
-  });
+  const id = conversation?.id ?? "";
+  const entries = messages.map((message, index) => ({
+    key: `${id}:${index}`,
+    sig: JSON.stringify(message),
+    make: () => messageBlock(message),
+    update: (element) => element.replaceChildren(...messageBlock(message).childNodes),
+  }));
   // Steps carry no place among the messages: they go after the last request.
-  if (steps.length > 0) items.splice(messages.findLastIndex((m) => m.role === "user") + 1, 0, stepsBlock(steps));
-  $("log").replaceChildren(...items);
-  $("empty").hidden = items.length > 0;
+  if (steps.length > 0) {
+    const at = messages.findLastIndex((m) => m.role === "user") + 1;
+    entries.splice(at, 0, {
+      // The steps of the whole conversation: the block moves under the last request.
+      key: `${id}:steps`,
+      sig: JSON.stringify(steps),
+      make: () => {
+        const block = stepsBlock();
+        fillSteps(block, steps);
+        return block;
+      },
+      update: (element) => fillSteps(element, steps),
+    });
+  }
+  reconcile($("log"), entries);
+  $("empty").hidden = entries.length > 0;
 }
 
 // ------------------------------------------------------------------ saving
@@ -393,6 +466,7 @@ function renderCards(state) {
 // ------------------------------------------------------------------ replay
 
 const replayView = createReplayView();
+const panelModel = createPanelModel({ showError });
 
 /** A replay that starts takes the screen, and leaves it to the task that takes its place. */
 function renderReplay({ state, ready }) {
@@ -425,6 +499,9 @@ function render() {
   const atEnd = view === "chat" && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 40;
   renderLog(conversation);
   renderSaveRow(conversation === null ? null : state.ended);
+  const working = state.running && !state.paused && !state.approval && !state.question && !state.replay;
+  $("thinking").hidden = !working || conversation === null;
+  $("composer").classList.toggle("busy", state.running);
   if (atEnd) scroll.scrollTop = scroll.scrollHeight;
   saveView.setReady(ready);
   renderExternal(state);
@@ -436,10 +513,14 @@ function render() {
   $("send").hidden = state.running;
   $("send").disabled = !ready;
   $("new-btn").disabled = state.running;
+  $("bypass").setAttribute("aria-pressed", String(state.bypass));
+  // Never greyed out while on: it must stay possible to turn it off.
+  $("bypass").disabled = !state.bypass && !ready;
+  $("bypass-note").hidden = !state.bypass;
+  panelModel.render(payload.model ?? null, state.running);
   const tokens = conversation?.tokens;
   const used = tokens && tokens.input + tokens.output > 0 ? `${tokens.input.toLocaleString()} tokens in, ${tokens.output.toLocaleString()} out` : "";
-  const working = state.running && !state.paused && !state.approval && !state.question ? "Working…" : "";
-  $("meta").textContent = [loading ? "Reading the saved key…" : working, used].filter(Boolean).join(" · ");
+  $("meta").textContent = [loading ? "Reading the saved key…" : "", used].filter(Boolean).join(" · ");
 }
 
 function onEvent(event) {
@@ -474,7 +555,15 @@ $("form").addEventListener("submit", async (event) => {
   if ((await act({ op: "agent.ask", text, conversationId: current()?.id ?? null })) === null) $("prompt").value = text;
 });
 $("prompt").addEventListener("keydown", submitOnEnter($("form")));
+for (const example of document.querySelectorAll(".example")) {
+  example.addEventListener("click", () => {
+    // What the user has typed is not replaced.
+    if ($("prompt").value.trim() === "") $("prompt").value = example.textContent;
+    $("prompt").focus();
+  });
+}
 $("stop").addEventListener("click", () => act({ op: "agent.stop" }));
+$("bypass").addEventListener("click", () => act({ op: "agent.bypass", enabled: $("bypass").getAttribute("aria-pressed") !== "true" }));
 $("disconnect").addEventListener("click", () => act({ op: "agent.disconnect" }));
 $("resume").addEventListener("click", () => act({ op: "agent.resume" }));
 $("close-btn").addEventListener("click", () => act({ op: "agent.close" }));
@@ -482,6 +571,7 @@ $("settings-btn").addEventListener("click", () => act({ op: "settings.open" }));
 $("setup-btn").addEventListener("click", () => act({ op: "settings.open" }));
 $("list-btn").addEventListener("click", () => (view === "list" ? show(base()) : openList()));
 $("new-btn").addEventListener("click", () => {
+  if (payload?.state.bypass) act({ op: "agent.bypass", enabled: false });
   dismissed = payload?.state.conversation?.id ?? null;
   showChat();
   if (payload) render();

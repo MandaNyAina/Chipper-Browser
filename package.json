@@ -8,7 +8,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node scripts/css.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
@@ -18,8 +18,11 @@
     "e2e:requests": "npm run build && electron e2e/requests",
     "e2e:suggest": "npm run build && node e2e/suggest.mjs",
     "e2e:mcp": "npm run build && node e2e/mcp.mjs",
+    "e2e:agent-browser": "npm run build && node e2e/agent-browser.mjs",
     "e2e:playwright": "playwright test -c e2e/playwright/playwright.config.mjs",
     "e2e:packaged": "node e2e/packaged.mjs",
+    "e2e:agent-browser:packaged": "node e2e/agent-browser.mjs --packaged",
+    "prestart": "node scripts/brand-dev.mjs",
     "start": "npm run build && electron .",
     "package": "npm run build && node scripts/package.mjs"
   },
@@ -29,9 +32,12 @@
     "@eslint/js": "^10.0.1",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@playwright/test": "^1.66.1",
+    "@tailwindcss/cli": "^4.3.5",
     "@types/node": "^26.6.12",
+    "daisyui": "^5.8.3",
     "electron": "45.8.2",
     "eslint": "^10.17.0",
+    "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.77.0",
     "vitest": "^5.1.2"

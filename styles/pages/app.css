@@ -1,0 +1,398 @@
+/* Toolbar (88 px view, at the very top of the window): tab strip (44) above the navigation bar
+   (44). Only what utilities cannot express is written here: drag regions, the tab layers and
+   their container queries. */
+@import "../base.css";
+@source "../../ui/index.html";
+@source "../../ui/js/app.js";
+@source "../../ui/js/suggest.js";
+
+/* Light: the strip sits one step under the bar, the active tab is lifted back to the ground.
+   Dark: the strip is the deepest ground, the bar and the active tab one step up. */
+:root {
+  --chrome-strip: var(--color-base-200);
+  --chrome-bar: var(--color-base-100);
+  --field-rest: var(--color-base-200);
+  --tab-pill: var(--color-base-100);
+  --tint: color-mix(in oklab, var(--color-base-content) 10%, transparent);
+  --tint-press: color-mix(in oklab, var(--color-base-content) 15%, transparent);
+  --line: color-mix(in oklab, var(--color-base-content) 12%, transparent);
+  --ease-tab: var(--ease-out-soft);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --chrome-strip: var(--color-base-100);
+    --chrome-bar: var(--color-base-200);
+    --field-rest: var(--color-base-100);
+    --tab-pill: color-mix(in oklab, var(--color-base-200) 92%, var(--color-base-content));
+  }
+}
+
+html,
+body {
+  height: 88px;
+  overflow: hidden;
+  background: var(--chrome-strip);
+}
+
+/* The window has no title bar: its traffic lights float over the left end of the strip.
+   --lights-inset is set by the browser (chrome.changed); 80px until it says. The empty part
+   of the strip is the window's drag handle. */
+.strip {
+  padding-left: max(8px, var(--lights-inset, 80px));
+  -webkit-app-region: drag;
+}
+
+/* Everything you can press is not a drag handle. */
+.tab,
+.icon-btn,
+.address,
+input {
+  -webkit-app-region: no-drag;
+}
+
+/* The press gives to the glyph only: scaling the button itself would shrink its hit box under a
+   pointer resting near its edge and drop the hover. */
+.icon-btn .icon {
+  transition: transform 120ms;
+}
+
+.icon-btn:hover:not(:disabled) {
+  --d-btn-bg: var(--tint);
+  --d-btn-border: transparent;
+}
+
+.icon-btn:active:not(:disabled),
+.icon-btn[aria-expanded="true"],
+.icon-btn.is-current,
+#agent[aria-pressed="true"] {
+  --d-btn-bg: var(--tint-press);
+  --d-btn-border: transparent;
+}
+
+.icon-btn:active:not(:disabled) .icon {
+  transform: scale(0.94);
+}
+
+/* A bookmarked page is told by the glyph, not by a pressed background. */
+.star[aria-pressed="true"]:not(:hover) {
+  --d-btn-bg: transparent;
+  --d-btn-border: transparent;
+}
+
+.star[aria-pressed="true"] .icon {
+  fill: currentColor;
+}
+
+#new-tab {
+  border-radius: 10px;
+}
+
+/* A dot when the agent waits for the user. */
+#agent {
+  position: relative;
+}
+
+#agent.needs-you::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-primary);
+}
+
+/* ------------------------------------------------------------------ tab strip */
+
+/* Reveal / keyboard scrolling stops short of the fade at each end. */
+.tabs {
+  scroll-padding-inline: 28px;
+  scrollbar-width: none;
+}
+
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+
+/* More tabs than room: the cut-off side fades out (only the mask's alpha counts). */
+.tabs.more-left {
+  mask-image: linear-gradient(to right, transparent, var(--color-base-content) 24px);
+}
+.tabs.more-right {
+  mask-image: linear-gradient(to left, transparent, var(--color-base-content) 24px);
+}
+.tabs.more-left.more-right {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    var(--color-base-content) 24px,
+    var(--color-base-content) calc(100% - 24px),
+    transparent
+  );
+}
+
+/* A tab is flat. Two layers sit under its content: ::before is the hover tint, ::after the
+   floating pill of the active tab. Both only fade / scale, so a change of active tab animates on
+   the compositor, never size or position. */
+.tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  /* A definite width: the size containment below would otherwise make the strip's intrinsic
+     width zero and every tab collapse to its minimum. */
+  flex: 0 1 auto;
+  width: 216px;
+  min-width: 52px;
+  height: 34px;
+  border-radius: 10px;
+  color: var(--p-muted);
+  container-type: inline-size;
+  transition: color 120ms;
+}
+
+.tab::before,
+.tab::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.tab::before {
+  background: var(--tint);
+  transition: opacity 120ms;
+}
+
+.tab::after {
+  background: var(--tab-pill);
+  box-shadow:
+    inset 0 0 0 1px var(--line),
+    0 1px 3px color-mix(in oklab, black 10%, transparent);
+  transform: scale(0.96);
+  transition:
+    opacity 180ms var(--ease-tab),
+    transform 180ms var(--ease-tab);
+}
+
+/* Hover and active tabs read in ink: muted text on the hover tint would fall under 4.5:1. */
+.tab:hover,
+.tab.active {
+  color: var(--color-base-content);
+}
+
+.tab:hover:not(.active)::before {
+  opacity: 1;
+}
+
+.tab.active::after {
+  opacity: 1;
+  transform: none;
+}
+
+/* Pressed: the layers give a little. The tab itself is never scaled (its hit box would shrink). */
+.tab:has(.tab-main:active)::before,
+.tab:has(.tab-main:active)::after {
+  transform: scale(0.98);
+}
+
+.tab-main {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 4px 0 12px;
+  border-radius: inherit;
+  text-align: left;
+}
+
+/* The pill is 34 px tall, the target stays 36: 1 px above and below, never sideways (that would
+   steal the neighbouring tab's hover). */
+.tab-main::after {
+  content: "";
+  position: absolute;
+  inset: -1px 0;
+}
+
+.tab-main:focus-visible {
+  outline-offset: -2px;
+}
+
+.favicon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.favicon .icon,
+.favicon-img {
+  width: 16px;
+  height: 16px;
+}
+
+.favicon-img {
+  object-fit: contain;
+  -webkit-user-drag: none;
+}
+
+.tab:not(.active):not(:hover) .favicon {
+  color: var(--p-muted);
+}
+
+.tab-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tab.active .tab-title {
+  font-weight: 500;
+}
+
+/* The hit area is the button itself (36 px, all inside the tab). No fade on the opacity: the
+   close button shows and hides exactly with the hover, so it cannot bounce between two durations
+   when the pointer crosses tabs quickly. */
+.tab-close {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  color: var(--color-base-content);
+  opacity: 0;
+}
+
+/* The rounded hover chip. */
+.tab-close::before {
+  content: "";
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  transition: background-color 120ms;
+}
+
+.tab-close .icon {
+  position: relative;
+  width: 16px;
+  height: 16px;
+}
+
+.tab:hover .tab-close,
+.tab.active .tab-close,
+.tab-close:focus-visible {
+  opacity: 1;
+}
+
+.tab-close:hover::before {
+  background: var(--tint-press);
+}
+
+.tab-close:active .icon {
+  transform: scale(0.94);
+}
+
+.tab-close:focus-visible {
+  outline-offset: -4px;
+  border-radius: 10px;
+}
+
+/* Narrow tabs: only the active one keeps its close button; very narrow, the icon only. */
+@container (max-width: 104px) {
+  .tab:not(.active) .tab-close {
+    display: none;
+  }
+  .tab:not(.active) .tab-main {
+    padding-right: 8px;
+  }
+}
+
+@container (max-width: 72px) {
+  .tab-title {
+    display: none;
+  }
+  .tab-main {
+    justify-content: center;
+    padding: 0;
+  }
+  .tab.active .favicon {
+    display: none;
+  }
+  .tab.active .tab-close {
+    flex: 1;
+    margin: 0;
+  }
+  .tab.active .tab-main {
+    flex: 0 0 0;
+    overflow: hidden;
+  }
+}
+
+/* ------------------------------------------------------------------ navigation bar */
+
+.bar {
+  background: var(--chrome-bar);
+}
+
+.address {
+  background: var(--field-rest);
+  transition:
+    background-color 150ms,
+    box-shadow 150ms;
+}
+
+.address:hover {
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+/* The ring is for the field only, not for the star next to it. */
+.address:has(#address:focus) {
+  background: var(--color-base-100);
+  box-shadow: inset 0 0 0 1px var(--line);
+  outline: 2px solid var(--color-primary);
+  outline-offset: 0;
+}
+
+/* ------------------------------------------------------------------ notice */
+
+.notice {
+  display: none;
+  background: var(--chrome-bar);
+}
+
+.notice.show {
+  display: flex;
+  animation: notice-in 180ms var(--ease-out-soft);
+}
+
+@keyframes notice-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+}
+
+/* Hit area 36 x 36 around the 24 px circle (fits the 36 px address field). */
+.notice-close::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+
+.notice-close .icon {
+  width: 14px;
+  height: 14px;
+}

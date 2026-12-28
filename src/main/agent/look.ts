@@ -70,7 +70,7 @@ export interface RequestCard {
 
 /** An entry that a task runs, as far as it is. The user only sees the action they are asked about. */
 export interface EntryProgress {
-  readonly entry: Pick<Entry, "name" | "kind">;
+  readonly entry: Pick<Entry, "name" | "kind" | "steps">;
   /** From 1. */
   step: number;
   /** Those the model gave. */

@@ -3,6 +3,7 @@ import { connect, type Socket } from "node:net";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExternalResult } from "../agent/external";
+import type { ApprovalRequest } from "../agent/look";
 import { McpServer, type McpSession } from "./server";
 
 /** Short: the path of a socket is limited to 103 bytes. */
@@ -10,12 +11,18 @@ let work: string;
 let server: McpServer;
 let sessions: (McpSession & { calls: unknown[]; cancelled: unknown[]; stops: number })[];
 let answer: ExternalResult;
+let asksInProgram: boolean;
+let watchers: ((asked: ApprovalRequest | null) => void)[];
+let allowed: [string, boolean][];
 let clients: Socket[];
 
 beforeEach(async () => {
   work = await mkdtemp("/tmp/chm-");
   sessions = [];
   clients = [];
+  asksInProgram = true;
+  watchers = [];
+  allowed = [];
   answer = { ok: true, content: "page text", image: null };
   server = make(join(work, "mcp"));
   await server.set(true);
@@ -33,6 +40,7 @@ function make(dir: string): McpServer {
     version: "1.0.0",
     skillsDir: join(__dirname, "..", "..", "..", "skills"),
     log: vi.fn(),
+    asksInProgram: () => asksInProgram,
     session: () => {
       const session = {
         calls: [] as unknown[],
@@ -47,6 +55,12 @@ function make(dir: string): McpServer {
         },
         stop: () => {
           session.stops += 1;
+        },
+        watch: (listener: (asked: ApprovalRequest | null) => void) => {
+          watchers.push(listener);
+        },
+        answer: (id: string, isAllowed: boolean) => {
+          allowed.push([id, isAllowed]);
         },
       };
       sessions.push(session);
@@ -93,9 +107,9 @@ async function client(): Promise<{ send(message: unknown): void; next(): Promise
 
 const request = (id: number, method: string, params: object = {}): object => ({ jsonrpc: "2.0", id, method, params });
 
-async function ready(): ReturnType<typeof client> {
+async function ready(capabilities: object = {}): ReturnType<typeof client> {
   const one = await client();
-  one.send(request(0, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } }));
+  one.send(request(0, "initialize", { protocolVersion: "2025-06-18", capabilities, clientInfo: { name: "t", version: "1" } }));
   await one.next();
   return one;
 }
@@ -170,6 +184,48 @@ describe("McpServer", () => {
     await vi.waitFor(() => {
       expect(sessions[0]?.stops).toBe(1);
     });
+  });
+
+  const PENDING: ApprovalRequest = { id: "a1", reason: "external-save", action: "Save it", site: "", label: "", canRemember: false, needsMaximum: false, covers: [], total: null, context: [], request: null };
+
+  /** A client that can ask its user, with an approval waiting. */
+  async function asked(capabilities: object = { elicitation: {} }) {
+    const one = await ready(capabilities);
+    one.send(request(1, "tools/call", { name: "snapshot" }));
+    await one.next();
+    watchers[0]?.(PENDING);
+    return one;
+  }
+
+  it("asks the client's user for an approval, once, and passes their answer on", async () => {
+    const one = await asked();
+    expect(await one.next()).toMatchObject({ id: "chipper-1", method: "elicitation/create", params: { message: expect.stringContaining("Save it") as string } });
+    watchers[0]?.(PENDING);
+    one.send({ jsonrpc: "2.0", id: "chipper-1", result: { action: "accept", content: { allow: true } } });
+    await vi.waitFor(() => {
+      expect(allowed).toEqual([["a1", true]]);
+    });
+  });
+
+  it("takes the question back once it was answered in the browser, and ignores a late answer", async () => {
+    const one = await asked();
+    await one.next();
+    watchers[0]?.(null);
+    expect(await one.next()).toMatchObject({ method: "notifications/cancelled", params: { requestId: "chipper-1" } });
+    one.send({ jsonrpc: "2.0", id: "chipper-1", result: { action: "accept", content: { allow: true } } });
+    one.send(request(2, "ping"));
+    await one.next();
+    expect(allowed).toEqual([]);
+  });
+
+  it.each([
+    ["the client cannot ask", {}, true],
+    ["the setting is off", { elicitation: {} }, false],
+  ])("asks nothing when %s", async (_name, capabilities, setting) => {
+    asksInProgram = setting;
+    const one = await asked(capabilities);
+    one.send(request(2, "ping"));
+    expect(await one.next()).toMatchObject({ id: 2 });
   });
 
   it("cuts a connection whose line is too long", async () => {

@@ -6,8 +6,8 @@
  */
 
 import { analysisPrompt } from "../../shared/analysis";
-import type { Conversation } from "../../shared/agent-types";
-import { type Entry, LibraryError, type RunResult } from "../../shared/library";
+import type { Conversation, Reach } from "../../shared/agent-types";
+import { type Entry, LibraryError, type RunResult, type Viewport } from "../../shared/library";
 import type { AgentSettingsStore } from "../stores/agent-settings-store";
 import type { ApprovalStore } from "../stores/approval-store";
 import type { LibraryStore } from "../stores/library-store";
@@ -43,13 +43,16 @@ interface Shown {
 }
 
 interface ReplaysDeps {
-  readonly approvals: ApprovalStore;
-  readonly settings: AgentSettingsStore;
+  readonly approvals: Pick<ApprovalStore, "list">;
+  readonly settings: Pick<AgentSettingsStore, "view">;
   readonly library?: Pick<LibraryStore, "get" | "setLastRun">;
-  readonly allowLoopback: boolean;
+  readonly allowLoopback: Reach;
   /** See `AgentCoordinator.uncertain`. */
   readonly uncertain: Set<string>;
-  readonly openTab: () => AgentTab;
+  /** `size`: that of the page when the entry was recorded, if the file tells. */
+  readonly openTab: (size?: Viewport) => AgentTab;
+  /** See `ReplayDeps.account`. */
+  readonly account?: (name: string) => string | undefined;
   readonly changed: () => void;
 }
 
@@ -99,7 +102,7 @@ export class Replays {
    * replay: nothing was done then.
    */
   async perform(run: Run, id: string, values: Readonly<Record<string, string>>): Promise<Performed> {
-    const { allowLoopback, approvals, library, openTab, settings, uncertain } = this.deps;
+    const { account, allowLoopback, approvals, library, openTab, settings, uncertain } = this.deps;
     try {
       const entry = (await library?.get(id)) ?? null;
       if (library === undefined || entry === null) {
@@ -116,7 +119,8 @@ export class Replays {
         uncertain,
         accounts: () => accountsOf(settings),
         tab: () => run.tab,
-        openTab: () => (run.tab = openTab()),
+        openTab: () => (run.tab = openTab(entry.viewport)),
+        ...(account === undefined ? {} : { account }),
         onStep: (step) => {
           if (progress !== null) {
             progress.step = step;

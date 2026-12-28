@@ -947,11 +947,11 @@ export function pageLibrary(shadowEvent: string) {
     },
 
     /** Focuses a field and selects what it holds, ready to be replaced. */
-    prepare(element: Element, text: string): Preparation {
+    prepare(element: Element, text: string, isAccount = false): Preparation {
       if (!isCurrent(element)) {
         return { error: "the element is gone" };
       }
-      if (isSecret(element)) {
+      if (isSecret(element) && !isAccount) {
         return { error: "this field is secret: only the user may fill it" };
       }
       const field = isInput(element) || isTextArea(element) ? element : null;
@@ -981,7 +981,7 @@ export function pageLibrary(shadowEvent: string) {
       } else {
         getSelection()?.selectAllChildren(element);
       }
-      if (!hasFocus(element) || isSecret(element)) {
+      if (!hasFocus(element) || (isSecret(element) && !isAccount)) {
         return { error: "the field did not take the focus" };
       }
       if (text === "") {

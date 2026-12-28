@@ -1,0 +1,30 @@
+/* chipper://suggest: the list under the address bar, drawn in an overlay view.
+   Row height (h-12) and padding (p-1.5) are the numbers of src/shared/suggest.ts. */
+@import "../base.css";
+@source "../../ui/suggest.html";
+@source "../../ui/js/suggest-list.js";
+
+/* The view is rectangular; the rounded card inside sits on a transparent ground. */
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
+.list {
+  opacity: 0;
+  transform: translateY(-4px);
+  transition:
+    opacity 150ms var(--ease-out-soft),
+    transform 150ms var(--ease-out-soft);
+}
+
+.list.in {
+  opacity: 1;
+  transform: none;
+}
+
+.row[aria-selected="true"] {
+  box-shadow: inset 2px 0 0 var(--color-primary);
+}

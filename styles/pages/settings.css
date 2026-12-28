@@ -1,0 +1,125 @@
+/* chipper://settings: a menu of the sections, and a card for each. */
+
+@import "../base.css";
+@import "../components.css";
+@source "../../ui/settings.html";
+@source "../../ui/js/{settings,model-picker,combobox}.js";
+
+body {
+  @apply text-[15px] leading-normal;
+}
+
+.layout {
+  @apply mx-auto grid max-w-5xl gap-8 px-6 pt-14 pb-24 md:grid-cols-[13rem_minmax(0,1fr)];
+}
+
+.side {
+  @apply hidden md:block sticky top-14 self-start;
+}
+
+.page h1 {
+  @apply m-0 mb-2 text-3xl font-bold tracking-tight;
+}
+
+.lead {
+  @apply mb-6 max-w-[62ch];
+  color: var(--color-muted);
+}
+
+section {
+  @apply mt-5 p-6 scroll-mt-6;
+  animation: var(--animate-enter);
+}
+
+h2 {
+  @apply m-0 mb-3 text-lg font-bold;
+}
+
+p {
+  @apply m-0 mb-4;
+}
+
+.banner {
+  @apply mb-5;
+}
+
+form label:not(.check) {
+  @apply mb-1.5 block font-semibold;
+}
+
+form .field {
+  @apply mb-4;
+}
+
+.hint {
+  @apply -mt-2.5 text-[13px];
+}
+
+.saved {
+  @apply d-badge d-badge-primary d-badge-soft mb-3;
+}
+
+.model-head {
+  @apply flex items-baseline justify-between;
+}
+
+.model-field {
+  @apply relative;
+}
+
+.model-field .field {
+  @apply mb-1.5;
+}
+
+.model-field .options {
+  position: absolute;
+  inset: 100% 0 auto;
+  z-index: 10;
+}
+
+#models-status {
+  @apply mb-3 min-h-5 text-[13px];
+}
+
+.skeleton {
+  @apply -mt-2 mb-4;
+}
+
+.actions {
+  @apply flex flex-wrap items-center gap-2;
+}
+
+.status {
+  @apply m-0;
+  overflow-wrap: anywhere;
+}
+
+.rules {
+  @apply m-0 list-none p-0;
+}
+
+.rules li {
+  @apply mb-2 flex items-center gap-3 rounded-box bg-base-100 border border-base-300 px-4 py-3;
+}
+
+.rules div {
+  @apply min-w-0 flex-1;
+  overflow-wrap: anywhere;
+}
+
+.rules p {
+  @apply m-0;
+}
+
+.check {
+  @apply mb-4 flex items-center gap-2;
+}
+
+#mcp-on {
+  @apply d-toggle d-toggle-primary;
+}
+
+#mcp-command {
+  @apply block rounded-field bg-base-100 border border-base-300 p-3 text-sm select-all;
+  overflow-wrap: anywhere;
+}

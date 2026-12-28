@@ -203,7 +203,7 @@ export function applyCleanup(steps: readonly LibraryStep[], { drop, params: choi
   }
   const params = Array.from(values, ([name, value]) => ({ name, default: value }));
   // As it will be read back: the last word is the file format's.
-  const entry = parseEntry({ version: entryVersion(left), name: "check", kind: "action", description: "", params, needsUser: false, steps: left });
+  const entry = parseEntry({ version: entryVersion(left), name: "check", kind: "action", description: "", params, needsUser: false, steps: left }, { forPreview: left.some((step) => step.do === "type" && step.account === true) });
   return { steps: [...entry.steps], params: entry.params };
 }
 

@@ -3,41 +3,39 @@
 <head>
 <meta charset="utf-8">
 <title>Library</title>
-<link rel="stylesheet" href="css/tokens.css">
-<link rel="stylesheet" href="css/forms.css">
 <link rel="stylesheet" href="css/library.css">
 <script type="module" src="js/library.js"></script>
 </head>
-<body>
-<main class="page">
-  <h1 id="top" tabindex="-1">Library</h1>
-  <p class="lead">Tasks you saved from the agent. They run again in a tab of their own, without AI, and still ask before they change, send or buy anything.</p>
+<body class="min-h-screen bg-base-100 font-sans text-base-content antialiased">
+<main class="page mx-auto w-full max-w-3xl px-6 pt-14 pb-24 max-sm:px-4 max-sm:pt-8">
+  <h1 id="top" class="text-3xl font-bold tracking-tight focus:outline-none" tabindex="-1">Library</h1>
+  <p class="lead mt-2 max-w-[58ch] text-muted mb-8">Tasks you saved from the agent. They run again in a tab of their own, without AI, and still ask before they change, send or buy anything.</p>
 
-  <div id="banner" class="banner" role="alert" hidden>
+  <div id="banner" class="banner d-alert d-alert-soft d-alert-warning mb-6" role="alert" hidden>
     <svg class="icon" aria-hidden="true"><use href="icons.svg#alert"></use></svg>
     <p id="banner-text"></p>
   </div>
   <p id="status" class="visually-hidden" role="status" aria-live="polite"></p>
 
-  <section id="actions-block" aria-labelledby="actions-h" hidden>
-    <h2 id="actions-h">Actions</h2>
-    <ul id="actions" class="list"></ul>
+  <section id="actions-block" class="mt-8" aria-labelledby="actions-h" hidden>
+    <h2 id="actions-h" class="mb-3 text-xl font-bold">Actions</h2>
+    <ul id="actions" class="list divide-y divide-base-300 overflow-hidden rounded-box border border-base-300 bg-base-200"></ul>
   </section>
 
-  <section id="tests-block" aria-labelledby="tests-h" hidden>
-    <h2 id="tests-h">Tests</h2>
-    <ul id="tests" class="list"></ul>
+  <section id="tests-block" class="mt-8" aria-labelledby="tests-h" hidden>
+    <h2 id="tests-h" class="mb-3 text-xl font-bold">Tests</h2>
+    <ul id="tests" class="list divide-y divide-base-300 overflow-hidden rounded-box border border-base-300 bg-base-200"></ul>
   </section>
 
-  <section id="broken-block" aria-labelledby="broken-h" hidden>
-    <h2 id="broken-h">Files that cannot be used</h2>
-    <ul id="broken" class="list"></ul>
+  <section id="broken-block" class="mt-8" aria-labelledby="broken-h" hidden>
+    <h2 id="broken-h" class="mb-3 text-xl font-bold">Files that cannot be used</h2>
+    <ul id="broken" class="list divide-y divide-base-300 overflow-hidden rounded-box border border-base-300 bg-base-200"></ul>
   </section>
 
-  <div id="empty" class="empty" hidden>
-    <svg class="icon" aria-hidden="true"><use href="icons.svg#library"></use></svg>
-    <p class="empty-title">Nothing saved yet</p>
-    <p>When the agent has finished a task, choose “Save as action” or “Save as test” under its answer.</p>
+  <div id="empty" class="empty flex flex-col items-center gap-1 rounded-box border border-dashed border-base-300 px-6 py-14 text-center" hidden>
+    <svg class="icon mb-2 size-8 text-muted" aria-hidden="true"><use href="icons.svg#library"></use></svg>
+    <p class="empty-title font-semibold">Nothing saved yet</p>
+    <p class="max-w-[44ch] text-sm text-muted">When the agent has finished a task, choose “Save as action” or “Save as test” under its answer.</p>
   </div>
 </main>
 </body>

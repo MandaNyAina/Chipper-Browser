@@ -64,7 +64,8 @@ Plus vous enregistrez de tâches répétitives, moins vous avez à payer le mod�
 | **Agent** (`chipper://settings`, `⌘⇧A`) | Une demande en langage courant, exécutée étape par étape dans un onglet à part, avec rapports en Markdown. Voir [plus bas](#lagent). |
 | **Actions et tests** (`chipper://library`) | Une tâche réussie de l'agent s'enregistre dans un fichier et se relance sans IA. Voir [plus bas](#actions-et-tests-enregistrés). |
 | **Onglets, favoris, historique** | Étoile des favoris, page d'historique (`chipper://history`) effaçable, favicons. Tout reste en local. |
-| **Suggestions d'adresse** | La barre d'adresse propose les pages de l'historique et les favoris. `↑` `↓` parcourent la liste, `Entrée` ouvre, `Tab` complète, `Échap` referme, ou un clic. Tout est calculé sur votre Mac : ce que vous tapez n'est envoyé nulle part avant validation. Un historique effacé n'est plus proposé. |
+| **Suggestions d'adresse** | La barre d'adresse propose les pages de l'historique et les favoris. `↑` `↓` parcourent la liste, `Entrée` ouvre, `Tab` complète avec la ligne choisie, `Échap` referme, ou un clic. Tout est calculé sur votre Mac : ce que vous tapez n'est envoyé nulle part avant validation. Un historique effacé n'est plus proposé. |
+| **Bypass** | Bouton sous la saisie du panneau Agent : la tâche en cours envoie, achète et supprime sans rien demander. Désactivé par défaut, il s'éteint quand la tâche finit ou avec Stop. Stop n'annule pas ce qui est déjà fait, et une page piégée peut alors faire agir l'agent. Sans effet sur les rejeux et les programmes MCP. |
 | **Plein écran correct** | Le plein écran d'une vidéo ne vous fait pas sortir de votre propre plein écran macOS, et inversement. |
 
 ### Raccourcis
@@ -165,10 +166,37 @@ claude mcp add --scope user chipper -- /usr/bin/nc -U "$HOME/Library/Application
 
 3. Chipper ouvert, demandez par exemple : « Avec chipper, crée un test qui ajoute un produit au panier sur https://…, lance-le, puis exporte-le dans /chemin/complet/du/projet/e2e ».
 
-- **Vous validez dans la fenêtre de Chipper** tout ce qui envoie, achète, modifie ou supprime, l'enregistrement d'un test dans la bibliothèque, et la lecture d'un site de « Mes comptes » (une fois par site et par connexion). Le programme ne peut ni valider, ni accorder « Always », ni changer un réglage. Vos « Always » existants s'appliquent aussi à lui.
+- **Vous validez dans la fenêtre de Chipper** tout ce qui envoie, achète, modifie ou supprime, l'enregistrement d'un test dans la bibliothèque, et la lecture d'un site de « Mes comptes » (une fois par site et par connexion). Le programme ne peut ni accorder « Always » ni changer un réglage, et ne valide rien à votre place, sauf si vous cochez l'option ci-dessous. Vos « Always » existants s'appliquent aussi à lui.
 - **Export** : le dossier doit exister, être donné par son chemin réel (sans lien symbolique) et ne pas être dans le profil de Chipper. Seuls des fichiers `.spec.ts` y sont écrits, sans rien écraser. Il faut `@playwright/test` dans le projet et les variables d'environnement listées.
+- **Valider sans regarder le navigateur** : cochez **Ask me in the connected program too** ; la demande s'affiche aussi dans Claude Code (élicitation MCP), et la première réponse compte. Un programme qui répondrait seul validerait à votre place : ne cochez que si vous faites confiance à tout ce qui peut se connecter.
 - **Un tour à la fois** : pendant qu'un appel MCP est en cours, l'agent et les relances attendent, et inversement. **Stop** ou **Disconnect**, dans le panneau, ferment la session et son onglet ; reconnectez le serveur (`/mcp` dans Claude Code) pour recommencer.
 - **Qui peut se connecter** : seulement un processus de votre compte macOS, par un socket local (`0600`, dans un dossier `0700`). Aucun port réseau : une page web ne peut pas l'atteindre. Tant que la case est cochée, **tout** programme lancé sous votre compte le peut.
+
+### Chipper Agent Browser : une seconde application pour les agents
+
+`npm run package` construit aussi **Chipper Agent Browser**, une application séparée (icône rouge) pour qu'un programme fasse essayer par ses agents l'aperçu local d'un projet. Le navigateur de tous les jours n'a aucun mode de ce genre et ne change pas.
+
+- **Isolée** : un profil par projet, jamais le vôtre. Cookies et stockage disparaissent à la fin ; seule la bibliothèque de tests reste.
+- **Réseau fermé** : elle n'atteint que l'adresse de l'aperçu, et les fichiers des domaines qu'on lui donne. Tout le reste est refusé.
+- **Aucune validation demandée sur l'aperçu** : l'agent y clique, envoie et supprime librement. N'y mettez que des données de test.
+- **À regarder seulement** : la fenêtre s'ouvre sans prendre le focus, vos clics n'atteignent pas la page, et **Stop** arrête tout.
+
+Elle se lance avec le chemin d'un fichier JSON, et parle MCP sur son entrée et sa sortie standard :
+
+```json
+{
+  "version": 1,
+  "title": "Mon projet",
+  "profile": "/chemin/du/profil",
+  "preview": "http://127.0.0.1:4173",
+  "resources": [],
+  "exports": "/chemin/des/tests"
+}
+```
+
+Pour des comptes de test, la toute première ligne envoyée est `{"accounts":{"client.password":"…"}}`. L'agent remplit un champ avec le nom (`fill_account`) ; la valeur n'est ni montrée, ni enregistrée. Choisissez des valeurs qui n'apparaissent pas ailleurs dans le projet : partout où l'agent les lirait, elles sont remplacées par leur nom, et un test qui en contient une est refusé. Seule limite : si une page affiche elle-même la valeur, une capture d'écran la montre.
+
+`resources` est une sortie possible : un agent peut glisser des données dans l'adresse d'un fichier demandé à ces domaines. N'y mettez que le nécessaire. Détails dans [`docs/development.md`](docs/development.md).
 
 ### Limites à connaître
 
@@ -240,6 +268,7 @@ npm run lint         # eslint, règles strictes avec types
 npm run e2e:agent    # l'agent de bout en bout : vraie application, pages locales, modèle scripté
 npm run e2e:requests # les requêtes, sur un site local, dans un vrai Electron
 npm run e2e:suggest  # les suggestions de la barre d'adresse, dans la vraie application
+npm run e2e:agent-browser # Chipper Agent Browser, avec un serveur témoin qui ne doit rien recevoir
 npm run e2e:playwright # les tests exportés, avec Playwright (hors de `npm test`)
 npm run e2e:packaged # l'agent dans l'application empaquetée (après npm run package)
 ```
@@ -254,6 +283,7 @@ Les données de l'application vivent dans `~/Library/Application Support/Chipper
 │                 motifs de blocage, politique des popups, plein écran, pont, DNS…
 ├─ src/main/      processus principal : fenêtre, onglets, schéma chipper://,
 │                 filtre de requêtes (liste perso, puis moteur de pub), magasins
+├─ src/agent-browser/ la seconde application, Chipper Agent Browser
 ├─ src/agent/     processus de l'agent : modèle et outils, sans accès aux onglets
 ├─ src/preload/   donne `window.cefQuery` aux pages chipper:// uniquement
 ├─ skills/        consignes fournies à l'agent : navigateur (et rapports), tests d'un site, automatisation par requêtes

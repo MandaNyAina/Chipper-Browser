@@ -3,12 +3,19 @@
 "use strict";
 
 const { writeFileSync } = require("node:fs");
-const { BaseWindow } = require("electron");
+const { BaseWindow, webContents } = require("electron");
 require("../../dist/main/main.js");
+
+// Every address that ever had the keyboard since the start: a view may take it and give it back.
+const focused = [];
+setInterval(() => {
+  const url = webContents.getFocusedWebContents()?.getURL();
+  if (url !== undefined && focused.at(-1) !== url) focused.push(url);
+}, 10);
 
 setInterval(() => {
   const top = BaseWindow.getAllWindows()[0]?.contentView.children.at(-1);
   if (top !== undefined) {
-    writeFileSync(process.env.CHIPPER_SUGGEST_STATE, JSON.stringify({ url: top.webContents.getURL(), visible: top.getVisible(), bounds: top.getBounds() }));
+    writeFileSync(process.env.CHIPPER_SUGGEST_STATE, JSON.stringify({ url: top.webContents.getURL(), visible: top.getVisible(), bounds: top.getBounds(), focused }));
   }
 }, 50);

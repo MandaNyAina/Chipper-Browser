@@ -1,0 +1,84 @@
+/* chipper://library: the saved actions and tests. */
+@import "../base.css";
+@source "../../ui/library.html";
+@source "../../ui/js/library.js";
+@source "../../ui/js/steps.js";
+@source "../../ui/js/bridge.js";
+
+@layer components {
+  .toggle[aria-expanded="true"] .icon {
+    transform: rotate(90deg);
+  }
+
+  .details > :first-child {
+    @apply mt-1;
+  }
+
+  .muted {
+    @apply text-muted wrap-anywhere;
+  }
+
+  .problem {
+    @apply text-error wrap-anywhere;
+  }
+
+  .problem:empty {
+    display: none;
+  }
+
+  .note {
+    @apply mt-2 rounded-field bg-warning/10 px-3 py-2 text-warning wrap-anywhere;
+  }
+
+  .export {
+    @apply mt-5;
+  }
+
+  .export p {
+    @apply mt-2 text-sm;
+  }
+
+  /* What `steps.js` makes: it is shared with the panel, so its classes are styled here. */
+  .steps {
+    counter-reset: step;
+  }
+
+  .step {
+    @apply relative py-2 pr-4 pl-11 text-sm wrap-anywhere;
+    counter-increment: step;
+  }
+
+  .step::before {
+    @apply absolute left-4 text-muted tabular-nums;
+    content: counter(step);
+  }
+
+  /* Written by a page or the user: its own direction, lines kept. */
+  .value {
+    @apply whitespace-pre-wrap;
+    unicode-bidi: isolate;
+  }
+
+  .name,
+  .description {
+    unicode-bidi: isolate;
+  }
+
+  .param {
+    @apply rounded-selector bg-primary px-1.5 py-px text-xs font-medium text-primary-content;
+  }
+
+  .read {
+    @apply mt-2 rounded-box border border-base-300 bg-base-100;
+  }
+
+  .read summary {
+    @apply cursor-pointer rounded-box px-4 py-2 font-semibold wrap-anywhere;
+  }
+
+  /* Text of a page: its own direction, lines kept. */
+  .read-text {
+    @apply max-h-80 overflow-y-auto border-t border-base-300 px-4 pt-2 pb-3 text-sm whitespace-pre-wrap wrap-anywhere;
+    unicode-bidi: isolate;
+  }
+}

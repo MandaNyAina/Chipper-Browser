@@ -244,7 +244,8 @@ export class AppWindow implements TabHost {
     if (this.list !== null) {
       return this.list;
     }
-    const view = new WebContentsView({ webPreferences: viewPreferences({ preload: this.preloadPath, devTools: !app.isPackaged }) });
+    // Electron focuses a view when it loads: the address field would lose the keyboard at the first list.
+    const view = new WebContentsView({ webPreferences: { ...viewPreferences({ preload: this.preloadPath, devTools: !app.isPackaged }), focusOnNavigation: false } });
     view.setBackgroundColor("#00000000");
     view.setVisible(false);
     this.window.contentView.addChildView(view);

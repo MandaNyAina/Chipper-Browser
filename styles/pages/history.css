@@ -1,0 +1,4 @@
+/* chipper://history: the pages the user visited. */
+@import "../base.css";
+@source "../../ui/history.html";
+@source "../../ui/js/history.js";

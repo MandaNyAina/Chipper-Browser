@@ -8,19 +8,29 @@
 
 /** Raised when a download is refused or fails. The message never contains the URL. */
 export class DownloadError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
+  /** The HTTP status that was refused, when it was one. */
+  readonly status?: number;
+
+  constructor(message: string, options?: ErrorOptions & { status?: number }) {
     super(message, options);
+    if (options?.status !== undefined) {
+      this.status = options.status;
+    }
     this.name = "DownloadError";
   }
 }
 
 /** The part of `fetch` we use (also what `electron.net.fetch` provides). */
-export type FetchFunction = (url: string, init?: { signal?: AbortSignal; credentials?: "omit"; referrerPolicy?: "no-referrer" }) => Promise<Response>;
+export type FetchFunction = (url: string, init?: { signal?: AbortSignal; credentials?: "omit"; referrerPolicy?: "no-referrer"; headers?: Record<string, string>; redirect?: "error" }) => Promise<Response>;
 
 /** Limits of one download. */
 export interface DownloadLimits {
   /** Most body bytes accepted. */
   readonly maxBytes: number;
+  /** Sent with the request, such as the key of the API asked. */
+  readonly headers?: Readonly<Record<string, string>>;
+  /** `"error"`: a redirect fails, so the headers never go to another host. */
+  readonly redirect?: "error";
   /** Time allowed for the whole download (headers and body), in milliseconds. */
   readonly timeoutMs: number;
   /**
@@ -39,13 +49,16 @@ export async function fetchCapped(fetchImpl: FetchFunction, url: string, limits:
   }, limits.timeoutMs);
   try {
     // No cookies and no Referer: a download (a list, an icon) says nothing about the user.
-    const response = await fetchImpl(url, { credentials: "omit", referrerPolicy: "no-referrer", signal: controller.signal });
+    const response = await fetchImpl(url, { credentials: "omit", referrerPolicy: "no-referrer", signal: controller.signal,
+      ...(limits.headers === undefined ? {} : { headers: { ...limits.headers } }),
+      ...(limits.redirect === undefined ? {} : { redirect: limits.redirect }),
+    });
     if (response.url !== "" && limits.acceptFinalUrl?.(response.url) === false) {
       await response.body?.cancel().catch(() => undefined);
       throw new DownloadError("the download was redirected somewhere not allowed");
     }
     if (!response.ok) {
-      throw new DownloadError(`the server answered ${String(response.status)}`);
+      throw new DownloadError(`the server answered ${String(response.status)}`, { status: response.status });
     }
     const declared = Number(response.headers.get("content-length"));
     if (Number.isFinite(declared) && declared > limits.maxBytes) {

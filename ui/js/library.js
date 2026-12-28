@@ -9,6 +9,9 @@ import { readBlocks, stepItem } from "./steps.js";
 
 const $ = (id) => document.getElementById(id);
 
+const HEADING = "mt-5 mb-2 text-sm font-bold";
+const LINE = "line flex items-center gap-2 py-2 pr-3 pl-2";
+
 /** By entry id: what is open, what was typed. Kept when the list is made again. */
 const opened = new Set();
 const typed = new Map();
@@ -45,8 +48,8 @@ function showRunning() {
   }
 }
 
-function runButton(entry, onClick) {
-  const run = button("btn run", undefined, onClick);
+function runButton(entry, onClick, style) {
+  const run = button(`run d-btn aria-disabled:opacity-60 ${style}`, undefined, onClick);
   run.dataset.id = entry.id;
   run.setAttribute("aria-label", `Run ${entry.name}`);
   run.append(icon("play"), node("span", "", "Run"));
@@ -80,13 +83,13 @@ async function run(entry, values) {
 // ------------------------------------------------------------------ details
 
 function paramForm(entry, params) {
-  const form = node("form", "params");
+  const form = node("form", "params flex flex-col items-start");
   form.autocomplete = "off";
   if (!typed.has(entry.id)) typed.set(entry.id, new Map());
   const texts = typed.get(entry.id);
   const fields = new Map();
   for (const param of params) {
-    const field = node("textarea", "field");
+    const field = node("textarea", "field d-textarea min-h-11 w-full resize-y");
     field.id = `param-${++count}`;
     field.rows = 1;
     field.maxLength = 8000;
@@ -99,14 +102,14 @@ function paramForm(entry, params) {
         if (!event.repeat) form.requestSubmit();
       }
     });
-    const label = node("label", "", param.name);
+    const label = node("label", "mt-3 mb-1 block font-semibold wrap-anywhere", param.name);
     label.htmlFor = field.id;
     fields.set(param.name, field);
     form.append(label, field);
   }
-  const problem = node("p", "problem");
+  const problem = node("p", "problem mt-2");
   problem.setAttribute("role", "alert");
-  const start = runButton(entry, () => undefined);
+  const start = runButton(entry, () => undefined, "btn d-btn-primary mt-3");
   start.type = "submit";
   form.append(problem, start);
   form.addEventListener("submit", (event) => {
@@ -121,7 +124,7 @@ function paramForm(entry, params) {
 
 function lastResult({ kind, lastRun, runError }) {
   const block = node("div", "result");
-  block.append(node("h3", "", "Last result"));
+  block.append(node("h3", HEADING, "Last result"));
   if (runError !== null) {
     block.append(node("p", "note", runError));
   } else if (lastRun === null) {
@@ -139,7 +142,7 @@ function exportBlock(entry) {
   const said = node("p", "muted");
   said.setAttribute("role", "status");
   let file = "";
-  const show = button("btn-quiet reveal-btn", "Show in Finder", async () => {
+  const show = button("btn-quiet reveal-btn d-btn d-btn-ghost d-btn-sm", "Show in Finder", async () => {
     try {
       await send({ op: "library.reveal_export", name: file });
     } catch (error) {
@@ -147,7 +150,7 @@ function exportBlock(entry) {
     }
   });
   show.hidden = true;
-  const start = button("btn-quiet export-btn", "Export to Playwright", async () => {
+  const start = button("btn-quiet export-btn d-btn d-btn-outline d-btn-sm border-base-300", "Export to Playwright", async () => {
     start.disabled = true;
     try {
       const { name, path, variables } = await send({ op: "library.export", id: entry.id });
@@ -178,13 +181,13 @@ async function fill(entry, details) {
     return;
   }
   const parts = [];
-  if (full.description.trim() !== "") parts.push(node("p", "description", full.description));
+  if (full.description.trim() !== "") parts.push(node("p", "description whitespace-pre-wrap wrap-anywhere", full.description));
   if (full.needsUser) parts.push(node("p", "note", "You had to act yourself when this was recorded, such as to sign in. A run stops if the site asks for it again."));
-  if (full.params.length > 0) parts.push(node("h3", "", "Values for this run"), paramForm(entry, full.params));
+  if (full.params.length > 0) parts.push(node("h3", HEADING, "Values for this run"), paramForm(entry, full.params));
   parts.push(lastResult(full));
-  const steps = node("ol", "steps");
+  const steps = node("ol", "steps divide-y divide-base-300 rounded-box border border-base-300 bg-base-100");
   steps.append(...full.steps.map(stepItem));
-  parts.push(node("h3", "", "Steps"), steps);
+  parts.push(node("h3", HEADING, "Steps"), steps);
   if (entry.kind === "test") parts.push(exportBlock(entry));
   details.replaceChildren(...parts);
   showRunning();
@@ -194,15 +197,15 @@ async function fill(entry, details) {
 
 /** The button that deletes, asked twice: there is no way back. */
 function deleteButton(id, name) {
-  const box = node("div", "delete");
-  const ask = button("icon-btn", undefined, () => {
+  const box = node("div", "delete flex shrink-0 gap-2");
+  const ask = button("icon-btn d-btn d-btn-ghost d-btn-square d-btn-sm text-muted hover:text-error", undefined, () => {
     const cancel = () => {
       box.replaceChildren(ask);
       ask.focus();
     };
-    const sure = button("btn-danger", "Delete", () => remove(id, name));
+    const sure = button("btn-danger d-btn d-btn-error d-btn-sm", "Delete", () => remove(id, name));
     sure.setAttribute("aria-label", `Delete ${name} for good`);
-    const keep = button("btn-quiet", "Cancel", cancel);
+    const keep = button("btn-quiet d-btn d-btn-ghost d-btn-sm", "Cancel", cancel);
     // Cancel takes the place of the icon, and Delete waits: a double click deletes nothing.
     box.replaceChildren(sure, keep);
     arm([sure]);
@@ -238,21 +241,23 @@ async function remove(id, name) {
 function entryItem(entry) {
   const item = node("li", "item");
   item.dataset.id = entry.id;
-  const line = node("div", "line");
-  const details = node("div", "details");
+  const line = node("div", LINE);
+  const details = node("div", "details pr-5 pb-5 pl-12 max-sm:pl-4");
   details.id = `details-${++count}`;
 
-  const toggle = button("toggle", undefined, () => setOpen(!opened.has(entry.id)));
+  const toggle = button("toggle flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-field px-2 py-1 text-left transition-colors hover:bg-base-300/60", undefined, () => setOpen(!opened.has(entry.id)));
   toggle.setAttribute("aria-controls", details.id);
-  const text = node("span", "toggle-text");
+  const text = node("span", "toggle-text min-w-0 flex-1");
   const { lastRun, runError } = entry;
   const isBad = runError !== null || (lastRun !== null && lastRun.status !== "passed");
-  const status = node("span", "about");
-  status.append(node("span", `state${isBad ? " bad" : lastRun === null ? "" : " good"}`, runError === null ? statusText(entry.kind, lastRun) : "The last result cannot be read"));
+  const status = node("span", "about flex flex-wrap items-center gap-x-2 text-sm text-muted");
+  status.append(node("span", `state d-badge d-badge-soft d-badge-sm ${isBad ? "d-badge-error" : lastRun === null ? "d-badge-neutral" : "d-badge-success"}`, runError === null ? statusText(entry.kind, lastRun) : "The last result cannot be read"));
   const time = lastRun === null ? "" : timeText(lastRun.at);
   if (time) status.append(` · ${time}`);
-  text.append(node("span", "name", entry.name), status);
-  toggle.append(icon("chevron"), text);
+  text.append(node("span", "name block font-semibold wrap-anywhere", entry.name), status);
+  const chevron = icon("chevron");
+  chevron.classList.add("text-muted", "transition-transform");
+  toggle.append(chevron, text);
 
   const setOpen = async (isOpen, focus = false) => {
     if (isOpen) opened.add(entry.id);
@@ -263,7 +268,7 @@ function entryItem(entry) {
     if (focus) details.querySelector(".field")?.focus();
   };
   // With values to give, it runs from its form.
-  const start = runButton(entry, () => (entry.params > 0 ? setOpen(true, true) : run(entry, {})));
+  const start = runButton(entry, () => (entry.params > 0 ? setOpen(true, true) : run(entry, {})), "d-btn-outline d-btn-sm border-base-300");
   line.append(toggle, start, deleteButton(entry.id, entry.name));
   item.append(line, details);
   setOpen(opened.has(entry.id));
@@ -273,9 +278,9 @@ function entryItem(entry) {
 function brokenItem({ id, file, error, canDelete }) {
   const item = node("li", "item");
   item.dataset.id = id;
-  const line = node("div", "line");
-  const text = node("div", "broken-text");
-  text.append(node("p", "name", file), node("p", "muted", canDelete ? error : `${error} Rename or remove it in the library folder of your profile.`));
+  const line = node("div", LINE);
+  const text = node("div", "broken-text min-w-0 flex-1 px-2 py-1 text-sm");
+  text.append(node("p", "name text-base font-semibold wrap-anywhere", file), node("p", "muted", canDelete ? error : `${error} Rename or remove it in the library folder of your profile.`));
   line.append(text);
   if (canDelete) line.append(deleteButton(id, file));
   item.append(line);

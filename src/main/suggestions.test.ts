@@ -32,7 +32,7 @@ describe("Suggestions", () => {
     const { suggestions, calls } = setup();
     const reply = JSON.parse(suggestions.suggest(field)) as unknown;
     const items = [{ url: "https://a.test/", title: "A page" }, { url: "https://ab.test/", title: "Kept" }];
-    expect(reply).toEqual({ items, completion: "a.test" });
+    expect(reply).toEqual({ items });
     expect(calls).toEqual([
       ["send", { type: "suggest.render", items, selected: null, query: "a" }],
       ["show", { x: 100, y: 76, width: 600, height: 108 }],
@@ -42,7 +42,7 @@ describe("Suggestions", () => {
   it("shows nothing when nothing matches", () => {
     const { suggestions, names } = setup();
     suggestions.suggest(field);
-    expect(JSON.parse(suggestions.suggest({ ...field, text: "zzz" }))).toEqual({ items: [], completion: null });
+    expect(JSON.parse(suggestions.suggest({ ...field, text: "zzz" }))).toEqual({ items: [] });
     expect(names()).toEqual(["send", "show", "hide"]);
   });
 

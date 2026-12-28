@@ -1,0 +1,4 @@
+/* chipper://blocklist: the user's list and the ad filter lists. */
+@import "../base.css";
+@source "../../ui/blocklist.html";
+@source "../../ui/js/blocklist.js";

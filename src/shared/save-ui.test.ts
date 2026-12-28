@@ -7,7 +7,7 @@ import { MAX_NAME_CHARS } from "./library";
 const ui = join(__dirname, "../../ui");
 const html = readFileSync(join(ui, "agent.html"), "utf8");
 const save = readFileSync(join(ui, "js/save.js"), "utf8");
-const css = readFileSync(join(ui, "css/agent.css"), "utf8");
+const css = readFileSync(join(__dirname, "../../styles/pages/agent.css"), "utf8");
 
 describe("the save screen", () => {
   it("has every element that its script asks for", () => {

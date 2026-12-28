@@ -82,7 +82,7 @@ function showHint() {
   if (mode !== "ask" || agentReady !== false) return;
   const link = document.createElement("button");
   link.type = "button";
-  link.className = "link";
+  link.className = "link d-link d-link-primary";
   link.textContent = "Set up the agent";
   link.addEventListener("click", () => {
     send({ op: "home.settings" }).catch((e) => setHint(e.message, true));

@@ -15,7 +15,7 @@ let deps: PanelDeps;
 let library: LibraryStore;
 const coordinator = {
   ready: vi.fn(() => true),
-  state: vi.fn(() => ({ conversation: null, running: false, paused: false, approval: null, question: null, error: null, ended: null, replay: null })),
+  state: vi.fn(() => ({ conversation: null, running: false, paused: false, bypass: false, approval: null, question: null, error: null, ended: null, replay: null })),
   ask: vi.fn(() => Promise.resolve()),
   answer: vi.fn(() => Promise.resolve()),
   reply: vi.fn(),
@@ -29,7 +29,7 @@ const coordinator = {
   save: vi.fn(() => Promise.resolve()),
   run: vi.fn(() => Promise.resolve({ status: "passed" as const, reads: { page: "private" }, at: "" })),
   analyze: vi.fn(() => Promise.resolve()),
-  disconnectExternal: vi.fn(),
+  setBypass: vi.fn(), disconnectExternal: vi.fn(),
 };
 
 beforeEach(async () => {
@@ -42,7 +42,7 @@ beforeEach(async () => {
   const approvals = new ApprovalStore(dir);
   await Promise.all([settings.load(), approvals.load()]);
   library = new LibraryStore(dir);
-  deps = { coordinator, settings, approvals, files: new AgentFiles(dir), changed: vi.fn(), setPanel: vi.fn(), openSettings: vi.fn(), openLibrary: vi.fn(), library, reveal: vi.fn(), mcp: { command: "claude mcp add …", problem: () => null, apply: vi.fn(() => Promise.resolve()) } };
+  deps = { coordinator, settings, approvals, files: new AgentFiles(dir), changed: vi.fn(), setPanel: vi.fn(), openSettings: vi.fn(), openLibrary: vi.fn(), library, reveal: vi.fn(), listModels: vi.fn(() => Promise.resolve([{ id: "claude-x", label: "Claude X" }])), mcp: { command: "claude mcp add …", problem: () => null, apply: vi.fn(() => Promise.resolve()) } };
 });
 afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
@@ -56,6 +56,30 @@ const anthropicKey = () =>
   run({ op: "settings.save", provider: "anthropic", model: "", region: "", baseUrl: "", apiKey: "sk-a", accessKeyId: "", secretAccessKey: "" });
 
 describe("settings", () => {
+  const models = (fields: object) => run({ op: "settings.models", provider: "anthropic", region: "", baseUrl: "", apiKey: "", accessKeyId: "", secretAccessKey: "", ...fields });
+
+  it("lists the models with the typed key, or the saved one of the same provider", async () => {
+    expect(JSON.parse(await models({ apiKey: "sk-typed" }))).toEqual({ models: [{ id: "claude-x", label: "Claude X" }] });
+    expect(deps.listModels).toHaveBeenLastCalledWith({ provider: "anthropic", region: null, baseUrl: null }, { apiKey: "sk-typed" });
+    await anthropicKey();
+    expect(await models({})).not.toContain("sk-a");
+    expect(deps.listModels).toHaveBeenLastCalledWith(expect.anything(), { apiKey: "sk-a" });
+  });
+
+  it("lets the panel change the model, and keeps the key", async () => {
+    await expect(run({ op: "agent.models" })).rejects.toThrow("Set up a provider");
+    await anthropicKey();
+    expect(await run({ op: "agent.models" })).not.toContain("sk-a");
+    await run({ op: "agent.set_model", model: "claude-x" });
+    expect(deps.settings.credentials()).toMatchObject({ settings: { provider: "anthropic", model: "claude-x" }, secrets: { apiKey: "sk-a" } });
+  });
+
+  it("never sends a saved key to another provider", async () => {
+    await anthropicKey();
+    await expect(models({ provider: "openai" })).rejects.toThrow("Enter the API key.");
+    expect(deps.listModels).not.toHaveBeenCalled();
+  });
+
   it("settings tell what the memory holds, and clear it", async () => {
     await mkdir(join(dir, "memory"), { recursive: true });
     await writeFile(join(dir, "memory", "AGENTS.md"), "one\ntwo\n");
@@ -135,6 +159,7 @@ describe("settings", () => {
     const apply = vi.spyOn(deps.mcp, "apply");
     expect(JSON.parse(await run({ op: "settings.mcp", enabled: true }))).toMatchObject({ mcp: { enabled: true } });
     expect(deps.settings.view().mcp).toBe(true);
+    expect(JSON.parse(await run({ op: "settings.mcp_ask", enabled: true }))).toMatchObject({ mcp: { asksInProgram: true } });
     expect(apply).toHaveBeenCalledOnce();
   });
 

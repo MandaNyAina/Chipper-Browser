@@ -1,0 +1,11 @@
+/* chipper://agent-window, of Chipper Agent Browser: a band over the page, on a transparent ground. */
+@import "../base.css";
+@source "../../ui/agent-window.html";
+@source "../../ui/js/agent-window.js";
+
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}

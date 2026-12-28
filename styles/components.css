@@ -1,0 +1,85 @@
+/* The controls of the agent panel and of its settings, built on daisyUI. Their scripts and the
+   end-to-end tests name them by these classes. */
+
+@layer base {
+  body {
+    margin: 0;
+    background: var(--color-base-100);
+    color: var(--color-base-content);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+@layer components {
+  .btn {
+    @apply d-btn d-btn-primary d-btn-sm h-9;
+  }
+  .btn-quiet {
+    @apply d-btn d-btn-ghost d-btn-sm h-9 border-base-300;
+  }
+  .btn-danger {
+    @apply d-btn d-btn-error d-btn-sm h-9;
+  }
+  .btn-link {
+    @apply d-btn d-btn-link d-btn-xs min-h-6 px-0 no-underline hover:underline;
+  }
+  .icon-btn {
+    @apply d-btn d-btn-ghost d-btn-square d-btn-sm;
+  }
+  .icon-btn[aria-expanded="true"] {
+    @apply bg-base-300;
+  }
+  .field {
+    @apply d-input w-full;
+  }
+  textarea.field {
+    @apply d-textarea h-auto w-full;
+  }
+  select.field {
+    @apply d-select w-full;
+  }
+  .card {
+    @apply rounded-box bg-base-200 border border-base-300 p-4 shadow-sm;
+  }
+  .banner {
+    @apply d-alert d-alert-warning d-alert-soft flex items-start gap-2 p-3 text-left;
+    overflow-wrap: anywhere;
+  }
+  .banner p {
+    margin: 0;
+  }
+  .muted {
+    color: var(--color-muted);
+  }
+
+  /* The list of models under its field. */
+  .options {
+    @apply rounded-box bg-base-100 border border-base-300 m-0 list-none overflow-y-auto p-1 shadow-xl;
+    max-height: 17rem;
+    animation: var(--animate-enter);
+  }
+  .options li {
+    @apply rounded-field flex flex-wrap items-center gap-x-3 px-3 py-2 cursor-pointer;
+    overflow-wrap: anywhere;
+  }
+  .options li[data-active] {
+    @apply bg-base-200;
+  }
+  .options li[aria-selected="true"] {
+    @apply bg-primary/15 text-base-content;
+  }
+  .options .model-name {
+    flex: 1;
+  }
+  .options .model-id {
+    @apply text-xs;
+    color: var(--color-muted);
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

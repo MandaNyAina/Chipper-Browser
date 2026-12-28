@@ -513,7 +513,7 @@ export class TabManager {
   /** Shows one of our pages: the tab that already shows it, else a new tab. */
   openInternal(url: string): void {
     for (const tab of this.tabs.values()) {
-      if (tab.view.webContents.getURL() === url) {
+      if (tab.view.webContents.getURL().split("#")[0] === url) {
         this.activate(tab.id);
         // Its lists are read again when it gets the focus. One that is in front and has it already would not be told.
         tab.view.webContents.executeJavaScript('window.dispatchEvent(new Event("focus"))').catch(() => {

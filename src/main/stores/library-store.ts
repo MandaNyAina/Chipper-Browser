@@ -9,7 +9,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat, readdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { LibraryError, parseEntry, parseRunResult, type Entry, type RunResult } from "../../shared/library";
+import { LibraryError, parseEntry, parseRunResult, type Entry, type ParseOptions, type RunResult } from "../../shared/library";
 import { readCapped, writeAtomic, serialQueue, isNotFound } from "../fs-util";
 
 const MAX_FILE_BYTES = 256 * 1024;
@@ -85,7 +85,10 @@ export class LibraryStore {
   private readonly queue = serialQueue();
   private readonly dir: string;
 
-  constructor(profileDir: string) {
+  constructor(
+    profileDir: string,
+    private readonly options: ParseOptions = {},
+  ) {
     this.dir = join(profileDir, "library");
   }
 
@@ -124,7 +127,7 @@ export class LibraryStore {
 
   /** `null` when there is no such entry. Throws {@link LibraryError} when it cannot be read. */
   async get(id: string): Promise<Entry | null> {
-    return readJson(this.entryFile(checkId(id)), parseEntry);
+    return readJson(this.entryFile(checkId(id)), (json) => parseEntry(json, this.options));
   }
 
   /** `null` when it never ran. Throws {@link LibraryError} when its last result cannot be read. */
@@ -143,7 +146,7 @@ export class LibraryStore {
         throw new LibraryError("The library is full. Delete an entry first.");
       }
       const id = randomUUID();
-      await writeJson(this.entryFile(id), entry, parseEntry);
+      await writeJson(this.entryFile(id), entry, (json) => parseEntry(json, this.options));
       return id;
     });
   }

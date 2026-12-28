@@ -244,18 +244,19 @@ class Writer {
     return `value(${literal(name)})`;
   }
 
-  private parameter(name: string): string {
-    let made = this.params.get(name);
+  private parameter(name: string, kind: "PARAM" | "ACCOUNT" = "PARAM"): string {
+    const known = `${kind} ${name}`; // A test account may have the name of a parameter.
+    let made = this.params.get(known);
     if (made === undefined) {
       const plain = name.normalize("NFD").replace(/\p{M}/gu, "").toUpperCase().replace(/[^A-Z0-9]+/gu, "_");
       const used = new Set(this.params.values());
-      made = `CHIPPER_PARAM_${plain}`;
+      made = `CHIPPER_${kind}_${plain}`;
       for (let count = 2; used.has(made); count++) {
-        made = `CHIPPER_PARAM_${plain}_${String(count)}`;
+        made = `CHIPPER_${kind}_${plain}_${String(count)}`;
       }
-      this.params.set(name, made);
+      this.params.set(known, made);
     }
-    this.keep(this.defaults.get(name) ?? "", made);
+    this.keep(kind === "PARAM" ? (this.defaults.get(name) ?? "") : "", made);
     return this.variable(made);
   }
 
@@ -430,7 +431,7 @@ class Writer {
       case "click":
         return [...changes, `await ${this.locator(step.target)}.click();`];
       case "type":
-        return [...changes, `await ${this.locator(step.target)}.fill(${this.hidden(step.text, "TEXT")});`];
+        return [...changes, `await ${this.locator(step.target)}.fill(${step.account === true ? this.parameter(step.text, "ACCOUNT") : this.hidden(step.text, "TEXT")});`];
       case "select":
         return [...changes, `await ${this.locator(step.target)}.selectOption({ label: ${this.hidden(step.value, "OPTION")} });`];
       case "press": {
@@ -492,8 +493,13 @@ function header({ needsUser }: Entry, variables: readonly string[]): string {
     .join("\n");
 }
 
+export interface ExportOptions {
+  /** Dialogs of the page were accepted when it was recorded, but those that ask for a text. Playwright refuses them all by itself. */
+  readonly acceptsDialogs?: boolean;
+}
+
 /** Throws a {@link LibraryError} that tells why, without repeating what it is about. */
-export function toPlaywright(entry: Entry): PlaywrightExport {
+export function toPlaywright(entry: Entry, { acceptsDialogs = false }: ExportOptions = {}): PlaywrightExport {
   if (entry.kind !== "test") {
     refuse("Only a test can be exported.");
   }
@@ -520,8 +526,10 @@ export function toPlaywright(entry: Entry): PlaywrightExport {
     `import { expect, ${[...types, "test"].join(", ")} } from "@playwright/test";`,
     ...helpers.map((one) => `\n${HELPERS[one]}`),
     "",
+    ...(entry.viewport === undefined ? [] : [`test.use({ viewport: { width: ${String(entry.viewport.width)}, height: ${String(entry.viewport.height)} } });`, ""]),
     `test(${literal(entry.name)}, async (${writer.hasPopup ? "{ page: first }" : "{ page }"}) => {`,
     ...(writer.hasPopup ? ["  let page = first;"] : []),
+    ...(acceptsDialogs ? ['  page.context().on("dialog", (dialog) => (dialog.type() === "prompt" ? dialog.dismiss() : dialog.accept()));'] : []),
     ...body.map((line) => `  ${line}`),
     "});",
     "",

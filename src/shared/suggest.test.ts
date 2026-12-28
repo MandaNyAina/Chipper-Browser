@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { inlineCompletion, type KnownLinks, placement, suggest, SuggestList } from "./suggest";
+import { type KnownLinks, placement, suggest, SuggestList } from "./suggest";
 
 const NOW = Date.UTC(2026, 0, 31);
 const DAY = 86_400_000;
@@ -61,22 +61,6 @@ describe("suggest", () => {
   it("drops characters that reorder or hide a title", () => {
     const history = [visit("https://a.test/", "safe\u202egnp.exe\u200b")];
     expect(suggest("a.test", { history, bookmarks: [] }, NOW)[0]?.title).toBe("safegnp.exe");
-  });
-});
-
-describe("inlineCompletion", () => {
-  const top = [{ url: "https://www.example.com/path?q=1", title: "" }];
-
-  it("completes the host, or the whole address once a path is typed", () => {
-    expect(inlineCompletion("exa", top)).toBe("example.com");
-    expect(inlineCompletion("Example.com/pa", top)).toBe("example.com/path?q=1");
-  });
-
-  it("completes nothing that would not line up with what is typed", () => {
-    for (const typed of ["", "ample", "exa mple", "https://exa", "www.exa", "example.com", "éxa"]) {
-      expect(inlineCompletion(typed, top)).toBeNull();
-    }
-    expect(inlineCompletion("exa", [])).toBeNull();
   });
 });
 

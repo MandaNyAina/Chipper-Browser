@@ -6,3 +6,4 @@ out/
 .superpowers/
 .DS_Store
 e2e/playwright/test-results/
+ui/css/

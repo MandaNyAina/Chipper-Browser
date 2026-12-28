@@ -16,10 +16,12 @@ npm run e2e:agent     # the real app from end to end: scripted model, local page
 npm run e2e:requests  # how the DevTools protocol treats requests, on a local site, in a real Electron
 npm run e2e:mcp       # the MCP server in the real app, with a real MCP client through `nc -U`; the export runs with Playwright
 npm run e2e:suggest   # the list under the address bar, in the real app, on a local server
+npm run e2e:agent-browser # Chipper Agent Browser: a whole test, every way out with a witness, isolation, the end
+npm run e2e:agent-browser:packaged # the same on the app of out/ (after `npm run package`)
 npm run e2e:playwright # the exported tests of e2e/playwright, with Playwright (`npx playwright install chromium` once)
 npm run e2e:packaged  # the agent in the packaged app (after `npm run package`), in another home folder
 npm start             # build + run
-npm run package       # build + out/Chipper Browser-darwin-<arch>/*.app (ad-hoc signed)
+npm run package       # build + both apps in out/ (ad-hoc signed)
 ```
 
 Install by copying the `.app` into `/Applications`. Data lives in
@@ -33,6 +35,7 @@ Install by copying the `.app` into `/Applications`. Data lives in
 | `src/shared/` | Pure logic, no Electron import, unit tested: address bar, blocklist patterns, popup policy, favicon choice, bridge protocol and sender check, DNS and user agent settings. Ported from `chipper-core`. |
 | `src/main/` | Electron main process: window, tabs, `chipper://` scheme, request filter (blocklist then ad engine), bridge handler, stores (blocklist, bookmarks, history, approvals, agent files, library). |
 | `src/main/mcp/` | The MCP server and the writing of exports into a folder it named. |
+| `src/agent-browser/` | Chipper Agent Browser, the second application. Its pure logic is `src/shared/preview-*`. |
 | `src/agent/` | The Ask agent's process (an Electron utility process): model, tools, skills. It has no access to the tabs: every tool call is a message the main process decides on (`src/main/agent/`, policy in `src/shared/agent-policy.ts`). |
 | `skills/` | What the agent is told: using the browser (and reports), end-to-end tests, automating by requests. The system prompt (`src/agent/run.ts`) routes to them by intent. Read from the archive. |
 | `e2e/` | Checks that start a real Electron, and `e2e/playwright/`, where exported tests are put. Not packaged. |
@@ -220,6 +223,27 @@ those of the agent (`src/shared/tool-specs.ts`) but `remember` and `save_report`
 unchanged. On top of it, what comes from a listed account is held back until the user says yes (`Gate` records every
 account read in `RunControl.readAccounts`), and the accounts read over MCP stay tainted for every later connection until
 the app quits.
+
+## Chipper Agent Browser
+
+A second application on the same engine (`src/agent-browser/`), for the agents of another program to try the local preview
+of a project. Its entry point is written in the archive when it is packaged (`scripts/package.mjs`), with its own bundle
+identifier, so that macOS never takes one app for the other; neither archive holds the entry point of the other. What
+differs is passed to the engine as options (`DriverOptions`, `Reach`, `ExternalHost.isAutonomous`, `ParseOptions`), each absent
+in the everyday browser. `src/shared/normal-browser.test.ts` freezes what that one tells programs.
+
+- **Launch**: one argument, the path of a JSON file (`preview-launch.ts`). Anything unexpected ends it with code 2 and a line on
+  the standard error. The profile is compared with the user's by device and inode: links and capitals do not get around it.
+- **One process, one session**: MCP on the standard input and output. It quits when its input closes, 4.5 s at the latest.
+- **Three barriers** (`preview-network.ts`): `host-resolver-rules`, a filter on every request of every type, and a proxy on a port
+  where nothing listens for all the rest. The third is for WebRTC over TCP, which asks neither of the others;
+  `disable_non_proxied_udp` is for UDP. `e2e:agent-browser` first proves that each way out works without them.
+- **State**: pages live in memory partitions. A replay gets a new one, so it starts signed out and leaves the agent's tab alone.
+- **Test accounts**: values come on the first line of the input. `type` steps hold `account: true` and the name. A filled field
+  is secret from then on, and every answer is masked (`preview-accounts.ts`), also JSON, address, HTML and base64 forms.
+- **Dialogs** are accepted, but `prompt`, which Electron does not have: a page that calls it gets an error.
+- **Size**: `Emulation.setDeviceMetricsOverride` at one pixel per CSS pixel, no touch and no phone identity.
+- The user's clicks stay on a transparent view of ours that covers the page.
 
 ## Playwright export
 

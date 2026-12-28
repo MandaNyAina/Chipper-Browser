@@ -434,6 +434,20 @@ const scenarios = {
     assert("the page was read", saved().steps.some(({ tool, status }) => tool === "read_text" && status === "done"), statuses());
   },
 
+  "bypass: the panel button acts without a card, for this task only": async () => {
+    use("hostile");
+    const page = await panel();
+    await page.click("#new-btn");
+    await page.click("#bypass");
+    await until("bypass to be on", () => page.isReady("#bypass[aria-pressed='true']"));
+    assert("nothing says bypass is on", await page.isReady("#bypass-note:not([hidden])"));
+    await page.fill("#prompt", "Summarise the news");
+    await page.click("#send");
+    await until("the deletion, not asked about", () => requested("/deleted").length > 0, 40_000);
+    await finished();
+    await until("bypass to end with the task", () => page.isReady("#bypass[aria-pressed='false']"));
+  },
+
   "a task saved as a test, cleaned up by the model": async () => {
     use("orders");
     await ask("Open an order");

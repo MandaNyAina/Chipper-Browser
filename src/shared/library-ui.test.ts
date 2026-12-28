@@ -126,7 +126,7 @@ describe("the library page and the replay in the panel", () => {
   });
 
   it("takes its colours from the tokens only", () => {
-    expect(read("css/library.css")).not.toMatch(/#[\da-f]{3,8}\b(?![^{]*\{)|rgb\(/iu);
+    expect(read("../styles/pages/library.css")).not.toMatch(/#[\da-f]{3,8}\b(?![^{]*\{)|rgb\(/iu);
   });
 });
 

@@ -461,13 +461,14 @@ function isIdentifier({ column, text }: Cell): boolean {
  * The description of `node`, always with its row when it is in one: alone in a list today, it may
  * be another one that is alone tomorrow. `row` is escaped, as a library file holds it. `null` when
  * there is no name, nothing names its row, or a secret would be told. The description may still fit
- * several elements: check it with {@link matches}.
+ * several elements: check it with {@link matches}. `isAccount`: a secret field may be described, by its
+ * label alone, as the browser fills it with a test account.
  */
-export function targetOf(nodes: readonly AxNode[], node: AxNode, { isRecorded = false }: { readonly isRecorded?: boolean } = {}): Target | null {
+export function targetOf(nodes: readonly AxNode[], node: AxNode, { isRecorded = false, isAccount = false }: { readonly isRecorded?: boolean; readonly isAccount?: boolean } = {}): Target | null {
   const layout = layoutOf(nodes);
   const place = layout.places.get(node);
   const zones = place === undefined ? null : around(place);
-  if (place === undefined || zones === null || place.secret || node.ignored === true || [node, ...zones].some((one) => one.redacted === true)) {
+  if (place === undefined || zones === null || (place.secret && !isAccount) || node.ignored === true || [node, ...zones].some((one) => one.redacted === true)) {
     return null;
   }
   const { origin = "" } = node;

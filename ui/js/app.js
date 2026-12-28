@@ -127,12 +127,12 @@ function showNotice(text) {
     return;
   }
   const span = document.createElement("span");
-  span.className = "notice-text";
+  span.className = "notice-text min-w-0 truncate";
   span.textContent = text;
   span.title = text;
   const close = document.createElement("button");
   close.type = "button";
-  close.className = "notice-close";
+  close.className = "notice-close d-btn d-btn-ghost d-btn-circle relative size-6 min-h-0 flex-none text-muted";
   close.setAttribute("aria-label", "Dismiss");
   close.append(icon("close"));
   n.replaceChildren(span, close);
@@ -158,7 +158,7 @@ function favKind(t) {
 function favNode(kind) {
   if (kind === "spinner") {
     const s = document.createElement("span");
-    s.className = "spinner";
+    s.className = "spinner d-loading d-loading-spinner size-4 text-primary";
     s.setAttribute("aria-hidden", "true");
     return s;
   }

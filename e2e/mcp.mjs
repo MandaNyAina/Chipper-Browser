@@ -10,6 +10,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import electron from "electron";
 import { App, openSettings, sleep, until } from "./app.mjs";
 
@@ -205,6 +206,28 @@ try {
   await sleep(500);
   check("after Yes, sent once", approved.ok && sent().length === 1, { approved, requests });
 
+  // ------------------------------------------------------------ asked in the program
+  await settings.click("#mcp-ask");
+  await sleep(1000); // The page answers once the setting is written.
+  const asked = [];
+  const asking = new Client({ name: "chipper-e2e-asks", version: "1.0.0" }, { capabilities: { elicitation: {} } });
+  asking.setRequestHandler(ElicitRequestSchema, ({ params }) => {
+    asked.push(params.message);
+    return { action: "accept", content: { allow: true } };
+  });
+  await asking.connect(new StdioClientTransport({ command: "/usr/bin/nc", args: ["-U", socket], stderr: "ignore" }));
+  clients.push(asking);
+  await call(asking, "open_url", { url: `${SITE}/form.html` });
+  const theirs = (await call(asking, "snapshot")).text;
+  const sentBefore = sent().length;
+  const byProgram = await call(asking, "click", { ref: refOf(theirs, "button", "Send"), sensitive: true });
+  await until("the form to be sent", () => sent().length > sentBefore, 5000);
+  check("the program's user is asked, and their Yes is enough", byProgram.ok && asked.length === 1 && asked[0].includes("Send"), { byProgram, asked });
+  await settings.click("#mcp-ask");
+  const withTheirs = await tabCount();
+  await asking.close(); // Its tab goes with its connection.
+  await until("its tab to close", async () => (await tabCount()) === withTheirs - 1);
+
   // ------------------------------------------------------------ Stop
   await call(client, "open_url", { url: `${SITE}/form.html` });
   const third = (await call(client, "snapshot")).text;
@@ -213,7 +236,7 @@ try {
   await (await panel()).click("#stop");
   const stopped = await pending;
   const after = await call(client, "open_url", { url: `${SITE}/shop-test.html` });
-  check("Stop ends the session: what it asked is dropped, and nothing more is done", !stopped.ok && !after.ok && after.text.includes("stopped") && sent().length === 1, { stopped, after });
+  check("Stop ends the session: what it asked is dropped, and nothing more is done", !stopped.ok && !after.ok && after.text.includes("stopped") && sent().length === sentBefore + 1, { stopped, after });
   await until("its tab to close", async () => (await tabCount()) === userTabs);
   check("and its tab closes", (await selectedTab()) === userTab);
 

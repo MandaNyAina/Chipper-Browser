@@ -1,0 +1,169 @@
+/* Shared by every page: Tailwind, daisyUI (classes prefixed `d-`, so they never take over a name
+   of ours) and the Chipper theme. Each file of `pages/` imports this and names its sources;
+   `scripts/css.mjs` compiles each to `ui/css/<page>.css`. The pages' CSP allows no other way. */
+
+@import "tailwindcss" source(none);
+
+@plugin "daisyui" {
+  themes: false;
+  prefix: "d-";
+  logs: false;
+}
+
+@plugin "daisyui/theme" {
+  name: "chipper-light";
+  default: true;
+  color-scheme: light;
+  --color-base-100: #f8f8f8;
+  --color-base-200: #eeeeee;
+  --color-base-300: #dcdcdc;
+  --color-base-content: #0a0a0a;
+  --color-primary: #1f6b3a;
+  --color-primary-content: #ffffff;
+  --color-secondary: #5e5e5e;
+  --color-secondary-content: #ffffff;
+  --color-accent: #1f6b3a;
+  --color-accent-content: #ffffff;
+  --color-neutral: #262626;
+  --color-neutral-content: #f8f8f8;
+  --color-info: #1d5f8a;
+  --color-info-content: #ffffff;
+  --color-success: #1f6b3a;
+  --color-success-content: #ffffff;
+  --color-warning: #8a4b00;
+  --color-warning-content: #ffffff;
+  --color-error: #b3261e;
+  --color-error-content: #ffffff;
+  --radius-selector: 1rem;
+  --radius-field: 0.625rem;
+  --radius-box: 0.875rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+@plugin "daisyui/theme" {
+  name: "chipper-dark";
+  prefersdark: true;
+  color-scheme: dark;
+  --color-base-100: #0a0d14;
+  --color-base-200: #131824;
+  --color-base-300: #232a3a;
+  --color-base-content: #e9edf3;
+  --color-primary: #5ab9fc;
+  --color-primary-content: #0a0d14;
+  --color-secondary: #98a1b0;
+  --color-secondary-content: #0a0d14;
+  --color-accent: #5ab9fc;
+  --color-accent-content: #0a0d14;
+  --color-neutral: #1c2333;
+  --color-neutral-content: #e9edf3;
+  --color-info: #7cc8fd;
+  --color-info-content: #0a0d14;
+  --color-success: #6fd39a;
+  --color-success-content: #0a0d14;
+  --color-warning: #f2c36b;
+  --color-warning-content: #0a0d14;
+  --color-error: #ff8a80;
+  --color-error-content: #0a0d14;
+  --radius-selector: 1rem;
+  --radius-field: 0.625rem;
+  --radius-box: 0.875rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+@font-face {
+  font-family: "Nunito";
+  src: url("../fonts/Nunito-Variable.woff2") format("woff2");
+  font-weight: 200 1000;
+  font-display: block;
+}
+
+@theme {
+  --font-sans: "Nunito", system-ui, -apple-system, sans-serif;
+  --color-muted: var(--p-muted);
+  --ease-out-soft: cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-enter: enter 260ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  --animate-sweep: sweep 1.6s linear infinite;
+  --animate-breathe: breathe 3.6s ease-in-out infinite;
+
+  @keyframes enter {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+  @keyframes sweep {
+    from {
+      background-position: 100% 0;
+    }
+    to {
+      background-position: -100% 0;
+    }
+  }
+  @keyframes breathe {
+    50% {
+      transform: scale(1.07);
+    }
+  }
+}
+
+:root {
+  --p-muted: #5e5e5e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --p-muted: #98a1b0;
+  }
+}
+
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+
+  [hidden] {
+    display: none !important;
+  }
+}
+
+@layer components {
+  .icon {
+    width: 20px;
+    height: 20px;
+    flex: none;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    pointer-events: none;
+  }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0ms !important;
+  }
+}

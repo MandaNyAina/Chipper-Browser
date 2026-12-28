@@ -3,6 +3,12 @@
 import type { ToolName } from "./agent-protocol";
 import type { Method, RequestRef, RequestSpec } from "./request";
 
+/**
+ * Where the agent may go: the public web, with this computer when `true` (tests only), or one origin and
+ * nothing else, whatever it is.
+ */
+export type Reach = boolean | { readonly only: string };
+
 export type ActionKind = "open_url" | "click" | "type" | "select" | "press_key" | "remember" | "request";
 
 /** What the browser found about the element an action aims at. The page controls all of it. */
@@ -80,7 +86,9 @@ export interface ActionFacts {
   /** `null` but for a `request`. */
   readonly request: RequestFacts | null;
   /** Tests only: lets the agent reach pages served on this computer. */
-  readonly allowLoopback: boolean;
+  readonly allowLoopback: Reach;
+  /** The browser fills a secret field with a test account that it was given: the model only names it. */
+  readonly isAccount?: true;
 }
 
 export type AskReason =

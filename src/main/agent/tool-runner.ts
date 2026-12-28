@@ -4,7 +4,7 @@
  */
 
 import { parseToolArgs, ProtocolError, type RequestCall, type ToolCall, type ToolName } from "../../shared/agent-protocol";
-import type { Step } from "../../shared/agent-types";
+import type { Step, Reach } from "../../shared/agent-types";
 import { MAX_PAGE_TEXT_CHARS } from "../../shared/ax-snapshot";
 import { DEFAULT_ANSWER_MS, type LibraryStep, MIN_ANSWER_MS, type RequestStep, type Target } from "../../shared/library";
 import { answerTypeOf, hasGraphqlErrors, type Json } from "../../shared/request";
@@ -28,7 +28,7 @@ export interface ToolDeps {
   readonly settings: Pick<AgentSettingsStore, "view">;
   readonly approvals: Pick<ApprovalStore, "list">;
   readonly files: Pick<AgentFiles, "appendMemory" | "saveReport">;
-  readonly allowLoopback: boolean;
+  readonly allowLoopback: Reach;
   /** Actions of earlier runs with an unknown result: the user is told when asked again. */
   readonly uncertain?: Set<string>;
   /** Told of everything that was done. */
@@ -144,6 +144,17 @@ export class ToolRunner {
       const step: Step = { at: new Date().toISOString(), tool: name, site: null, element: null, summary: `Call not understood (${content})`, status: "failed" };
       return { ok: false, content, image: null, step };
     }
+    return this.carry(call, (saw) => this.perform(call, saw));
+  }
+
+  /** Fills a field with a value of a test account. The model and the trace only have its name. */
+  fillAccount(ref: string, name: string, value: string): Promise<Outcome> {
+    const call = { name: "type", ref, text: name, sensitive: false } as const;
+    return this.carry(call, (saw) => this.actOn(call, saw, value));
+  }
+
+  /** Throws only {@link StoppedError} and {@link TabClosedError}. */
+  private async carry(call: ToolCall, work: (saw: (look: Look) => void) => Promise<Result>): Promise<Outcome> {
     const seen: { look: Look | null } = { look: null };
     this.showTrace();
     try {
@@ -153,7 +164,7 @@ export class ToolRunner {
       if (ACTS.has(call.name)) {
         this.clicked = null; // What is sent from here on is not the click's.
       }
-      const { content: done, image = null, note, status = "done", isTabClosed = false } = await this.perform(call, (look) => {
+      const { content: done, image = null, note, status = "done", isTabClosed = false } = await work((look) => {
         seen.look = look;
       });
       const content = [before, done, await this.stoppedNote()].filter((part) => part !== null).join("\n\n");
@@ -389,12 +400,12 @@ export class ToolRunner {
    * the page changes after, and before `inspect`: what the policy decides on must be read last.
    * `null` when it cannot be; the action is not to fail for that.
    */
-  private async describe(driver: BrowserDriver, ref: string | null): Promise<Described | null> {
+  private async describe(driver: BrowserDriver, ref: string | null, isAccount = false): Promise<Described | null> {
     if (this.deps.trace.isBlocked) {
       return null; // Of no use, and it reads the whole page.
     }
     try {
-      const target = await driver.targetFor(ref);
+      const target = await (isAccount ? driver.targetFor(ref, true) : driver.targetFor(ref));
       return target === null ? null : { target, cells: target.row === undefined ? [] : await driver.rowCells(ref) };
     } catch {
       return null;
@@ -405,19 +416,19 @@ export class ToolRunner {
     this.deps.trace.add(described === null ? null : stepOn(described.target), page, described?.cells);
   }
 
-  private async actOn(call: Extract<ToolCall, { name: "click" | "type" | "select" }>, saw: (look: Look) => void): Promise<Result> {
+  private async actOn(call: Extract<ToolCall, { name: "click" | "type" | "select" }>, saw: (look: Look) => void, account: string | null = null): Promise<Result> {
     // Of the last look, which is the one right before the action.
     let described: Described | null = null;
     const look = await this.gate.pass(call, saw, async () => {
       const driver = this.gate.driver();
       this.ensureKnows(driver);
-      const found = await this.describe(driver, call.ref);
+      const found = await this.describe(driver, call.ref, account !== null);
       const inspected = await driver.inspect(call.ref);
       if (inspected === null) {
         throw new Error(STALE);
       }
-      described = fits(found, inspected) ? found : null;
-      return this.gate.lookAt(call.name, driver, inspected, { modelFlaggedSensitive: call.sensitive });
+      described = fits(found, inspected, account !== null) ? found : null;
+      return this.gate.lookAt(call.name, driver, inspected, { modelFlaggedSensitive: call.sensitive, ...(account === null ? {} : { isAccount: true }) });
     });
     const token = look.inspected?.token ?? "";
     const driver = look.driver ?? this.gate.driver();
@@ -427,7 +438,7 @@ export class ToolRunner {
         case "click":
           return driver.click(call.ref, token);
         case "type":
-          return driver.type(call.ref, call.text, token);
+          return account === null ? driver.type(call.ref, call.text, token) : driver.type(call.ref, account, token, true);
         case "select":
           return driver.select(call.ref, call.value, token);
       }
@@ -439,7 +450,7 @@ export class ToolRunner {
           case "click":
             return { do: "click", target, ...flag };
           case "type":
-            return { do: "type", target, text: call.text, ...flag };
+            return { do: "type", target, text: call.text, ...flag, ...(account === null ? {} : { account: true }) };
           case "select":
             return { do: "select", target, value: call.value, ...flag };
         }
@@ -663,8 +674,8 @@ export class ToolRunner {
 }
 
 /** Whether what was described is what was then inspected: the page or the focus may have changed between. */
-function fits(described: Described | null, { element }: Inspected): boolean {
-  return described !== null && !element.secret && element.role === described.target.role && shownText(element.name) === described.target.name;
+function fits(described: Described | null, { element }: Inspected, isAccount = false): boolean {
+  return described !== null && (!element.secret || isAccount) && element.role === described.target.role && shownText(element.name) === described.target.name;
 }
 
 function summaryOf({ method, url, documentUrl, status, contentType, size }: SeenRequest, maxUrl: number): string {

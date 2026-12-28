@@ -11,7 +11,7 @@ import { MAX_PAGE_TEXT_CHARS } from "../../shared/ax-snapshot";
 import { type Entry, fill, type LibraryStep, isFixed, putsValueInPath, readNames, type RunResult, type Target } from "../../shared/library";
 import { shownText } from "../../shared/target";
 import { type BrowserDriver, type Inspected, mayHaveHappened, Refusal, UncertainError } from "./driver";
-import { type AgentTab, Gate, type GateDeps, loadFailure, messageOf, RefusedError, type RunControl, StoppedError, TabClosedError } from "./gate";
+import { type AgentTab, forbiddenText, Gate, type GateDeps, loadFailure, messageOf, RefusedError, type RunControl, StoppedError, TabClosedError } from "./gate";
 import type { Action, Look } from "./look";
 import { RequestReplay } from "./replay-request";
 import { Clock, PartialError, SignInError, UsedError } from "./replay-wait";
@@ -22,6 +22,8 @@ export interface ReplayDeps extends GateDeps {
   readonly run: RunControl;
   /** Actions of earlier replays with an unknown result: the user is told when asked again. */
   readonly uncertain?: Set<string>;
+  /** The value of a test account, by its name. Absent: there is none. */
+  account?(name: string): string | undefined;
   /** Opens the tab that `tab` gives from then on. */
   openTab(): AgentTab;
   /** A step begins, from 1. */
@@ -62,9 +64,9 @@ const STILL_CHANGING = `the text was still changing, or the site still answering
 const UNCHANGED = "the text did not change after what was done before it: it may not be the answer";
 const TOO_LONG = "the text is too long to tell whether it stopped changing";
 const SIGN_IN = "the site asks to sign in";
+const UNANSWERED = "nobody answered before the program stopped waiting: nothing was done at this step";
 
 const DENIED = {
-  "forbidden-target": "this address is not allowed: only public http and https sites are",
   "secret-field": "a password or card field is never filled by a replay",
 } as const;
 
@@ -251,6 +253,7 @@ class Replay {
   }
 
   private async act(step: StepOf<"click" | "type" | "select">): Promise<void> {
+    const account = step.do === "type" && step.account === true ? this.accountValue(step.text) : null;
     const { driver, ref } = await this.find(step.target);
     const look = await this.gate.pass(callOf(step, ref), unseen, async () => {
       await this.checkTakeover();
@@ -259,7 +262,7 @@ class Replay {
       if (inspected === null) {
         throw new Error(CHANGED);
       }
-      return this.gate.lookAt(step.do, driver, inspected, { modelFlaggedSensitive: step.sensitive === true });
+      return this.gate.lookAt(step.do, driver, inspected, { modelFlaggedSensitive: step.sensitive === true, ...(account === null ? {} : { isAccount: true }) });
     });
     const token = look.inspected?.token ?? "";
     const send = (): Promise<void> => {
@@ -267,7 +270,7 @@ class Replay {
         case "click":
           return driver.click(ref, token);
         case "type":
-          return driver.type(ref, step.text, token);
+          return account === null ? driver.type(ref, step.text, token) : driver.type(ref, account, token, true);
         case "select":
           return driver.select(ref, step.value, token);
       }
@@ -276,6 +279,14 @@ class Replay {
     if (step.do !== "click") {
       this.deps.onInput?.(step.do, step.target.name, step.do === "type" ? step.text : step.value);
     }
+  }
+
+  private accountValue(name: string): string {
+    const value = this.deps.account?.(name);
+    if (value === undefined) {
+      throw new Error(`no test account value named ${name} was given`);
+    }
+    return value;
   }
 
   private async pressOn(target: Target, key: StepOf<"press">["key"]): Promise<void> {
@@ -595,7 +606,7 @@ class Replay {
       return { status: "partial", reason: error.message };
     }
     if (error instanceof RefusedError) {
-      return error.denied === null ? { status: "refused", reason: "you refused this action" } : { status: "failed", reason: DENIED[error.denied] };
+      return error.denied === null ? { status: "refused", reason: this.run.cancelled === true ? UNANSWERED : "you refused this action" } : { status: "failed", reason: error.denied === "forbidden-target" ? forbiddenText(this.deps.allowLoopback) : DENIED[error.denied] };
     }
     // What the driver tells the agent to do next is not for the user.
     return { status: "failed", reason: messageOf(error).replace(/: (?:take a new snapshot|use open_url)\b.*$/su, "") };

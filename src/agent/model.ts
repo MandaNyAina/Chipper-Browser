@@ -12,6 +12,7 @@ import { FakeToolCallingModel } from "langchain";
 import { z } from "zod";
 import type { ProviderSecrets, ProviderId } from "../shared/agent-config";
 import type { RunConfig } from "../shared/agent-protocol";
+import { awsDomain } from "../shared/models";
 
 /** Few enough that an unreachable server is reported within seconds. */
 const MAX_RETRIES = 2;
@@ -113,14 +114,6 @@ const textOf = (blocks: readonly unknown[]): string =>
 
 function withContent({ tool_call_id, name }: ToolMessage, content: ToolMessage["content"]): ToolMessage {
   return new ToolMessage({ content, tool_call_id, ...(name === undefined ? {} : { name }) });
-}
-
-/** The DNS suffix of the region's partition. The isolated (`us-iso*`) ones are not served: they fail closed. */
-function awsDomain(region: string): string {
-  if (region.startsWith("cn-")) {
-    return "amazonaws.com.cn";
-  }
-  return region.startsWith("eusc-") ? "amazonaws.eu" : "amazonaws.com";
 }
 
 /**

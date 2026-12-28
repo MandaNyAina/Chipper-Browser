@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decide } from "../../shared/agent-policy";
 import type { AxNode } from "../../shared/ax-snapshot";
-import { CdpDriver, type DebuggerPort, mayHaveHappened } from "./driver";
+import { CdpDriver, type DebuggerPort, mayHaveHappened, type DriverOptions } from "./driver";
 import type { DomFacts } from "./page-library";
 
 const BUTTON: DomFacts = { tag: "button", inputType: "button", href: null, inForm: false, searchField: false, secret: false, expandable: false };
@@ -164,7 +164,7 @@ class FakePort implements DebuggerPort {
       case "facts":
         return { result: { value: element?.facts ?? null } };
       case "field":
-        return { result: { value: element === undefined ? null : { secret: element.facts.secret, value: element.value ?? "" } } };
+        return { result: { value: element === undefined ? null : { secret: element.facts.secret || args[1]?.value === true, value: element.value ?? "" } } };
       case "viewport":
         return { result: { value: { width: 1000, height: 800, scrollX: 0, scrollY: 0, scale: 2 } } };
       case "text":
@@ -213,6 +213,13 @@ describe("CdpDriver", () => {
   /** Inspects, then clicks with the token, as the coordinator does. */
   async function click(ref: string): Promise<void> {
     await driver.click(ref, (await driver.inspect(ref))?.token ?? "");
+  }
+
+  /** The driver of Chipper Agent Browser. */
+  function optioned(options: DriverOptions): CdpDriver {
+    port = new FakePort();
+    const navigation = { load: () => Promise.resolve(), url: () => "https://main.example/", title: () => "Title", crash: () => Promise.resolve() };
+    return new CdpDriver(port, navigation, undefined, options);
   }
 
   afterEach(() => {
@@ -488,6 +495,50 @@ describe("CdpDriver", () => {
     };
     await expect(click("e1")).rejects.toThrow("dialog");
     expect(port.sent.find(({ method }) => method === "Page.handleJavaScriptDialog")?.params).toEqual({ accept: false });
+  });
+
+  it("accepts dialogs when it is told to, but those that ask for a text, and goes on", async () => {
+    const seen: unknown[] = [];
+    driver = optioned({ onDialog: (dialog) => seen.push(dialog) });
+    add(5, "Delete");
+    await driver.snapshot();
+    port.before = ({ params }) => {
+      if (params.type === "mousePressed") {
+        for (const type of ["confirm", "alert", "beforeunload", "prompt"]) {
+          port.emit("Page.javascriptDialogOpening", { type, message: "Sure?", url: "https://main.example/" });
+        }
+      }
+    };
+    await click("e1");
+    expect(port.sent.filter(({ method }) => method === "Page.handleJavaScriptDialog").map(({ params }) => params.accept)).toEqual([true, true, true, false]);
+    expect(seen).toEqual(["confirm", "alert", "beforeunload", "prompt"].map((type) => ({ type, message: "Sure?" })));
+  });
+
+  it("fills a secret field with a test account only when told that it is one", async () => {
+    addSecret(5, "Password", "");
+    await driver.snapshot();
+    const token = async (): Promise<string> => (await driver.inspect("e1"))?.token ?? "";
+    expect(await driver.targetFor("e1")).toBeNull();
+    expect(await driver.targetFor("e1", true)).toMatchObject({ role: "textbox", name: "Password" });
+    await driver.type("e1", "text", await token(), true);
+    const prepared = port.sent.filter(({ params }) => String(params.functionDeclaration).endsWith(".prepare(...args)}")).map(({ params }) => (params.arguments as unknown[]).slice(1));
+    expect(prepared).toEqual([[{ value: "text" }, { value: true }]]);
+  });
+
+  it("a field filled with a test account is secret from then on", async () => {
+    const field = add(5, "Email", { role: "textbox", value: "", facts: { ...BUTTON, tag: "input", inputType: "email" } });
+    await driver.snapshot();
+    await driver.type("e1", "client@example.test", (await driver.inspect("e1"))?.token ?? "", true);
+    field.value = "client@example.test";
+    port.main.text = "Signed in as client@example.test";
+    expect(await driver.snapshot()).not.toContain("client@example.test");
+    expect(await driver.readText()).not.toContain("client@example.test");
+  });
+
+  it("takes a wider picture when it is told to", async () => {
+    driver = optioned({ screenshot: { width: 2560, chars: 1000 } });
+    await driver.screenshot();
+    expect(port.sent.find(({ method }) => method === "Page.captureScreenshot")?.params).toMatchObject({ clip: { width: 1000, scale: 1 } });
   });
 
   it("ends a page that opens dialogs in a loop, once, and counts again on the next page", async () => {

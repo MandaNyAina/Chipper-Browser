@@ -7,7 +7,7 @@
 // the user's own profile is never opened. The provider is a stand-in served on this computer.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createPortHolder } from "node:net";
 import { join } from "node:path";
@@ -67,6 +67,9 @@ try {
     throw new Error("no packaged app: run `npm run package` first");
   }
   mkdirSync(join(home, "Library", "Application Support"), { recursive: true });
+
+  const icon = (app) => readFileSync(join(app, "Contents", "Resources", "electron.icns"));
+  check("the app has its own icon, not Electron's", !icon(join(bundle, "..", "..", "..")).equals(icon(join(electron, "..", "..", ".."))), bundle);
 
   const pageRequests = [];
   const pages = await listen((request, _body, response) => {

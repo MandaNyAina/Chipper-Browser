@@ -4,7 +4,7 @@
  */
 
 import { join } from "node:path";
-import { Menu, app, dialog, ipcMain, safeStorage, session, shell, utilityProcess, type MenuItemConstructorOptions } from "electron";
+import { BrowserWindow, Menu, Notification, app, dialog, ipcMain, safeStorage, session, shell, utilityProcess, type MenuItemConstructorOptions, net } from "electron";
 import { settledWithin } from "../shared/deadline";
 import { secureDnsOptions } from "../shared/dns";
 import { claudeCommand } from "../shared/mcp";
@@ -13,10 +13,12 @@ import { browserUserAgent } from "../shared/user-agent";
 import { AdEngine } from "./ad-engine";
 import { AgentCoordinator } from "./agent/coordinator";
 import { AgentHost } from "./agent/host";
+import { nudger } from "./agent/nudge";
 import { type PanelDeps, panelState } from "./agent/panel-bridge";
 import { describeError, errorCode } from "./fs-util";
 import { BridgeHandler, type BridgeReply } from "./bridge-handler";
 import { linkOpener } from "./link-opener";
+import { listModels } from "./model-list";
 import { McpServer } from "./mcp/server";
 import { denyPermissions, refuseCertificates, refuseDownloads, type PolicySession } from "./permissions";
 import { Quitting } from "./quitting";
@@ -230,6 +232,21 @@ async function main(): Promise<void> {
   const host = new AgentHost({ fork: (path, args, options) => utilityProcess.fork(path, args, options), isPackaged: app.isPackaged, env: process.env });
   // Coalesced: a run changes its state many times in a row, and the conversation can be large.
   let agentChanged = false;
+  const nudge = nudger({
+    isFocused: () => BrowserWindow.getFocusedWindow() !== null,
+    call: () => {
+      // No text of the request: a notification is kept by the system and shown on a locked screen.
+      const note = Notification.isSupported() ? new Notification({ title: "Chipper is waiting for you", body: "Answer in the Agent panel." }) : null;
+      note?.show();
+      const bounce = app.dock?.bounce("critical");
+      return () => {
+        note?.close();
+        if (bounce !== undefined) {
+          app.dock?.cancelBounce(bounce);
+        }
+      };
+    },
+  });
   const tellAgentState = (): void => {
     if (agentChanged) {
       return;
@@ -240,7 +257,8 @@ async function main(): Promise<void> {
       if (coordinator === null) {
         return;
       }
-      const { approval, question, running } = coordinator.state();
+      const { approval, question, running, paused } = coordinator.state();
+      nudge(approval?.id ?? question?.id ?? (paused ? "paused" : null));
       appWindow.emit({ type: "agent.changed", open: appWindow.isPanelOpen, running, waiting: approval !== null || question !== null });
       appWindow.emitToPanel({ type: "agent.state", ...(panelState(agent) as object) });
     });
@@ -262,7 +280,6 @@ async function main(): Promise<void> {
       if (!appWindow.isPanelOpen) {
         appWindow.setPanel(true);
         tellAgentState();
-        app.dock?.bounce();
       }
     },
   });
@@ -273,6 +290,7 @@ async function main(): Promise<void> {
     version: app.getVersion(),
     skillsDir: join(__dirname, "..", "..", "skills"),
     session: () => agentCoordinator.openExternal(),
+    asksInProgram: () => agentSettings.view().mcpAsk,
     log,
   });
   const applyMcp = (): Promise<void> => {
@@ -291,6 +309,7 @@ async function main(): Promise<void> {
     library,
     setPanel,
     changed: tellAgentState,
+    listModels: (source, secrets) => listModels((url, init) => net.fetch(url, init), source, secrets),
     mcp: { command: claudeCommand(mcp.socketPath), problem: () => mcp.problem, apply: applyMcp },
     openSettings: () => {
       tabs.openInternal(SETTINGS_URL);

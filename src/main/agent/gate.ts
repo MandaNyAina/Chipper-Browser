@@ -7,7 +7,7 @@
 
 import { isAccountHost } from "../../shared/agent-config";
 import { decide, destinationOf, reachedBy } from "../../shared/agent-policy";
-import type { ActionFacts, ActionKind, AskReason, Conversation } from "../../shared/agent-types";
+import type { ActionFacts, ActionKind, AskReason, Conversation, Reach } from "../../shared/agent-types";
 import { readTotal } from "../../shared/amount";
 import { coversRequest, ruleAllows } from "../../shared/approval-rule";
 import type { StoppedNavigation } from "../../shared/navigation-fence";
@@ -82,6 +82,8 @@ export interface RunControl {
   /** Each account read, every time, when what is read goes to someone who must be asked about it. */
   readonly readAccounts?: Set<string>;
   readonly conversation: Conversation;
+  /** Whoever asked for this stopped waiting: what was asked of the user was then refused for them. */
+  readonly cancelled?: boolean;
   /** Aborted once the run is over. */
   readonly signal: AbortSignal;
   /** Each time the user was seen using the tab. */
@@ -97,9 +99,12 @@ export interface RunControl {
   question(text: string): Promise<string>;
 }
 
+/** Times one action is asked about again because its page changed while it was approved. */
+const MAX_ASKS = 5;
+
 export interface GateDeps {
   readonly approvals: Pick<ApprovalStore, "list">;
-  readonly allowLoopback: boolean;
+  readonly allowLoopback: Reach;
   /** The user's listed accounts. Throws when they cannot be read. */
   accounts(): readonly string[];
   /** The tab of the run, or `null` before its first page. */
@@ -115,6 +120,11 @@ const REFUSALS = {
   "forbidden-target": "this address is not allowed: only public http and https sites are",
   "secret-field": "this field is secret: use ask_user so that the user fills it in the tab",
 } as const;
+
+/** Why an address is refused. Where only one origin is allowed, public sites are not. */
+export function forbiddenText(reach: Reach): string {
+  return typeof reach === "object" ? `this address is not allowed: only ${reach.only} is` : REFUSALS["forbidden-target"];
+}
 
 export class Gate {
   constructor(
@@ -144,14 +154,19 @@ export class Gate {
       return { ...seen, facts: { ...seen.facts, input: inputOf(call) } };
     };
     let now = await this.undisturbed(look);
-    for (;;) {
+    for (let asked = 0; ; asked++) {
       saw(now);
       const decision = decide(now.facts);
       if (decision.verdict === "deny") {
-        throw new RefusedError(REFUSALS[decision.reason], decision.reason);
+        const { reason } = decision;
+        throw new RefusedError(reason === "forbidden-target" ? forbiddenText(this.deps.allowLoopback) : REFUSALS[reason], reason);
       }
       if (decision.verdict === "allow" || this.isRemembered(now, decision.reason)) {
         return now;
+      }
+      // An answer given at once, by Bypass, would otherwise spin on a page that never stays the same.
+      if (asked === MAX_ASKS) {
+        throw new Refusal("the page keeps changing: nothing was done");
       }
       if (!(await this.run.approve(call, now, decision.reason, this.uncertain.has(identityOf(now))))) {
         throw new RefusedError("the user refused this action: do not try to reach the same effect another way", null);
