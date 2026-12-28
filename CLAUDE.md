@@ -15,6 +15,8 @@ tabs of its own. The earlier Rust/CEF build lives in the `archive/rust` branch o
 - `src/main/` Electron glue: window, tabs, `chipper://` scheme, request filter, bridge, stores;
   `src/main/agent/` coordinator, approval gate, CDP driver.
 - `src/agent/` the agent's utility process (model, tools). No access to tabs.
+- `styles/` Tailwind + daisyUI sources (classes prefixed `d-`), one per page in `styles/pages/`; `npm run build`
+  compiles them to `ui/css/` (not committed).
 - `skills/` what the agent is told (`browser`, `e2e-testing`, `xhr-request-scrap`); the list in `src/agent/run.ts` and its routing table follow it. `ui/` toolbar and internal pages. `e2e/` real-Electron checks.
 - Design notes: `docs/development.md`, `docs/superpowers/`.
 
@@ -22,6 +24,8 @@ tabs of its own. The earlier Rust/CEF build lives in the `archive/rust` branch o
 - Fail closed: on doubt, ask or refuse. Never overwrite a file that could not be read.
 - Nothing is sent, bought or deleted by the agent without approval; after reading a listed account,
   anything leaving to another site needs approval. Approval is enforced in the main process.
+  One exception, chosen by the user: "Bypass" in the panel answers Yes for the current task only. It
+  is off by default, never saved, and does not apply to replays or MCP programs.
 - No secret, page content or conversation text in logs. A key is never sent back to a page.
 - Bridge messages are size-capped, parsed into a typed op, checked against the sending page.
 - `chipper://` pages: strict CSP, no `innerHTML`/`eval`; page-derived strings are text only.

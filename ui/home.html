@@ -3,28 +3,27 @@
 <head>
 <meta charset="utf-8">
 <title>New tab</title>
-<link rel="stylesheet" href="css/tokens.css">
 <link rel="stylesheet" href="css/home.css">
 <script type="module" src="js/home.js"></script>
 </head>
-<body>
-<main class="home">
-  <header class="hero">
-    <img class="mark" src="img/logo-mark.png" alt="" width="105" height="112">
-    <h1 class="wordmark"><span class="wm-a">Chipper</span> <span class="wm-b">Browser</span></h1>
+<body class="leading-normal">
+<main class="home flex min-h-screen flex-col items-center px-4 pt-[max(48px,19vh)] pb-12 min-[561px]:px-6">
+  <header class="hero relative mb-8 flex animate-enter flex-col items-center">
+    <img class="mark relative block h-28 w-auto select-none" src="img/logo-mark.png" alt="" width="105" height="112">
+    <h1 class="wordmark relative mt-4 text-[32px] leading-[1.1] font-bold tracking-tight whitespace-nowrap"><span class="wm-a">Chipper</span> <span class="wm-b font-normal text-primary">Browser</span></h1>
   </header>
 
-  <form id="home-form" class="home-form" role="search" novalidate>
-    <div id="mode" class="seg" role="radiogroup" aria-label="What to do with your text">
-      <button id="seg-search" type="button" role="radio" aria-checked="true" tabindex="0" data-mode="search">Search</button>
-      <button id="seg-ask" type="button" role="radio" aria-checked="false" tabindex="-1" data-mode="ask">Ask</button>
+  <form id="home-form" class="home-form flex w-full max-w-160 animate-enter flex-col [animation-delay:40ms]" role="search" novalidate>
+    <div id="mode" class="seg d-tabs d-tabs-box d-tabs-sm mb-3 self-center rounded-full bg-base-200" role="radiogroup" aria-label="What to do with your text">
+      <button id="seg-search" class="d-tab min-w-20 rounded-full font-semibold text-muted hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm" type="button" role="radio" aria-checked="true" tabindex="0" data-mode="search">Search</button>
+      <button id="seg-ask" class="d-tab min-w-20 rounded-full font-semibold text-muted hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm" type="button" role="radio" aria-checked="false" tabindex="-1" data-mode="ask">Ask</button>
     </div>
-    <div class="box">
+    <div class="box d-card min-h-14 flex-row items-end gap-2 border border-base-content/15 bg-base-100 py-4 pr-2 pl-4 shadow-lg min-[561px]:pl-6 dark:bg-base-200">
       <label id="q-label" for="q" class="visually-hidden">Search the web</label>
-      <textarea id="q" rows="1" maxlength="4000" spellcheck="false" autocomplete="off" autocapitalize="off" autofocus placeholder="Search the web" aria-describedby="hint"></textarea>
-      <button id="go" class="go" type="submit" aria-label="Search" aria-disabled="true"><svg class="icon" aria-hidden="true"><use href="icons.svg#arrow-up"></use></svg></button>
+      <textarea id="q" class="max-h-36 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent text-base leading-6 caret-primary outline-hidden placeholder:text-muted" rows="1" maxlength="4000" spellcheck="false" autocomplete="off" autocapitalize="off" autofocus placeholder="Search the web" aria-describedby="hint"></textarea>
+      <button id="go" class="go d-btn d-btn-primary d-btn-circle -my-2 size-10 flex-none" type="submit" aria-label="Search" aria-disabled="true"><svg class="icon" aria-hidden="true"><use href="icons.svg#arrow-up"></use></svg></button>
     </div>
-    <p id="hint" class="hint" role="status" aria-live="polite"></p>
+    <p id="hint" class="hint mt-3 min-h-5 text-center text-[13px] leading-5 text-muted" role="status" aria-live="polite"></p>
   </form>
 </main>
 </body>

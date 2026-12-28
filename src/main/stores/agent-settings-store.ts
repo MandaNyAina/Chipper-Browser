@@ -49,12 +49,16 @@ export interface AgentSettingsView {
   readonly lockedReason: string | null;
   /** A program of this computer may drive the browser over MCP. Off unless the user turned it on. */
   readonly mcp: boolean;
+  /** Approvals of a connected program are also asked in that program. */
+  readonly mcpAsk: boolean;
 }
 
 interface StoredSettings {
   readonly settings: ProviderSettings | null;
   readonly accounts: readonly string[];
   readonly mcp: boolean;
+  /** Approvals of a connected program are also asked in that program. */
+  readonly mcpAsk: boolean;
 }
 
 interface StoredSecrets {
@@ -62,7 +66,7 @@ interface StoredSecrets {
   readonly secrets: ProviderSecrets;
 }
 
-const EMPTY: StoredSettings = { settings: null, accounts: [], mcp: false };
+const EMPTY: StoredSettings = { settings: null, accounts: [], mcp: false, mcpAsk: false };
 const LOCKED_MESSAGE = "The agent settings could not be read, so they are left untouched.";
 const SAVE_MESSAGE = "The settings could not be saved, so nothing was changed.";
 
@@ -88,8 +92,8 @@ function cleanSecrets(raw: unknown): ProviderSecrets {
 
 function parseSettingsFile(text: string): StoredSettings {
   const data: unknown = JSON.parse(text);
-  const { provider, accounts, mcp = false } = (data ?? {}) as Record<string, unknown>;
-  if (!Array.isArray(accounts) || typeof mcp !== "boolean") {
+  const { provider, accounts, mcp = false, mcpAsk = false } = (data ?? {}) as Record<string, unknown>;
+  if (!Array.isArray(accounts) || typeof mcp !== "boolean" || typeof mcpAsk !== "boolean") {
     throw new ConfigError(LOCKED_MESSAGE);
   }
   const hosts = (accounts as readonly unknown[]).map((entry) => {
@@ -99,7 +103,7 @@ function parseSettingsFile(text: string): StoredSettings {
     }
     return host;
   });
-  return { settings: provider === null ? null : parseProviderSettings(provider), accounts: hosts, mcp };
+  return { settings: provider === null ? null : parseProviderSettings(provider), accounts: hosts, mcp, mcpAsk };
 }
 
 /** The file-backed agent settings. Create it, `await load()`, then `await unlock()` before the key matters. */
@@ -162,6 +166,7 @@ export class AgentSettingsStore {
       accounts: this.stored.accounts,
       lockedReason: this.locked,
       mcp: this.stored.mcp,
+      mcpAsk: this.stored.mcpAsk,
     };
   }
 
@@ -222,6 +227,17 @@ export class AgentSettingsStore {
         throw new ConfigError(this.locked);
       }
       const next = { ...this.stored, mcp: enabled };
+      await this.write(() => this.writeSettings(next));
+      this.stored = next;
+    });
+  }
+
+  setMcpAsk(enabled: boolean): Promise<void> {
+    return this.queue(async () => {
+      if (this.locked !== null) {
+        throw new ConfigError(this.locked);
+      }
+      const next = { ...this.stored, mcpAsk: enabled };
       await this.write(() => this.writeSettings(next));
       this.stored = next;
     });
@@ -315,7 +331,7 @@ export class AgentSettingsStore {
   }
 
   private async writeSettings(next: StoredSettings): Promise<void> {
-    const file = { provider: next.settings, accounts: next.accounts, ...(next.mcp ? { mcp: true } : {}) };
+    const file = { provider: next.settings, accounts: next.accounts, ...(next.mcp ? { mcp: true } : {}), ...(next.mcpAsk ? { mcpAsk: true } : {}) };
     const text = `${JSON.stringify(file, null, 2)}\n`;
     // Never write what `load` would refuse to read: that would lock the store for good.
     if (Buffer.byteLength(text) > MAX_FILE_BYTES) {

@@ -82,6 +82,8 @@ export interface RunControl {
   /** Each account read, every time, when what is read goes to someone who must be asked about it. */
   readonly readAccounts?: Set<string>;
   readonly conversation: Conversation;
+  /** Whoever asked for this stopped waiting: what was asked of the user was then refused for them. */
+  readonly cancelled?: boolean;
   /** Aborted once the run is over. */
   readonly signal: AbortSignal;
   /** Each time the user was seen using the tab. */
@@ -96,6 +98,9 @@ export interface RunControl {
   approve(call: Action, look: Look, reason: AskReason, mayBeDone: boolean): Promise<boolean>;
   question(text: string): Promise<string>;
 }
+
+/** Times one action is asked about again because its page changed while it was approved. */
+const MAX_ASKS = 5;
 
 export interface GateDeps {
   readonly approvals: Pick<ApprovalStore, "list">;
@@ -144,7 +149,7 @@ export class Gate {
       return { ...seen, facts: { ...seen.facts, input: inputOf(call) } };
     };
     let now = await this.undisturbed(look);
-    for (;;) {
+    for (let asked = 0; ; asked++) {
       saw(now);
       const decision = decide(now.facts);
       if (decision.verdict === "deny") {
@@ -152,6 +157,10 @@ export class Gate {
       }
       if (decision.verdict === "allow" || this.isRemembered(now, decision.reason)) {
         return now;
+      }
+      // An answer given at once, by Bypass, would otherwise spin on a page that never stays the same.
+      if (asked === MAX_ASKS) {
+        throw new Refusal("the page keeps changing: nothing was done");
       }
       if (!(await this.run.approve(call, now, decision.reason, this.uncertain.has(identityOf(now))))) {
         throw new RefusedError("the user refused this action: do not try to reach the same effect another way", null);

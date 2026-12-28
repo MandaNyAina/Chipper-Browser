@@ -123,7 +123,7 @@ export function renderMarkdown(document, text) {
       i--;
       table.append(head, body);
       const scroll = element(document, "div");
-      scroll.className = "table";
+      scroll.className = "table-scroll";
       scroll.append(table);
       out.append(scroll);
     } else if (item) {

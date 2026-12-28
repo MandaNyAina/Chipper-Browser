@@ -81,33 +81,28 @@ function clearError() {
 
 function renderRow(e) {
   const li = document.createElement("li");
-  li.className = "row" + (e.enabled ? "" : " off");
+  li.className =
+    "row flex min-h-14 items-center gap-3 py-2 pr-2 pl-4 transition-colors hover:bg-base-300/50" + (e.enabled ? "" : " off");
   li.dataset.pattern = e.pattern;
 
   const pattern = document.createElement("span");
-  pattern.className = "pattern";
+  pattern.className = "pattern min-w-0 flex-1 wrap-anywhere" + (e.enabled ? "" : " text-muted line-through");
   pattern.textContent = e.pattern;
   li.append(pattern);
 
   const status = document.createElement("span");
-  status.className = "state";
+  status.className = "state shrink-0 text-sm text-muted";
   status.textContent = e.enabled ? "Blocked" : "Paused";
   status.setAttribute("aria-hidden", "true");
 
   const sw = document.createElement("button");
   sw.type = "button";
-  sw.className = "switch";
+  sw.className = "switch d-toggle d-toggle-primary shrink-0";
   sw.setAttribute("role", "switch");
   sw.setAttribute("aria-checked", e.enabled ? "true" : "false");
   sw.setAttribute("aria-label", "Block " + e.pattern);
   sw.title = e.enabled ? "Pause blocking" : "Block again";
   sw.disabled = disabledReason() !== "";
-  const track = document.createElement("span");
-  track.className = "track";
-  const knob = document.createElement("span");
-  knob.className = "knob";
-  track.append(knob);
-  sw.append(track);
   sw.addEventListener("click", () =>
     run(
       { op: "blocklist.set_enabled", pattern: e.pattern, enabled: !e.enabled },
@@ -117,7 +112,7 @@ function renderRow(e) {
 
   const remove = document.createElement("button");
   remove.type = "button";
-  remove.className = "icon-btn";
+  remove.className = "icon-btn d-btn d-btn-ghost d-btn-square d-btn-sm shrink-0 text-muted hover:text-error";
   remove.setAttribute("aria-label", "Remove " + e.pattern);
   remove.title = "Remove";
   remove.disabled = disabledReason() !== "";
@@ -136,6 +131,11 @@ const LIST_STATES = {
   pending: "Waiting",
 };
 
+const LIST_TONES = {
+  active: "d-badge-success",
+  failed: "d-badge-error",
+};
+
 /** The ad filter lists and which are active (all text set with textContent). */
 function renderAdLists() {
   const info = state.adLists && typeof state.adLists === "object" ? state.adLists : {};
@@ -143,20 +143,20 @@ function renderAdLists() {
   els.adLists.replaceChildren(
     ...lists.map((l) => {
       const li = document.createElement("li");
-      li.className = "ad-list " + String(l.state);
+      li.className = "ad-list flex min-h-12 items-center gap-3 px-4 py-2 " + String(l.state);
       li.dataset.id = String(l.id);
       const name = document.createElement("span");
-      name.className = "ad-list-name";
+      name.className = "ad-list-name shrink-0 font-semibold";
       name.textContent = l.name;
       const detail = document.createElement("span");
-      detail.className = "ad-list-detail";
+      detail.className = "ad-list-detail min-w-0 flex-1 truncate text-sm text-muted";
       const parts = [];
       if (l.updated) parts.push("updated " + new Date(l.updated * 1000).toLocaleDateString());
       if (l.error) parts.push("last download failed");
       detail.textContent = parts.join(" \u00b7 ");
       if (l.error) detail.title = String(l.error);
       const tag = document.createElement("span");
-      tag.className = "tag ad-list-state";
+      tag.className = "tag ad-list-state d-badge d-badge-soft shrink-0 " + (LIST_TONES[l.state] ?? "d-badge-neutral");
       tag.textContent = LIST_STATES[l.state] || String(l.state);
       li.append(name, detail, tag);
       return li;

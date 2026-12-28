@@ -105,30 +105,31 @@ function shortUrl(url) {
 
 function renderRow(e) {
   const li = document.createElement("li");
-  li.className = "row";
+  li.className = "row group flex min-h-14 items-center gap-3 py-1 pr-2 pl-4 transition-colors hover:bg-base-300/50 focus-within:bg-base-300/50";
   li.dataset.url = e.url;
 
   const time = document.createElement("span");
-  time.className = "time";
+  time.className = "time w-18 shrink-0 text-sm text-muted tabular-nums";
   time.textContent = timeLabel(e.last);
 
   const site = document.createElement("a");
-  site.className = "site";
+  site.className = "site min-w-0 flex-1 rounded-field py-1";
   if (isWeb(e.url)) site.href = e.url;
   site.title = e.url;
   const title = document.createElement("span");
-  title.className = "site-title";
+  title.className = "site-title block truncate group-has-[a:hover]:underline";
   title.dir = "auto";
   title.textContent = e.title || shortUrl(e.url);
   const url = document.createElement("span");
-  url.className = "site-url";
+  url.className = "site-url block truncate text-sm text-muted";
   url.dir = "ltr";
   url.textContent = shortUrl(e.url);
   site.append(title, url);
 
   const del = document.createElement("button");
   del.type = "button";
-  del.className = "icon-btn";
+  del.className =
+    "icon-btn d-btn d-btn-ghost d-btn-square d-btn-sm shrink-0 text-muted opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:text-error focus-visible:opacity-100";
   del.setAttribute("aria-label", "Remove " + (e.title || shortUrl(e.url)) + " from history");
   del.title = "Remove from history";
   del.append(icon("trash"));
@@ -156,10 +157,10 @@ function render() {
   const nodes = [];
   for (const g of groups) {
     const h = document.createElement("h2");
-    h.className = "day";
+    h.className = "day mt-8 mb-2 text-sm font-semibold text-muted first:mt-0";
     h.textContent = g.label;
     const ul = document.createElement("ul");
-    ul.className = "list";
+    ul.className = "list divide-y divide-base-300 overflow-hidden rounded-box border border-base-300 bg-base-200";
     ul.append(...g.rows.map(renderRow));
     nodes.push(h, ul);
   }

@@ -108,10 +108,23 @@ export type Op =
       /** `null` when every key field was left empty: the saved keys stay. */
       readonly secrets: ProviderSecrets | null;
     }
+  | {
+      /** Which models the provider offers. `secrets: null`: with the saved key, if it is this provider's. */
+      readonly op: "settings.models";
+      readonly provider: string;
+      readonly region: string;
+      readonly baseUrl: string;
+      readonly secrets: ProviderSecrets | null;
+    }
+  /** The models of the saved provider, and the one of them to use from now on. */
+  | { readonly op: "agent.models" }
+  | { readonly op: "agent.bypass"; readonly enabled: boolean }
+  | { readonly op: "agent.set_model"; readonly model: string }
   | { readonly op: "settings.accounts"; readonly hosts: readonly string[] }
   | { readonly op: "settings.revoke"; readonly id: string }
   /** Lets programs of this computer drive the browser over MCP, or no longer. */
   | { readonly op: "settings.mcp"; readonly enabled: boolean }
+  | { readonly op: "settings.mcp_ask"; readonly enabled: boolean }
   /** Ends what connected programs hold: their tabs, and what they ask. */
   | { readonly op: "agent.disconnect" };
 
@@ -157,6 +170,7 @@ const AUDIENCE: Readonly<Record<Op["op"], Sender>> = {
   "agent.answer": "agent-panel",
   "agent.reply": "agent-panel",
   "agent.stop": "agent-panel",
+  "agent.bypass": "agent-panel",
   "agent.disconnect": "agent-panel",
   "agent.resume": "agent-panel",
   "agent.close": "agent-panel",
@@ -180,9 +194,13 @@ const AUDIENCE: Readonly<Record<Op["op"], Sender>> = {
   "settings.get": "settings-page",
   "settings.save": "settings-page",
   "settings.test": "settings-page",
+  "settings.models": "settings-page",
+  "agent.models": "agent-panel",
+  "agent.set_model": "agent-panel",
   "settings.accounts": "settings-page",
   "settings.revoke": "settings-page",
   "settings.mcp": "settings-page",
+  "settings.mcp_ask": "settings-page",
   "settings.clear_memory": "settings-page",
 };
 
@@ -276,6 +294,7 @@ function build(op: string, fields: Fields): Op {
     case "agent.conversations":
     case "library.open":
     case "library.list":
+    case "agent.models":
     case "settings.open":
     case "settings.get":
     case "settings.test":
@@ -323,9 +342,21 @@ function build(op: string, fields: Fields): Op {
       return { op, runId: plainText(fields, "runId", MAX_FIELD_BYTES) };
     case "settings.save":
       return settingsSave(fields);
+    case "agent.set_model":
+      return { op: "agent.set_model", model: line(fields, "model") };
+    case "settings.models":
+      return {
+        op: "settings.models",
+        provider: line(fields, "provider"),
+        region: line(fields, "region"),
+        baseUrl: line(fields, "baseUrl"),
+        secrets: typedSecrets(fields),
+      };
     case "settings.accounts":
       return { op, hosts: hostList(fields) };
+    case "agent.bypass":
     case "settings.mcp":
+    case "settings.mcp_ask":
       return { op, enabled: boolean(fields, "enabled") };
     case "bookmark.menu":
       return { op, x: coordinate(fields, "x"), y: coordinate(fields, "y") };
@@ -457,15 +488,19 @@ function line(fields: Fields, key: string): string {
   return plainText(fields, key, MAX_FIELD_BYTES);
 }
 
-function settingsSave(fields: Fields): Op {
+function typedSecrets(fields: Fields): ProviderSecrets | null {
   const secrets = { apiKey: line(fields, "apiKey"), accessKeyId: line(fields, "accessKeyId"), secretAccessKey: line(fields, "secretAccessKey") };
+  return Object.values(secrets).every((value) => value.trim() === "") ? null : secrets;
+}
+
+function settingsSave(fields: Fields): Op {
   return {
     op: "settings.save",
     provider: line(fields, "provider"),
     model: line(fields, "model"),
     region: line(fields, "region"),
     baseUrl: line(fields, "baseUrl"),
-    secrets: Object.values(secrets).every((value) => value.trim() === "") ? null : secrets,
+    secrets: typedSecrets(fields),
   };
 }
 

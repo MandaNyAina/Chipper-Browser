@@ -7,6 +7,7 @@ import { basename } from "node:path";
 import { BridgeError, type Op } from "../../shared/bridge";
 import { ConfigError, DEFAULT_MODELS, parseProviderSettings, type ProviderId, type ProviderSecrets } from "../../shared/agent-config";
 import { LibraryError } from "../../shared/library";
+import type { ModelChoice, ModelSource } from "../../shared/models";
 import { UNKNOWN_SOURCE } from "../../shared/agent-policy";
 import { toPlaywright } from "../../shared/playwright";
 import { type AgentFiles, AgentFilesError } from "../stores/agent-files";
@@ -22,7 +23,7 @@ export type AgentOp = Extract<Op, { op: Exclude<Extract<Op["op"], `agent.${strin
 export interface PanelDeps {
   readonly coordinator: Pick<
     AgentCoordinator,
-    "disconnectExternal" | "ready" | "state" | "ask" | "answer" | "reply" | "stop" | "resume" | "open" | "test" | "deleteConversation" | "draft" | "cleanUp" | "save" | "run" | "analyze"
+    "disconnectExternal" | "setBypass" | "ready" | "state" | "ask" | "answer" | "reply" | "stop" | "resume" | "open" | "test" | "deleteConversation" | "draft" | "cleanUp" | "save" | "run" | "analyze"
   >;
   readonly settings: AgentSettingsStore;
   readonly approvals: ApprovalStore;
@@ -33,6 +34,8 @@ export interface PanelDeps {
   readonly changed: () => void;
   readonly openSettings: () => void;
   readonly openLibrary: () => void;
+  /** Asks a provider which models it offers. */
+  readonly listModels: (source: ModelSource, secrets: ProviderSecrets) => Promise<readonly ModelChoice[]>;
   /** The MCP server: how to connect to it, and why it cannot run, if so. */
   readonly mcp: {
     readonly command: string;
@@ -61,6 +64,7 @@ export function isShownError(error: unknown): error is Error {
  */
 export function panelState(deps: Pick<PanelDeps, "coordinator" | "settings">): unknown {
   return {
+    model: deps.settings.view().settings?.model ?? null,
     ready: deps.coordinator.ready(),
     loading: deps.settings.keyPending,
     reason: deps.settings.view().lockedReason,
@@ -80,11 +84,11 @@ async function memoryState(files: AgentFiles): Promise<{ notes: number; isUnknow
 
 /** What the settings page shows. */
 async function settingsState({ settings, approvals, files, mcp }: PanelDeps): Promise<string> {
-  const { mcp: isOn, ...view } = settings.view();
+  const { mcp: isOn, mcpAsk, ...view } = settings.view();
   return JSON.stringify({
     memory: await memoryState(files),
     ...view,
-    mcp: { enabled: isOn, command: mcp.command, problem: mcp.problem() },
+    mcp: { enabled: isOn, asksInProgram: mcpAsk, command: mcp.command, problem: mcp.problem() },
     defaults: DEFAULT_MODELS,
     rulesLockedReason: approvals.lockedReason,
     // Names and addresses of a rule were chosen by a page.
@@ -146,6 +150,45 @@ async function save(deps: PanelDeps, op: Extract<Op, { op: "settings.save" }>): 
   return settingsState(deps);
 }
 
+/**
+ * The models of the provider shown on the settings page, with the typed key, or else the saved
+ * one when it is that provider's: a saved key never goes to another.
+ */
+async function models(deps: PanelDeps, op: Extract<Op, { op: "settings.models" }>): Promise<string> {
+  // A model is not needed to list them: the default stands in while the rest is checked.
+  const { provider, region, baseUrl } = parseProviderSettings({ provider: op.provider, region: op.region, baseUrl: op.baseUrl });
+  let secrets = usedSecrets(provider, op.secrets);
+  if (secrets === null && provider !== "ollama") {
+    await deps.settings.unlock();
+    const saved = deps.settings.credentials();
+    secrets = saved?.settings.provider === provider ? saved.secrets : null;
+    if (secrets === null) {
+      throw new ConfigError(provider === "bedrock" ? "Enter both AWS keys." : "Enter the API key.");
+    }
+  }
+  return JSON.stringify({ models: await deps.listModels({ provider, region, baseUrl }, secrets ?? {}) });
+}
+
+/** The saved provider with its key, for the panel: it never sees either. */
+async function savedProvider(deps: PanelDeps) {
+  await deps.settings.unlock();
+  const saved = deps.settings.credentials();
+  if (saved === null) {
+    throw new ConfigError("Set up a provider in the agent settings first.");
+  }
+  return saved;
+}
+
+async function setModel(deps: PanelDeps, model: string): Promise<string> {
+  if (deps.coordinator.state().running) {
+    throw new ConfigError("Stop the task before changing the model.");
+  }
+  const { settings } = await savedProvider(deps);
+  await deps.settings.saveProvider(parseProviderSettings({ ...settings, model }), null);
+  deps.changed();
+  return "";
+}
+
 async function report(files: AgentFiles, name: string): Promise<{ path: string; text: string }> {
   const path = files.reportPath(name);
   const text = path === null ? null : await files.report(name).catch(() => null);
@@ -184,6 +227,9 @@ export async function runAgentOp(op: AgentOp, deps: PanelDeps): Promise<string> 
     case "agent.stop":
       coordinator.stop();
       return "";
+    case "agent.bypass":
+      coordinator.setBypass(op.enabled);
+      return "{}";
     case "agent.resume":
       coordinator.resume();
       return "";
@@ -250,6 +296,14 @@ export async function runAgentOp(op: AgentOp, deps: PanelDeps): Promise<string> 
       return settingsState(deps);
     case "settings.save":
       return save(deps, op);
+    case "agent.models": {
+      const { settings, secrets } = await savedProvider(deps);
+      return JSON.stringify({ models: await deps.listModels(settings, secrets) });
+    }
+    case "agent.set_model":
+      return setModel(deps, op.model);
+    case "settings.models":
+      return models(deps, op);
     case "settings.test":
       return JSON.stringify({ failure: await coordinator.test() });
     case "settings.accounts":
@@ -261,6 +315,9 @@ export async function runAgentOp(op: AgentOp, deps: PanelDeps): Promise<string> 
     case "settings.mcp":
       await deps.settings.setMcp(op.enabled);
       await deps.mcp.apply();
+      return settingsState(deps);
+    case "settings.mcp_ask":
+      await deps.settings.setMcpAsk(op.enabled);
       return settingsState(deps);
     case "settings.clear_memory":
       await deps.files.clearMemory();

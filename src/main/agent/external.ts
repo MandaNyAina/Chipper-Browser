@@ -19,7 +19,7 @@ import { writeExport } from "../mcp/export";
 import type { CoordinatorDeps } from "./coordinator";
 import { type AgentTab, accountsOf, messageOf, StoppedError, TabClosedError } from "./gate";
 import { LibraryTools } from "./library-tools";
-import { visible } from "./look";
+import { type ApprovalRequest, visible } from "./look";
 import type { Replays } from "./replays";
 import { Run } from "./run";
 import { draftOf, entryOf } from "./saving";
@@ -86,6 +86,7 @@ export class ExternalSession {
   private current: string | number | null = null;
   private readonly dropped = new Set<string | number>();
   private stopReason: string | null = null;
+  private listener: ((asked: ApprovalRequest | null) => void) | null = null;
 
   constructor(
     private readonly host: ExternalHost,
@@ -97,6 +98,7 @@ export class ExternalSession {
       () => deps.approvals.lockedReason === null,
       () => {
         host.changed();
+        this.tell();
         if (this.run.approval !== null || this.run.asked !== null || this.run.isPaused()) {
           attention();
         }
@@ -107,6 +109,41 @@ export class ExternalSession {
     this.run.conversation = deps.files.create("");
     this.recorder = new TraceRecorder(this.memory);
     this.tools = this.newTools();
+  }
+
+  /**
+   * Told what waits for the user that the program may be told too, or `null`. What concerns an
+   * account the user has not let it read stays in the browser.
+   */
+  watch(listener: (asked: ApprovalRequest | null) => void): void {
+    this.listener = listener;
+  }
+
+  /** The user's answer, given through the program. One that is no longer asked for does nothing. */
+  answer(requestId: string, isAllowed: boolean): void {
+    if (this.run.approval?.request.id === requestId) {
+      this.run.approval.settle(isAllowed);
+    }
+  }
+
+  private tell(): void {
+    const asked = this.run.approval?.request ?? null;
+    // The question of whether it may read an account names that account only.
+    const kept =
+      asked !== null &&
+      asked.reason !== "external-read" &&
+      // Also what the pages of this session, or the steps of the entry that runs, may have put into its lines.
+      accountsAmong(
+        [
+          ...this.run.readAccounts,
+          ...this.run.conversation.taintedOrigins,
+          ...this.run.conversation.visitedOrigins,
+          ...originsOfSteps(this.run.within?.entry.steps ?? []),
+          asked.site,
+        ],
+        accountsOf(this.host.deps.settings),
+      ).some((origin) => !this.released.has(origin));
+    this.listener?.(kept ? null : asked);
   }
 
   get isStopped(): boolean {
@@ -312,7 +349,9 @@ export class ExternalSession {
           context: ["It is one of your accounts. What the program gets can go anywhere: Chipper cannot control its network.", "A Yes holds for this connection only."],
         }));
       if (!isAllowed) {
-        this.withheld.add(origin);
+        if (!this.run.cancelled) {
+          this.withheld.add(origin); // Not when nobody answered: a later call asks again.
+        }
         return origin;
       }
       this.released.add(origin);

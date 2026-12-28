@@ -148,22 +148,7 @@ export function suggest(query: string, links: KnownLinks, now: number, isBlocked
   return found;
 }
 
-/**
- * What the field may fill in after what was typed, when the best suggestion starts with it: the
- * host, or the whole address once a path is typed. Plain ASCII only, or the two would not line up.
- */
-export function inlineCompletion(typed: string, suggestions: readonly Suggestion[]): string | null {
-  const [first] = suggestions;
-  const want = typed.toLowerCase();
-  if (first === undefined || !/^[\x21-\x7e]+$/u.test(typed) || want.includes("://") || want.startsWith("www.")) {
-    return null;
-  }
-  const full = shortAddress(new URL(first.url));
-  const offered = want.includes("/") ? full : (full.split(/[/?#]/u, 1)[0] ?? "");
-  return offered.toLowerCase().startsWith(want) && offered.length > want.length ? offered : null;
-}
-
-/** As `ui/css/suggest.css`. */
+/** As `styles/pages/suggest.css`. */
 const ROW_HEIGHT = 48;
 const PADDING = 6;
 const GAP = 6;

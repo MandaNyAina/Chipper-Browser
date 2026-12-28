@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
+import { elicitationFor, elicitedChoice,
   accountsAmong,
   claudeCommand,
   framed,
@@ -100,7 +100,7 @@ describe("parseLine", () => {
     expect(parseLine("[]")).toMatchObject({ type: "invalid", code: -32600 });
     expect(parseLine('{"jsonrpc":"2.0","id":{},"method":"ping"}')).toMatchObject({ type: "invalid", code: -32600 });
     expect(parseLine('{"jsonrpc":"2.0","id":2,"method":"ping","params":[1]}')).toMatchObject({ type: "invalid", id: 2, code: -32602 });
-    expect(parseLine('{"jsonrpc":"2.0","id":2,"result":{}}')).toEqual({ type: "ignore" });
+    expect(parseLine('{"jsonrpc":"2.0","id":2,"result":{}}')).toEqual({ type: "response", id: 2, result: {} });
     expect(parseLine("   ")).toEqual({ type: "ignore" });
   });
 });
@@ -141,5 +141,24 @@ describe("claudeCommand", () => {
     expect(claudeCommand("/Users/o'n/Library/Application Support/Chipper/mcp/chipper.sock")).toBe(
       "claude mcp add --scope user chipper -- /usr/bin/nc -U '/Users/o'\\''n/Library/Application Support/Chipper/mcp/chipper.sock'",
     );
+  });
+});
+
+describe("approval asked in the program", () => {
+  it("allows only an accept with the box ticked, and leaves a dismissal undecided", () => {
+    expect(elicitedChoice({ action: "accept", content: { allow: true } })).toBe(true);
+    expect(elicitedChoice({ action: "accept", content: {} })).toBe(false);
+    expect(elicitedChoice({ action: "decline" })).toBe(false);
+    expect(elicitedChoice({ action: "cancel" })).toBeNull();
+    expect(elicitedChoice(undefined)).toBeNull();
+  });
+
+  it("is not asked in the program when it cannot be said whole", () => {
+    expect(elicitationFor({ reason: "write", total: null, action: "Send", label: "", site: "", context: ["x".repeat(5000)], request: null })).toBeNull();
+  });
+
+  it("says what is asked, with what would be sent", () => {
+    const asked = elicitationFor({ reason: "write", total: { value: 420, currency: "EUR" }, action: "Send", label: "", site: "https://a.example", context: ["why"], request: { method: "POST", address: "https://a.example/x", fields: [{ label: "text", value: '"hi"' }] } });
+    expect(asked).toMatchObject({ message: 'Chipper asks for your approval.\nWhy: write\nSend\nTotal shown on the page: 420 EUR\nhttps://a.example\nPOST https://a.example/x\ntext: "hi"\nwhy' });
   });
 });

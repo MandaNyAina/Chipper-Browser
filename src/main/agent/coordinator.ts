@@ -48,6 +48,8 @@ export interface AgentState {
   readonly running: boolean;
   /** The user acted in the agent's tab: it waits for `resume`. */
   readonly paused: boolean;
+  /** The task that runs, or the next one, asks no approval. */
+  readonly bypass: boolean;
   readonly approval: ApprovalRequest | null;
   readonly question: { readonly id: string; readonly text: string; readonly isExternal?: true } | null;
   readonly error: string | null;
@@ -99,6 +101,8 @@ export class AgentCoordinator {
   private current: Run | null = null;
   private conversation: Conversation | null = null;
   private error: string | null = null;
+  /** Approvals are answered Yes for the task that runs, or the next one. Never saved: it ends with that task. */
+  private bypass = false;
   /** The tab of the shown conversation, until the user takes it over. */
   private tab: AgentTab | null = null;
   /** What the latest task of the shown conversation did. */
@@ -149,6 +153,7 @@ export class AgentCoordinator {
       conversation: this.conversation,
       running: run !== null,
       paused: run?.isPaused() ?? false,
+      bypass: this.bypass,
       approval: run?.approval?.request ?? null,
       question: run?.asked ? { id: run.asked.id, text: visible(run.asked.text), ...(run.external === null ? {} : { isExternal: true as const }) } : null,
       error: this.error,
@@ -178,6 +183,7 @@ export class AgentCoordinator {
           }
           this.current = run;
           this.error = null;
+          this.bypass = false;
         },
         give: (run) => {
           if (this.current === run) {
@@ -262,6 +268,7 @@ export class AgentCoordinator {
       throw new CoordinatorError(BUSY);
     }
     const { title, prompt, origins } = this.replays.findings(runId);
+    this.bypass = false; // Armed before this: not for a task that starts with what a replay read.
     await this.ask(prompt, null, { title, origins });
   }
 
@@ -284,6 +291,8 @@ export class AgentCoordinator {
       () => {
         this.notify();
       },
+      false,
+      () => this.bypass,
     );
     this.current = run;
     this.error = null;
@@ -326,6 +335,7 @@ export class AgentCoordinator {
     run.conversation = files.create("");
     this.current = run;
     this.error = null;
+    this.bypass = false;
     this.replays.begin(run);
     // The run before may still be ending an action.
     const result = this.previous.then(() => this.replay(run, id, values));
@@ -396,12 +406,24 @@ export class AgentCoordinator {
   }
 
   stop(): void {
+    this.bypass = false;
     if (this.current?.external) {
       this.current.external.stop();
     } else if (this.current !== null) {
       // A replay says it in its result.
       this.finish(this.current, this.current.isReplay ? null : STOPPED, true);
     }
+  }
+
+  /** Turned on while the task waits for an approval, that one is answered Yes too. */
+  setBypass(enabled: boolean): void {
+    const run = this.current;
+    // A replay and a program over MCP are not this task: they keep asking.
+    this.bypass = enabled && (run === null || (run.external === null && !run.isReplay));
+    if (this.bypass && run?.approval?.reason !== undefined && run.approval.reason !== null) {
+      run.approval.settle(true);
+    }
+    this.notify();
   }
 
   resume(): void {
@@ -472,6 +494,7 @@ export class AgentCoordinator {
       return; // A task started while it was read.
     }
     if (conversation.id !== this.conversation?.id) {
+      this.bypass = false;
       this.dropTab(); // The tab belongs to the conversation left.
       this.record();
     }
@@ -545,6 +568,9 @@ export class AgentCoordinator {
 
   /** Deletes a conversation, once the task that fills it has stopped and can no longer save it. */
   async deleteConversation(id: string): Promise<void> {
+    if (this.conversation?.id === id) {
+      this.bypass = false;
+    }
     if (this.task !== null && (this.task.conversationId === id || this.conversation?.id === id)) {
       this.stop();
     }
@@ -766,6 +792,9 @@ export class AgentCoordinator {
     run.finish();
     this.current = null;
     this.error = error;
+    if (!run.isReplay) {
+      this.bypass = false; // Finished, failed or stopped: the next task asks again.
+    }
     if (run.isReplay) {
       this.previous = run.work;
     } else if (run.started) {

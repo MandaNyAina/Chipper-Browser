@@ -138,7 +138,15 @@ export class FrameTracker {
     if (this.hung.has(sessionId)) {
       throw new PageTimeoutError();
     }
-    return (await this.inTime(() => this.post(method, params, sessionId), sessionId)) as T;
+    try {
+      return (await this.inTime(() => this.post(method, params, sessionId), sessionId)) as T;
+    } catch (error) {
+      if (error instanceof PageTimeoutError) {
+        // The command's name only: it tells what a heavy page is stuck on, and nothing of the page.
+        process.stderr.write(`[chipper] agent: no answer to ${method} (${sessionId === "" ? "page" : "frame"})\n`);
+      }
+      throw error;
+    }
   }
 
   private async inTime<T>(work: () => Promise<T>, sessionId = ""): Promise<T> {

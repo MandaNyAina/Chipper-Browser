@@ -81,6 +81,16 @@ try {
   };
   const hidden = () => until("the list to go", () => !listShown());
 
+  // The list view is made now, from the bookmark: its first page must not take the keyboard.
+  await toolbar.click("#address");
+  await toolbar.send("Input.insertText", { text: "manu" });
+  await shownRows(1);
+  await sleep(800);
+  assert.equal(await toolbar.evaluate(`document.hasFocus() && document.activeElement.id`), "address", "the field lost the keyboard");
+  assert.equal(await address(), "manu", "something was filled in for the user");
+  assert.ok(!topView().focused.includes("chipper://suggest/"), JSON.stringify(topView().focused));
+  console.log("ok   the first list leaves the keyboard and the text to the user");
+
   await visit("/garden");
   await visit("/gazette");
   await visit("/other");

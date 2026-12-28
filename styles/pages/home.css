@@ -1,0 +1,80 @@
+/* chipper://home: the new-tab page. Only what utilities cannot express is written here. */
+@import "../base.css";
+@source "../../ui/home.html";
+@source "../../ui/js/home.js";
+
+/* A very faint wash of the accent behind the mark, so it sits in the page, not on it. */
+.hero {
+  --wash: 7%;
+}
+
+.hero::before {
+  content: "";
+  position: absolute;
+  top: -70px;
+  left: 50%;
+  width: 360px;
+  height: 300px;
+  translate: -50% 0;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--color-primary) var(--wash), transparent),
+    transparent
+  );
+  pointer-events: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  .hero {
+    --wash: 13%;
+  }
+}
+
+.mark {
+  -webkit-user-drag: none;
+}
+
+/* The ring sits on the box so that it surrounds the text and the button. */
+.box:focus-within {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.box.shake {
+  animation: shake 240ms var(--ease-out-soft);
+}
+
+@keyframes shake {
+  20% {
+    transform: translateX(-5px);
+  }
+  45% {
+    transform: translateX(4px);
+  }
+  70% {
+    transform: translateX(-2px);
+  }
+}
+
+.go .icon {
+  stroke-width: 2;
+}
+
+/* Nothing to send yet: quiet, still focusable and pressable (a press shakes the box), which
+   daisyUI would otherwise turn off for aria-disabled. */
+.go[aria-disabled="true"] {
+  --d-btn-bg: var(--color-base-300);
+  --d-btn-border: var(--color-base-300);
+  color: var(--p-muted);
+  pointer-events: auto;
+  cursor: default;
+  translate: none;
+}
+
+.hint .link {
+  cursor: pointer;
+}
+
+.hint.error {
+  color: var(--color-error);
+}

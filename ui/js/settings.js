@@ -2,6 +2,7 @@
 // back from the main process: the fields only send what is typed, and are emptied once saved.
 
 import { node, send } from "./bridge.js";
+import { createModelPicker } from "./model-picker.js";
 import { REASONS } from "./reasons.js";
 
 const $ = (id) => document.getElementById(id);
@@ -22,6 +23,29 @@ let state = null;
 let dirty = false;
 let accountsDirty = false;
 
+/** What the fields hold to ask for models, or `null` while the provider could not be asked. */
+function credentials() {
+  if (state === null || state.lockedReason !== null) return null;
+  const provider = $("provider").value;
+  const message = { provider, region: $("region").value.trim(), baseUrl: $("baseUrl").value.trim() };
+  for (const name of SECRETS) message[name] = $(name).value.trim();
+  if (provider === "ollama") return message;
+  if (provider === "bedrock" && message.region === "") return null;
+  const needed = provider === "bedrock" ? ["accessKeyId", "secretAccessKey"] : ["apiKey"];
+  if (needed.every((name) => picker.isKeyLongEnough(message[name]))) return message;
+  const saved = state.hasSecret && state.settings?.provider === provider;
+  return saved && needed.every((name) => message[name] === "") ? message : null;
+}
+
+const picker = createModelPicker({
+  credentials,
+  onPick: () => {
+    dirty = true;
+    status("provider-status", "Not saved yet.");
+    showProvider();
+  },
+});
+
 function banner(text) {
   $("banner-text").textContent = text || "";
   $("banner").hidden = !text;
@@ -29,7 +53,7 @@ function banner(text) {
 
 function status(id, text, isError = false) {
   $(id).textContent = text;
-  $(id).classList.toggle("error", isError);
+  $(id).classList.toggle("text-error", isError);
 }
 
 /** Shows the fields of the chosen provider, and whether its key is saved. */
@@ -45,7 +69,12 @@ function showProvider() {
   $("test").disabled = state === null || state.lockedReason !== null || state.settings === null || dirty;
 }
 
+let shownRules = "";
+
 function renderRules() {
+  const signature = JSON.stringify([state.rules, state.rulesLockedReason]);
+  if (signature === shownRules) return;
+  shownRules = signature;
   $("no-rules").hidden = state.rules.length > 0 || state.rulesLockedReason !== null;
   if (state.rulesLockedReason !== null) status("rules-status", state.rulesLockedReason, true);
   $("rules").replaceChildren(
@@ -90,7 +119,7 @@ function renderMemory() {
   $("memory-count").textContent =
     memory === null ? "The memory cannot be read." : notes === 0 ? "Nothing is remembered." : notes === 1 ? "1 line is remembered." : `${notes} lines are remembered.`;
   $("memory-unknown").hidden = memory?.isUnknown !== true;
-  confirmClear(false);
+  if (memory === null || notes === 0) confirmClear(false);
   $("clear-memory").disabled = memory !== null && notes === 0;
 }
 
@@ -102,7 +131,9 @@ function confirmClear(isAsking) {
 }
 
 function renderMcp() {
-  const { enabled, command, problem } = state.mcp;
+  const { enabled, asksInProgram, command, problem } = state.mcp;
+  $("mcp-ask").checked = asksInProgram;
+  $("mcp-ask").disabled = state.lockedReason !== null;
   $("mcp-on").checked = enabled;
   $("mcp-on").disabled = state.lockedReason !== null;
   $("mcp-how").hidden = !enabled || problem !== null;
@@ -126,6 +157,7 @@ function apply(next) {
   if (!accountsDirty) $("accounts").value = state.accounts.join("\n");
   for (const id of [...FIELDS, ...SECRETS, "save", "accounts", "save-accounts"]) $(id).disabled = locked;
   showProvider();
+  picker.ask();
   renderRules();
   renderMemory();
   renderMcp();
@@ -149,6 +181,9 @@ $("provider-form").addEventListener("input", (event) => {
   }
   status("provider-status", "Not saved yet.");
   showProvider();
+  // Not at once for Ollama: its address may be about to be typed.
+  if (event.target.id === "provider") $("provider").value === "ollama" ? picker.soon() : picker.ask();
+  else if (event.target.id !== "model") picker.soon();
 });
 
 $("provider-form").addEventListener("submit", async (event) => {
@@ -193,6 +228,17 @@ $("accounts-form").addEventListener("submit", async (event) => {
     status("accounts-status", "Saved.");
   } catch (error) {
     status("accounts-status", error.message, true);
+  }
+});
+
+$("mcp-ask").addEventListener("change", async () => {
+  const enabled = $("mcp-ask").checked;
+  status("mcp-status", "");
+  try {
+    apply(await send({ op: "settings.mcp_ask", enabled }));
+  } catch (error) {
+    $("mcp-ask").checked = !enabled;
+    status("mcp-status", error.message, true);
   }
 });
 

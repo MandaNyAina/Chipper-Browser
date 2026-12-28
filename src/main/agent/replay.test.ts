@@ -437,6 +437,14 @@ describe("the approval gate", () => {
     expect(driver.done.at(-1)).toBe("click");
   });
 
+  it("an approval nobody answered in time is not told as the user's refusal", async () => {
+    const result = begin([OPEN, CLICK_SEND, READ]);
+    const pending = await asked();
+    run.cancelled = true;
+    pending.settle(false);
+    expect(await ended(result)).toMatchObject({ status: "refused", step: 2, reason: expect.stringContaining("nobody answered") as string });
+  });
+
   it("a no ends the replay as refused", async () => {
     const result = begin([OPEN, CLICK_SEND, READ]);
     (await asked()).settle(false);

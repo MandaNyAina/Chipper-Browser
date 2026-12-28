@@ -64,7 +64,8 @@ Plus vous enregistrez de tâches répétitives, moins vous avez à payer le mod�
 | **Agent** (`chipper://settings`, `⌘⇧A`) | Une demande en langage courant, exécutée étape par étape dans un onglet à part, avec rapports en Markdown. Voir [plus bas](#lagent). |
 | **Actions et tests** (`chipper://library`) | Une tâche réussie de l'agent s'enregistre dans un fichier et se relance sans IA. Voir [plus bas](#actions-et-tests-enregistrés). |
 | **Onglets, favoris, historique** | Étoile des favoris, page d'historique (`chipper://history`) effaçable, favicons. Tout reste en local. |
-| **Suggestions d'adresse** | La barre d'adresse propose les pages de l'historique et les favoris. `↑` `↓` parcourent la liste, `Entrée` ouvre, `Tab` complète, `Échap` referme, ou un clic. Tout est calculé sur votre Mac : ce que vous tapez n'est envoyé nulle part avant validation. Un historique effacé n'est plus proposé. |
+| **Suggestions d'adresse** | La barre d'adresse propose les pages de l'historique et les favoris. `↑` `↓` parcourent la liste, `Entrée` ouvre, `Tab` complète avec la ligne choisie, `Échap` referme, ou un clic. Tout est calculé sur votre Mac : ce que vous tapez n'est envoyé nulle part avant validation. Un historique effacé n'est plus proposé. |
+| **Bypass** | Bouton sous la saisie du panneau Agent : la tâche en cours envoie, achète et supprime sans rien demander. Désactivé par défaut, il s'éteint quand la tâche finit ou avec Stop. Stop n'annule pas ce qui est déjà fait, et une page piégée peut alors faire agir l'agent. Sans effet sur les rejeux et les programmes MCP. |
 | **Plein écran correct** | Le plein écran d'une vidéo ne vous fait pas sortir de votre propre plein écran macOS, et inversement. |
 
 ### Raccourcis
@@ -165,8 +166,9 @@ claude mcp add --scope user chipper -- /usr/bin/nc -U "$HOME/Library/Application
 
 3. Chipper ouvert, demandez par exemple : « Avec chipper, crée un test qui ajoute un produit au panier sur https://…, lance-le, puis exporte-le dans /chemin/complet/du/projet/e2e ».
 
-- **Vous validez dans la fenêtre de Chipper** tout ce qui envoie, achète, modifie ou supprime, l'enregistrement d'un test dans la bibliothèque, et la lecture d'un site de « Mes comptes » (une fois par site et par connexion). Le programme ne peut ni valider, ni accorder « Always », ni changer un réglage. Vos « Always » existants s'appliquent aussi à lui.
+- **Vous validez dans la fenêtre de Chipper** tout ce qui envoie, achète, modifie ou supprime, l'enregistrement d'un test dans la bibliothèque, et la lecture d'un site de « Mes comptes » (une fois par site et par connexion). Le programme ne peut ni accorder « Always » ni changer un réglage, et ne valide rien à votre place, sauf si vous cochez l'option ci-dessous. Vos « Always » existants s'appliquent aussi à lui.
 - **Export** : le dossier doit exister, être donné par son chemin réel (sans lien symbolique) et ne pas être dans le profil de Chipper. Seuls des fichiers `.spec.ts` y sont écrits, sans rien écraser. Il faut `@playwright/test` dans le projet et les variables d'environnement listées.
+- **Valider sans regarder le navigateur** : cochez **Ask me in the connected program too** ; la demande s'affiche aussi dans Claude Code (élicitation MCP), et la première réponse compte. Un programme qui répondrait seul validerait à votre place : ne cochez que si vous faites confiance à tout ce qui peut se connecter.
 - **Un tour à la fois** : pendant qu'un appel MCP est en cours, l'agent et les relances attendent, et inversement. **Stop** ou **Disconnect**, dans le panneau, ferment la session et son onglet ; reconnectez le serveur (`/mcp` dans Claude Code) pour recommencer.
 - **Qui peut se connecter** : seulement un processus de votre compte macOS, par un socket local (`0600`, dans un dossier `0700`). Aucun port réseau : une page web ne peut pas l'atteindre. Tant que la case est cochée, **tout** programme lancé sous votre compte le peut.
 

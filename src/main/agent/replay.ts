@@ -62,6 +62,7 @@ const STILL_CHANGING = `the text was still changing, or the site still answering
 const UNCHANGED = "the text did not change after what was done before it: it may not be the answer";
 const TOO_LONG = "the text is too long to tell whether it stopped changing";
 const SIGN_IN = "the site asks to sign in";
+const UNANSWERED = "nobody answered before the program stopped waiting: nothing was done at this step";
 
 const DENIED = {
   "forbidden-target": "this address is not allowed: only public http and https sites are",
@@ -595,7 +596,7 @@ class Replay {
       return { status: "partial", reason: error.message };
     }
     if (error instanceof RefusedError) {
-      return error.denied === null ? { status: "refused", reason: "you refused this action" } : { status: "failed", reason: DENIED[error.denied] };
+      return error.denied === null ? { status: "refused", reason: this.run.cancelled === true ? UNANSWERED : "you refused this action" } : { status: "failed", reason: DENIED[error.denied] };
     }
     // What the driver tells the agent to do next is not for the user.
     return { status: "failed", reason: messageOf(error).replace(/: (?:take a new snapshot|use open_url)\b.*$/su, "") };

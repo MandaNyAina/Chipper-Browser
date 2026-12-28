@@ -71,6 +71,8 @@ export class Run implements RunControl {
     private readonly changed: () => void,
     /** Its conversation is then only a list of the sites visited and read, never shown nor saved. */
     readonly isReplay = false,
+    /** The user chose that this task asks nothing: every approval of an action is a Yes. */
+    private readonly bypasses: () => boolean = () => false,
   ) {}
 
   get conversation(): Conversation {
@@ -159,6 +161,10 @@ export class Run implements RunControl {
   }
 
   async approve(call: Action, look: Look, reason: AskReason, mayBeDone: boolean): Promise<boolean> {
+    if (this.bypasses() && !this.cancelled) {
+      this.throwIfOver();
+      return true;
+    }
     const request = requestFor(globalThis.crypto.randomUUID(), call, look, reason, { rulesWork: this.rulesWork(), mayBeDone, within: this.within });
     return this.ask({ ...request, context: [...this.preface, ...request.context] }, look.facts, reason);
   }

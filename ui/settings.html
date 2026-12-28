@@ -3,12 +3,20 @@
 <head>
 <meta charset="utf-8">
 <title>Agent settings</title>
-<link rel="stylesheet" href="css/tokens.css">
-<link rel="stylesheet" href="css/forms.css">
 <link rel="stylesheet" href="css/settings.css">
 <script type="module" src="js/settings.js"></script>
 </head>
 <body>
+<div class="layout">
+<nav class="side" aria-label="Settings sections">
+  <ul class="d-menu w-full p-0">
+    <li><a href="#provider-h">Model provider</a></li>
+    <li><a href="#accounts-h">My accounts</a></li>
+    <li><a href="#memory-h">Memory</a></li>
+    <li><a href="#mcp-h">External programs</a></li>
+    <li><a href="#rules-h">Allowed without asking</a></li>
+  </ul>
+</nav>
 <main class="page">
   <h1>Agent settings</h1>
   <p class="lead">The agent sends your request, and what it reads on pages, to the model provider you choose. Keys are stored encrypted on this Mac and are never shown again.</p>
@@ -18,7 +26,7 @@
     <p id="banner-text"></p>
   </div>
 
-  <section aria-labelledby="provider-h">
+  <section class="card" aria-labelledby="provider-h">
     <h2 id="provider-h">Model provider</h2>
     <form id="provider-form" autocomplete="off">
       <label for="provider">Provider</label>
@@ -30,9 +38,6 @@
         <option value="ollama">Ollama (runs on your computer)</option>
       </select>
       <p class="hint muted">Only the chosen provider's key is kept: saving another provider removes the saved key.</p>
-
-      <label for="model">Model</label>
-      <input id="model" class="field" type="text" spellcheck="false" autocapitalize="off" maxlength="200">
 
       <div data-for="bedrock">
         <label for="region">AWS region</label>
@@ -59,6 +64,17 @@
         <input id="secretAccessKey" class="field secret" type="password" autocomplete="off" maxlength="4096">
       </div>
 
+      <div class="model-head">
+        <label for="model">Model</label>
+        <button id="refresh-models" class="btn-link" type="button">Refresh</button>
+      </div>
+      <div class="model-field">
+      <input id="model" class="field" type="text" spellcheck="false" autocapitalize="off" maxlength="200" aria-describedby="models-status">
+      <ul id="models" class="options" aria-label="Available models" hidden></ul>
+      </div>
+      <p id="models-status" class="status muted" role="status" aria-live="polite"></p>
+      <div id="models-loading" class="skeleton" aria-hidden="true" hidden><span class="d-skeleton block h-2 w-full"></span></div>
+
       <div class="actions">
         <button id="save" class="btn" type="submit">Save</button>
         <button id="test" class="btn-quiet" type="button">Test</button>
@@ -67,7 +83,7 @@
     </form>
   </section>
 
-  <section aria-labelledby="accounts-h">
+  <section class="card" aria-labelledby="accounts-h">
     <h2 id="accounts-h">My accounts</h2>
     <p id="accounts-help">Sites where you are signed in and that hold your data, one address per line. Protection against data leaving an account only covers the sites listed here.</p>
     <form id="accounts-form">
@@ -80,7 +96,7 @@
     </form>
   </section>
 
-  <section aria-labelledby="memory-h">
+  <section class="card" aria-labelledby="memory-h">
     <h2 id="memory-h">Memory</h2>
     <p>Notes you let the agent keep. They are sent to the model provider with each new task.</p>
     <p id="memory-count" class="muted"></p>
@@ -93,10 +109,12 @@
     </div>
   </section>
 
-  <section aria-labelledby="mcp-h">
+  <section class="card" aria-labelledby="mcp-h">
     <h2 id="mcp-h">External programs (MCP)</h2>
-    <p id="mcp-help">Lets a program of this Mac, such as Claude Code, drive a tab of its own, record tests and export them. Any program running under your macOS account can then connect. It asks you in this window before it sends, buys or deletes, and before it reads one of your accounts.</p>
+    <p id="mcp-help">Lets a program of this Mac, such as Claude Code, drive a tab of its own, record tests and export them. Any program running under your macOS account can then connect. It asks you before it sends, buys or deletes, and before it reads one of your accounts.</p>
     <label class="check"><input id="mcp-on" type="checkbox" aria-describedby="mcp-help"> Allow programs to connect</label>
+    <label class="check"><input id="mcp-ask" type="checkbox" aria-describedby="mcp-ask-help"> Ask me in the connected program too</label>
+    <p id="mcp-ask-help" class="hint">The question also shows in Claude Code, so you can answer without looking at this window. A program that answers by itself would then approve for you: tick this only if you trust every program that can connect.</p>
     <div id="mcp-how" hidden>
       <p>Connect Claude Code with this command:</p>
       <p><code id="mcp-command"></code></p>
@@ -104,7 +122,7 @@
     <p id="mcp-status" class="status" role="status" aria-live="polite"></p>
   </section>
 
-  <section aria-labelledby="rules-h">
+  <section class="card" aria-labelledby="rules-h">
     <h2 id="rules-h">Allowed without asking</h2>
     <p>Actions you answered with “Always”. Each covers that same action and no other, payments and deletions included. For a button, whatever it sends; for a request, only the fields listed may change.</p>
     <ul id="rules" class="rules"></ul>
@@ -112,5 +130,6 @@
     <p id="rules-status" class="status" role="status" aria-live="polite"></p>
   </section>
 </main>
+</div>
 </body>
 </html>

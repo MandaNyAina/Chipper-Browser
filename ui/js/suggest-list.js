@@ -59,7 +59,7 @@ function appendMarked(parent, text, ws) {
     while (j < text.length && !!marked[j] === on) j++;
     if (on) {
       const s = document.createElement("span");
-      s.className = "hit";
+      s.className = "hit font-semibold";
       s.textContent = text.slice(i, j);
       parent.append(s);
     } else {
@@ -71,25 +71,27 @@ function appendMarked(parent, text, ws) {
 
 function row(item, index, ws) {
   const li = document.createElement("li");
-  li.className = "row";
+  li.className = "row flex h-12 cursor-default items-center gap-3 rounded-field px-3 hover:bg-base-content/10 aria-selected:bg-primary/15";
   li.id = "sug-" + index;
   li.setAttribute("role", "option");
   li.setAttribute("aria-selected", "false");
   li.dataset.index = String(index);
 
   const text = document.createElement("span");
-  text.className = "text";
+  text.className = "text min-w-0 flex-1";
   const url = shortUrl(item.url);
   const title = document.createElement("span");
-  title.className = "title";
+  title.className = "title block truncate text-sm leading-[1.35]";
   title.dir = "auto";
   appendMarked(title, item.title || url, ws);
   const addr = document.createElement("span");
-  addr.className = "url";
+  addr.className = "url block truncate leading-[1.35] text-muted";
   addr.dir = "ltr";
   appendMarked(addr, url, ws);
   text.append(title, addr);
-  li.append(icon("globe"), text);
+  const glyph = icon("globe");
+  glyph.classList.add("size-[18px]", "text-muted");
+  li.append(glyph, text);
   return li;
 }
 

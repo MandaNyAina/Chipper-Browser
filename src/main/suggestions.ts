@@ -4,7 +4,7 @@
  * reports a press as a row number. So a press can only load an address this module handed out.
  */
 
-import { inlineCompletion, type KnownLinks, placement, suggest, SuggestList } from "../shared/suggest";
+import { type KnownLinks, placement, suggest, SuggestList } from "../shared/suggest";
 
 /** The view over the page that draws the list. */
 export interface SuggestView {
@@ -44,7 +44,7 @@ export class Suggestions {
       view.send({ type: "suggest.render", items, selected: null, query: typed });
       view.show(bounds);
     }
-    return JSON.stringify({ items, completion: inlineCompletion(typed, items) });
+    return JSON.stringify({ items });
   }
 
   select(index: number | null): void {

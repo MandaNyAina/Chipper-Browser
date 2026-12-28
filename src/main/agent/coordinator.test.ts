@@ -489,6 +489,38 @@ describe("a task", () => {
   });
 });
 
+describe("bypass", () => {
+  it("acts without asking, and ends with the task", async () => {
+    await start();
+    agent.setBypass(true);
+    expect((await call("click", { ref: "e1" })).ok).toBe(true);
+    expect(driver.done).toEqual(["click e1"]);
+    expect(agent.state()).toMatchObject({ bypass: true, approval: null });
+    expect(approvals.list()).toEqual([]);
+    agent.stop();
+    expect(agent.state().bypass).toBe(false);
+  });
+
+  it("armed with nothing running, a Stop disarms it", () => {
+    agent.setBypass(true);
+    expect(agent.state().bypass).toBe(true);
+    agent.stop();
+    expect(agent.state().bypass).toBe(false);
+  });
+
+  it("turned on while an approval waits, answers it; turned off, asks again", async () => {
+    await start();
+    const id = send("click", { ref: "e1" });
+    await request();
+    agent.setBypass(true);
+    expect((await resultOf(id)).ok).toBe(true);
+    agent.setBypass(false);
+    send("click", { ref: "e1" });
+    await request();
+    expect(driver.done).toEqual(["click e1"]);
+  });
+});
+
 describe("the approval gate", () => {
   it("an ask does nothing until answered", async () => {
     await start();

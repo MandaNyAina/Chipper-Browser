@@ -85,7 +85,7 @@ it("the card is in the panel, in what scrolls, and starts at its top", () => {
   expect(read("js/agent.js")).toContain("requestParts(approval.request, ");
   expect(read("js/agent.js")).toContain('$("dock").scrollTop = 0');
   expect(read("agent.html")).toContain('<div id="dock" class="dock">');
-  const css = read("css/agent.css");
+  const css = read("../styles/pages/agent.css");
   expect(/\.dock \{[^}]*overflow-y: auto/u.test(css)).toBe(true);
   // A part that scrolls by itself, or is cut, could be agreed to without being seen.
   expect(/\.request[^{]*\{[^}]*(?:max-height|overflow:|overflow-y|text-overflow|line-clamp)/u.test(css)).toBe(false);

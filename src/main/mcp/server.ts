@@ -9,11 +9,12 @@ import { chmod, lstat, mkdir, readFile, unlink } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { ProtocolError } from "../../shared/agent-protocol";
-import { framed, GUIDES, INSTRUCTIONS, MAX_LINE_BYTES, mcpTools, negotiatedVersion, parseLine, parseMcpCall, type McpCall, type RpcId } from "../../shared/mcp";
+import { elicitationFor, elicitedChoice, framed, GUIDES, INSTRUCTIONS, MAX_LINE_BYTES, mcpTools, negotiatedVersion, parseLine, parseMcpCall, type McpCall, type RpcId } from "../../shared/mcp";
 import type { ExternalSession } from "../agent/external";
+import type { ApprovalRequest } from "../agent/look";
 import { serialQueue } from "../fs-util";
 
-export type McpSession = Pick<ExternalSession, "call" | "cancel" | "stop">;
+export type McpSession = Pick<ExternalSession, "call" | "cancel" | "stop" | "watch" | "answer">;
 
 export interface McpDeps {
   /** A folder of its own for the socket. */
@@ -22,6 +23,8 @@ export interface McpDeps {
   readonly skillsDir: string;
   /** A new session in the browser, for a connection that asks something of it. */
   readonly session: () => McpSession;
+  /** Whether the user wants to answer approvals in the connected program too. */
+  readonly asksInProgram: () => boolean;
   /** Logs a message that carries no user data. */
   readonly log: (message: string) => void;
 }
@@ -38,6 +41,11 @@ interface Connection {
   readonly socket: Socket;
   readonly marker: string;
   initialized: boolean;
+  /** The client can put a question to its user. */
+  canAsk: boolean;
+  /** The question put to it and not yet answered: its id there, and the approval it is about. */
+  asking: { readonly id: string; readonly requestId: string } | null;
+  asked: number;
   session: McpSession | null;
   pending: number;
 }
@@ -134,7 +142,7 @@ export class McpServer {
       socket.destroy();
       return;
     }
-    const connection: Connection = { socket, marker: randomUUID().slice(0, 8), initialized: false, session: null, pending: 0 };
+    const connection: Connection = { socket, marker: randomUUID().slice(0, 8), initialized: false, canAsk: false, asking: null, asked: 0, session: null, pending: 0 };
     this.connections.add(connection);
     let chunks: Buffer[] = [];
     let size = 0;
@@ -189,6 +197,18 @@ export class McpServer {
         }
         return;
       }
+      case "response": {
+        const { asking, session } = connection;
+        if (asking?.id !== incoming.id) {
+          return;
+        }
+        const choice = elicitedChoice(incoming.result);
+        if (choice !== null && this.deps.asksInProgram()) {
+          connection.asking = null; // Answered: nothing to take back.
+          session?.answer(asking.requestId, choice);
+        }
+        return;
+      }
       case "request":
         this.answer(connection, incoming.id, incoming.method, incoming.params);
     }
@@ -197,6 +217,8 @@ export class McpServer {
   private answer(connection: Connection, id: RpcId, method: string, params: Readonly<Record<string, unknown>>): void {
     if (method === "initialize") {
       connection.initialized = true;
+      const { capabilities } = params as { capabilities?: { elicitation?: unknown } };
+      connection.canAsk = typeof capabilities?.elicitation === "object" && capabilities.elicitation !== null;
       this.send(connection, {
         id,
         result: {
@@ -244,7 +266,7 @@ export class McpServer {
       this.result(connection, id, "too many calls are waiting", true);
       return;
     }
-    connection.session ??= this.deps.session();
+    connection.session ??= this.openSession(connection);
     connection.pending += 1;
     try {
       const { ok, content, image } = await connection.session.call(id, call);
@@ -252,6 +274,37 @@ export class McpServer {
     } finally {
       connection.pending -= 1;
     }
+  }
+
+  private openSession(connection: Connection): McpSession {
+    const session = this.deps.session();
+    session.watch((asked) => {
+      this.ask(connection, asked);
+    });
+    return session;
+  }
+
+  /** Puts an approval to the user of the client, and takes it back once it no longer waits. */
+  private ask(connection: Connection, asked: ApprovalRequest | null): void {
+    const { asking } = connection;
+    if (asked !== null && asking?.requestId === asked.id) {
+      return;
+    }
+    if (asking !== null) {
+      connection.asking = null;
+      this.send(connection, { method: "notifications/cancelled", params: { requestId: asking.id } });
+    }
+    if (asked === null || !connection.canAsk || !this.deps.asksInProgram()) {
+      return;
+    }
+    const params = elicitationFor(asked);
+    if (params === null) {
+      return;
+    }
+    connection.asked += 1;
+    const id = `chipper-${String(connection.asked)}`;
+    connection.asking = { id, requestId: asked.id };
+    this.send(connection, { id, method: "elicitation/create", params });
   }
 
   /** The skill of the Ask agent, which the tools are the same as. */
