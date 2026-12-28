@@ -11,6 +11,7 @@ tabs of its own. The earlier Rust/CEF build lives in the `archive/rust` branch o
 - `npm run e2e:agent-browser` — Chipper Agent Browser; run after a change to `src/agent-browser/`, `src/shared/preview-*` or to what it
   shares with the browser (`src/main/agent/`, `src/main/mcp/`). With `npm run package` first: `e2e:agent-browser:packaged`.
 - `npm run e2e:sign-in` — run after a change to the user agent or to `src/preload/`.
+- `npm run helper:test`, `npm run e2e:passkey` — run after a change to `passkey-helper/` (Rust, macOS), `src/*/passkey*` or `src/preload/`.
 - `npm run e2e:update` — a real update of the packaged browser; run after a change to `src/main/updat*`, `src/shared/update.ts` or `scripts/`.
 - `npm run package` then `npm run e2e:packaged` — both `.app` in `out/`, ad-hoc signed.
 
@@ -21,6 +22,7 @@ tabs of its own. The earlier Rust/CEF build lives in the `archive/rust` branch o
 - `src/agent-browser/` Chipper Agent Browser, a second app on the same engine (preview of a project, MCP over stdio);
   its pure logic is `src/shared/preview-*`. Nothing in the everyday browser imports either (`normal-browser.test.ts`).
 - `src/agent/` the agent's utility process (model, tools). No access to tabs.
+- `passkey-helper/` the Rust program that talks to a phone for a passkey, one process per request.
 - `styles/` Tailwind + daisyUI sources (classes prefixed `d-`), one per page in `styles/pages/`; `npm run build`
   compiles them to `ui/css/` (not committed).
 - `skills/` what the agent is told (`browser`, `e2e-testing`, `xhr-request-scrap`); the list in `src/agent/run.ts` and its routing table follow it. `ui/` toolbar and internal pages. `e2e/` real-Electron checks.
@@ -39,6 +41,7 @@ tabs of its own. The earlier Rust/CEF build lives in the `archive/rust` branch o
   is off by default, never saved, and does not apply to replays or MCP programs.
 - Chipper Agent Browser asks no approval: it can only reach the preview it was launched for, which holds test data. Which
   app it is, is fixed when packaged. The everyday browser must never get such a mode, nor change for it.
+- What the user sees says "Chipper Browser", never "Electron": names, system questions, file details (`scripts/package.mjs` checks it).
 - No secret, page content or conversation text in logs. A key is never sent back to a page.
 - Bridge messages are size-capped, parsed into a typed op, checked against the sending page.
 - `chipper://` pages: strict CSP, no `innerHTML`/`eval`; page-derived strings are text only.

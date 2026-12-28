@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HOME_URL, TabManager, type TabManagerDeps } from "./tab-manager";
 
 const views = vi.hoisted((): FakeContents[] => []);
+/** What the agent's driver calls when it presses something. */
+const agent = vi.hoisted(() => ({ press: (): void => undefined }));
 
 interface FakeContents {
   readonly id: number;
@@ -53,7 +55,7 @@ vi.mock("electron", async () => {
 });
 
 vi.mock("./agent/agent-tab", () => ({
-  controlTab: () => ({
+  controlTab: (_contents: unknown, _checks: unknown, pressed: () => void) => ((agent.press = pressed), {
     driver: {},
     inputs: { claims: () => false, isSending: () => false },
     requests: { pendingBetween: () => false },
@@ -104,6 +106,24 @@ const view = (index: number): FakeContents => {
 };
 const urls = (): string[] => tabs.list().map(({ url }) => url);
 const open = (index: number, url: string): unknown => view(index).openWindow({ url, disposition: "foreground-tab" });
+
+describe("a page that asks for a passkey", () => {
+  it("is judged by its own tab: whether it is in front, and when the user last did something in it", () => {
+    tabs.create();
+    tabs.create();
+    expect(tabs.passkeyFacts(view(0).id)).toEqual({ isActive: false, lastInputAt: 0 });
+    expect(tabs.passkeyFacts(view(1).id)).toEqual({ isActive: true, lastInputAt: 0 });
+    expect(tabs.passkeyFacts(-1)).toBeNull();
+  });
+
+  it("is not helped by what the agent presses", () => {
+    tabs.createAgentTab();
+    agent.press();
+    expect(tabs.passkeyFacts(view(0).id)?.lastInputAt).toBe(0);
+    view(0).emit("input-event", {}, { type: "mouseDown" });
+    expect(tabs.passkeyFacts(view(0).id)?.lastInputAt).toBeGreaterThan(0);
+  });
+});
 
 describe("tabs", () => {
   it("closing the active tab goes back to the one that opened it, else to a neighbour", () => {
