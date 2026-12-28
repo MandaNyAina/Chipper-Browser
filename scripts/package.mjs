@@ -6,14 +6,22 @@
 // release would need.
 
 import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { flipFuses, getCurrentFuseWire } from "@electron/fuses";
 import { packager } from "@electron/packager";
 import { fuseConfig, wrongFuses } from "./fuses.mjs";
+import { buildIcns } from "./icon.mjs";
 
 const arch = process.arch === "arm64" ? "arm64" : "x64";
 
+const iconDir = mkdtempSync(join(tmpdir(), "chipper-package-"));
+const icon = join(iconDir, "icon.icns");
+buildIcns(icon);
+
 const paths = await packager({
+  icon,
   dir: ".",
   name: "Chipper Browser",
   platform: "darwin",
@@ -39,6 +47,7 @@ const paths = await packager({
     /\.test\.js(\.map)?$/u,
   ],
 });
+rmSync(iconDir, { recursive: true, force: true });
 
 for (const path of paths) {
   const app = join(path, "Chipper Browser.app");
